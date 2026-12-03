@@ -117,4 +117,21 @@ fn t_t05_tauri_capabilities_and_csp_are_least_privilege() {
             .iter()
             .any(|p| p.starts_with("fs:") || p.starts_with("shell:"))
     );
+
+    // スタンドアロン実行時に devUrl (localhost:5173) へ接続せず frontendDist を埋め込むこと
+    let cargo_raw = fs::read_to_string(manifest_dir.join("Cargo.toml")).unwrap();
+    let cargo_toml: toml::Value = toml::from_str(&cargo_raw).unwrap();
+    let tauri_features: Vec<&str> = cargo_toml
+        .get("dependencies")
+        .and_then(|v| v.get("tauri"))
+        .and_then(|v| v.get("features"))
+        .and_then(|v| v.as_array())
+        .expect("dependencies.tauri.features must be an array")
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(
+        tauri_features.contains(&"custom-protocol"),
+        "hap-tauri must enable tauri custom-protocol for standalone release builds"
+    );
 }
