@@ -8,6 +8,13 @@ AIネイティブな住宅設計・建築補助デスクトップソフトウェ
 
 詳細は [企画草案 (docs/draft.md)](docs/draft.md) を参照してください。
 
+## ドキュメント
+
+人間向けドキュメントは `docs/` 配下に格納しています。
+
+- [企画草案 (docs/draft.md)](docs/draft.md) : 要件・コンセプト・技術スタック・ロードマップ
+- [AI開発ハーネス詳細ガイド (docs/agent-harness.md)](docs/agent-harness.md) : 開発プロセス・検証ゲート・レビュー方針
+
 ## 想定技術スタック
 
 - **コアロジック**: Rust
