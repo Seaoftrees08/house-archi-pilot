@@ -6,6 +6,7 @@ members = [
     "crates/hap-validator",
     "crates/hap-engine",
     "crates/hap-storage",
+    "crates/hap-estimator",
 ]
 
 [workspace.package]

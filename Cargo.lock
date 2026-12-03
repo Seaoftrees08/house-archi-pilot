@@ -166,6 +166,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hap-estimator"
+version = "0.1.0"
+dependencies = [
+ "hap-geometry",
+ "hap-model",
+ "serde",
+ "thiserror",
+]
+
+[[package]]
 name = "hap-geometry"
 version = "0.1.0"
 dependencies = [
