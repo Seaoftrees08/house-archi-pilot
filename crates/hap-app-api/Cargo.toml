@@ -1,0 +1,24 @@
+[package]
+name = "hap-app-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+hap-ai.workspace = true
+hap-engine.workspace = true
+hap-estimator.workspace = true
+hap-model.workspace = true
+hap-plugin-api.workspace = true
+hap-storage.workspace = true
+hap-validator.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+uuid.workspace = true
