@@ -9,6 +9,7 @@ import type {
   UiCommand,
   ViewModel,
 } from "./api/types";
+import { FloorplanCanvas } from "./canvas/FloorplanCanvas";
 import { ActivityBar } from "./layout/ActivityBar";
 import { BottomPanel } from "./layout/BottomPanel";
 import { RightSidebar } from "./layout/RightSidebar";
@@ -292,9 +293,13 @@ export function App({ client: providedClient }: AppProps) {
 
           <main className="editor-content">
             {activeMainTab === "floorplan" ? (
-              <div className="canvas-placeholder">
-                <p>2D 間取りキャンバス（階数: {viewModel.floorplan.floors.length}）</p>
-              </div>
+              <FloorplanCanvas
+                viewModel={viewModel}
+                onSelectElement={(target) =>
+                  void sendCommand({ command: "select_element", target })
+                }
+                onApplyHumanPatch={(b) => void handleApplyHumanPatch(b)}
+              />
             ) : (
               <SiteConfigTab
                 viewModel={viewModel}
