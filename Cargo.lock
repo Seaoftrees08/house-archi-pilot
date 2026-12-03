@@ -50,6 +50,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hap-geometry"
+version = "0.1.0"
+dependencies = [
+ "hap-model",
+]
+
+[[package]]
 name = "hap-model"
 version = "0.1.0"
 dependencies = [
@@ -57,6 +64,15 @@ dependencies = [
  "serde_json",
  "thiserror",
  "uuid",
+]
+
+[[package]]
+name = "hap-validator"
+version = "0.1.0"
+dependencies = [
+ "hap-geometry",
+ "hap-model",
+ "serde",
 ]
 
 [[package]]

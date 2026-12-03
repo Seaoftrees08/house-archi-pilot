@@ -2,6 +2,8 @@
 resolver = "2"
 members = [
     "crates/hap-model",
+    "crates/hap-geometry",
+    "crates/hap-validator",
 ]
 
 [workspace.package]
@@ -17,3 +19,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
+
+hap-model = { path = "crates/hap-model" }
+hap-geometry = { path = "crates/hap-geometry" }
