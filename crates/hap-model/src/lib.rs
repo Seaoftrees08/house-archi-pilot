@@ -1,11 +1,21 @@
+pub mod document;
 pub mod error;
+pub mod fixtures;
 pub mod id;
+pub mod invariants;
+pub mod lock;
 pub mod site;
 pub mod units;
 
+pub use document::{
+    Building, Column, ColumnKind, ConstructionMethod, EstimateGrade, EstimateProfile, Floor,
+    Opening, OpeningKind, ProjectDocument, ProjectMetadata, Roof, RoofKind, Room, RoomKind,
+    SCHEMA_VERSION, Stair, StairKind, SwingDirection, SwingSide, Wall, WallRole,
+};
 pub use error::CoreError;
 pub use id::{
     ColumnId, FloorId, MaterialRefId, OpeningId, PluginId, ProjectId, RoomId, StairId, WallId,
 };
+pub use lock::{LockSet, LockTarget, ResolvedLocks, wall_touches_room_boundary};
 pub use site::{RoadEdge, Site, SiteRegulations, SlantLimit};
 pub use units::{Mm, ModuleGrid, Point2, Point3, SQM_PER_TSUBO};
