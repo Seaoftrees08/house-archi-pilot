@@ -31,3 +31,6 @@ desktop.ini
 *.swp
 *.swo
 *~
+
+# Git worktree
+.worktree/

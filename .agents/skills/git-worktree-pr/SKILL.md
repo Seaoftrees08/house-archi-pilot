@@ -18,6 +18,7 @@ Windows PowerShell 5.1 環境での CP932 文字化けを防ぎつつ、2段階�
 
 - PowerShell 5.1 の `Set-Content -Encoding UTF8` は BOM 付き UTF-8 を出力し、コマンド引数への日本語直書きは CP932 化けの原因になる。
 - 日本語を含む commit メッセージ・PR タイトル/本文は、必ず `[System.Text.UTF8Encoding]::new($false)` で **UTF-8（BOMなし）ファイル** に書き出してから渡す。
+- PowerShell 5.1 では二重引用符ヒアストリング `@"..."@` 内のバッククォート（例: `` `a `` がベル制御文字に化ける）や `$` が解釈されるため、変数展開不要な commit メッセージ・PR 本文は **単一引用符ヒアストリング `@'...'@`** を使うこと。
 - 出力確認前にコンソール出力を UTF-8 に切り替える：
   ```powershell
   [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -28,12 +29,12 @@ Windows PowerShell 5.1 環境での CP932 文字化けを防ぎつつ、2段階�
 
 ## 1. Worktree 作成（設計 `plan/*` / 実装 `app/*`）
 
-リポジトリ直下を汚さないため、兄弟ディレクトリ `../house-archi-pilot-wt/` 配下に作成する。
+リポジトリ直下の `.worktree/` 配下（`.gitignore` 除外済み）に作成する。
 
 ```powershell
 # 例: 設計ブランチの場合 plan/<topic>、実装ブランチの場合 app/<topic>
 $branch = "app/<topic>"
-$wtDir = "../house-archi-pilot-wt/app-<topic>"
+$wtDir = ".worktree/app-<topic>"
 git fetch origin; if ($LASTEXITCODE -ne 0) { throw "fetch failed" }
 git worktree add $wtDir -b $branch origin/main
 ```
@@ -48,11 +49,11 @@ git worktree add $wtDir -b $branch origin/main
 
 ```powershell
 $msgPath = [System.IO.Path]::GetTempFileName()
-$msg = @"
+$msg = @'
 feat: コアデータモデルの基本構造を追加
 
 - 部屋・壁・建具の型定義を追加
-"@
+'@
 [System.IO.File]::WriteAllText($msgPath, $msg, [System.Text.UTF8Encoding]::new($false))
 git add -A; git commit -F $msgPath
 $code = $LASTEXITCODE
@@ -73,13 +74,13 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 git push -u origin HEAD; if ($LASTEXITCODE -ne 0) { throw "push failed" }
 
 $bodyPath = [System.IO.Path]::GetTempFileName()
-$body = @"
+$body = @'
 ## 概要
 - 変更内容の要約
 
 ## 検証結果
 - 実行したコマンドと結果
-"@
+'@
 [System.IO.File]::WriteAllText($bodyPath, $body, [System.Text.UTF8Encoding]::new($false))
 gh pr create --title "feat: <PRタイトル>" --body-file $bodyPath
 $code = $LASTEXITCODE
@@ -94,6 +95,14 @@ gh pr view --json title,body,url
 
 ---
 
+## 3.5. 人間レビュー待機（PR マージは人間の作業）
+
+- `commit`・`push`・PR 作成・CI 確認（`gh pr checks`）までは AI が進めてよい。
+- **PR のマージは人間が行う作業**であり、AI は `gh pr merge` やマージ API を実行しない（事前計画の承認はマージ承認を含まない）。
+- PR URL と CI 結果を報告して停止し、人間のレビュー・マージを待つ。
+
+---
+
 ## 4. マージ後の Worktree・ブランチ削除（承認必須）
 
 1. PR がマージ済みであることを決定論的に確認する：
@@ -102,9 +111,9 @@ gh pr view --json title,body,url
    ```
    `state` が `"MERGED"` でない場合は削除しない。
 2. [AGENTS.md](../../../AGENTS.md) の不可逆操作ルールに従い、**削除対象（worktree パス・ローカル/リモートブランチ名）を明示して人間の承認を得る**。
-3. 承認後にクリーンアップを実行し、状態を確認する：
+3. 承認後にクリーンアップを実行し、状態を確認する（Squash マージ済みブランチで `git branch -d` が未マージ警告を出す場合は、`MERGED` 確認＋人間承認済みであることを前提に `git branch -D "<branch>"` を使用する）：
    ```powershell
-   git worktree remove "../house-archi-pilot-wt/<dir>"
+   git worktree remove ".worktree/<dir>"
    git branch -d "<branch>"
    git worktree prune
    git fetch --prune
