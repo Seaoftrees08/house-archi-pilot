@@ -34,3 +34,6 @@ desktop.ini
 
 # Git worktree
 .worktree/
+
+# Release package directory
+/release/
