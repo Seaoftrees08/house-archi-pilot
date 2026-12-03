@@ -1,14 +1,14 @@
 #![cfg_attr(
-    all(feature = "tauri-gui", not(debug_assertions)),
+    all(feature = "tauri-gui-dev", not(debug_assertions)),
     windows_subsystem = "windows"
 )]
 
-#[cfg(feature = "tauri-gui")]
+#[cfg(feature = "tauri-gui-dev")]
 fn main() {
     hap_tauri::gui::run();
 }
 
-#[cfg(not(feature = "tauri-gui"))]
+#[cfg(not(feature = "tauri-gui-dev"))]
 fn main() {
     use hap_app_api::AppController;
     use hap_tauri::TauriShell;
