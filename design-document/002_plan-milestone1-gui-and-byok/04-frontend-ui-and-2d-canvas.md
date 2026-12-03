@@ -77,7 +77,8 @@ frontend/
    - **Properties タブ**: `ViewModel.properties.selected_properties` を表示。部屋名・壁厚・壁高・耐力壁フラグ・建具幅/高さ/下端高・勝手などの数値入力、および **ロック（AI変更禁止）トグルボタン**（`SetLock`）を配置。ロック中または階ロック継承時は編集中止アイコンを表示。
    - **AI Chat タブ**: 自然言語プロンプト入力、`submit_ai_prompt` 実行中の状態表示、`WAITING_FOR_APPROVAL` 停止時の **差分プレビューカード（`AiDiffPreviewCard`）** と **[承認して適用] / [却下]** ボタン、エスカレーション時の診断理由表示。
 4. **下部パネル (`BottomPanel`)**:
-   - `ViewModel.diagnostics.report.diagnostics` を `Error`（赤）/ `Warning`（黄）で一覧表示。項目クリックで `floor_id` へ階を切り替え、`location`（`Point2`）を中心にキャンバスをパン＆対象要素を点滅ハイライトする。
+   - **[診断・警告一覧] タブ**: `ViewModel.diagnostics.report.diagnostics` を `Error`（赤）/ `Warning`（黄）で一覧表示。項目クリックで `floor_id` へ階を切り替え、`location`（`Point2`）を中心にキャンバスをパン＆対象要素を点滅ハイライトする。
+   - **[AIトレース] タブ**: `ViewModel.last_ai_trace`（Core 側でサニタイズ済みの状態遷移・リトライ履歴・エラー理由）を Read-Only 表示する。
 5. **下部ステータスバー (`StatusBar`)**:
    - `ViewModel.estimate.summary` から `total_floor_area_m2`・`tsubo`・`estimated_price_jpy`・工法/グレード、および `is_dirty`（未保存 `*`）を表示する（フロント側での再計算は行わない）。
 

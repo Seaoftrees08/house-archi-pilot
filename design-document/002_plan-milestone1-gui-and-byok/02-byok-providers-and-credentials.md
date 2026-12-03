@@ -54,7 +54,8 @@ pub struct ProviderProfile {
     pub display_name: String,
     pub model_name: String,             // 例: "gpt-4o", "claude-sonnet-4-5", "gemini-2.5-pro"
     pub endpoint_url: Option<String>,   // LocalLlm / OpenAiCompat カスタム URL 用
-    pub cli_command: Option<String>,    // Cli 種別時の許可済みコマンド名/パス
+    pub cli_command: Option<String>,    // Cli 種別時の単一実行ファイル名または絶対パス（空白・引数不可）
+    pub cli_args: Vec<String>,          // Cli 種別時の構造化固定引数（シェル展開なし）
     pub secret_ref: Option<SecretRef>,  // LocalLlm / Cli では None 許容
     pub timeout_secs: u64,              // 既定 60 秒（上限 300 秒）
 }
@@ -64,6 +65,7 @@ pub struct ProviderProfile {
 pub struct AiSettings {
     pub active_profile_id: Option<String>,
     pub profiles: Vec<ProviderProfile>,
+    pub registered_secret_keys: Vec<String>, // OS ストアへ登録済みの非機密 key_id 一覧（起動時復元用）
     pub max_retries: u8,                // 既定 2、2 超は拒否（無限ループ防止）
 }
 ```
@@ -72,7 +74,9 @@ pub struct AiSettings {
 1. `max_retries > DEFAULT_MAX_RETRIES`（2）は設定読込・更新時に即拒否する。
 2. `timeout_secs` は `1..=300` の範囲に制限する。
 3. `ProviderKind::LocalLlm` の場合、`endpoint_url` は必須かつループバックアドレス限定（次節参照）。
-4. 全構造体に `#[serde(deny_unknown_fields)]` を付与する。
+4. `ProviderKind::Cli` の場合、`cli_command` は「空白・制御文字・シェルメタ文字（`;`, `|`, `&`, `$`, `` ` ``, `<`, `>` 等）を含まない単一実行ファイル名または絶対パス」専用とし、独自文字列 split は禁止する（引数は必ず `cli_args` へ分離する）。コマンド許可は「事前許可バイナリ名ホワイトリスト（`["claude", "codex", "gemini", "ollama"]`）」または「実在し通常ファイルであることが確認された絶対パス（相対パス・ディレクトリ不可）」に限定し、不一致時は検証エラーとする。
+5. `registered_secret_keys` には空文字列・重複 `key_id` を含めない。
+6. 全構造体に `#[serde(deny_unknown_fields)]` を付与する。
 
 ---
 
@@ -87,13 +91,12 @@ pub fn validate_local_endpoint(raw_url: &str) -> Result<url::Url, AiProviderErro
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(AiProviderError::NetworkBlockedForLocal);
     }
-    let Some(host) = parsed.host_str() else {
-        return Err(AiProviderError::NetworkBlockedForLocal);
+    let is_loopback = match parsed.host() {
+        Some(url::Host::Domain(domain)) => domain.trim_end_matches('.').eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
     };
-    let is_loopback = host.eq_ignore_ascii_case("localhost")
-        || host == "127.0.0.1"
-        || host == "::1"
-        || host == "[::1]";
     if !is_loopback {
         return Err(AiProviderError::NetworkBlockedForLocal);
     }
@@ -101,7 +104,7 @@ pub fn validate_local_endpoint(raw_url: &str) -> Result<url::Url, AiProviderErro
 }
 ```
 
-- **リダイレクト遮断**: ローカル LLM 用 `reqwest::Client` は必ず `reqwest::redirect::Policy::none()` で構築し、ローカルエンドポイントから外部 URL への 301/302 リダイレクトも防止する。
+- **プロキシ経由の外部送信遮断 & リダイレクト遮断（必須）**: ローカル LLM 用 `reqwest::Client` は、`HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` 等の環境プロキシ経由でループバック通信が外部へ送信されること、およびローカルエンドポイントからの 301/302 外部リダイレクトを防ぐため、**必ず `reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).no_proxy()`** で構築する。
 - **検証タイミング**: プロファイル保存時（`AiSettings::validate()`）およびリクエスト送信直前（`OpenAiCompatibleProvider::generate()`）の **2 段階** で強制する。
 
 ---
@@ -121,7 +124,7 @@ pub fn validate_local_endpoint(raw_url: &str) -> Result<url::Url, AiProviderErro
 | `OpenAiCompatibleProvider` | `OpenAi`, `OpenRouter`, `LocalLlm` | `POST {base}/chat/completions` | `tools` に `propose_layout_patch` 関数定義（`strict: true` JSON Schema）を渡し、`tool_calls[0].function.arguments`（非ツール時は JSON モード応答本文）を `LlmResponse.raw_tool_json` へ格納 |
 | `AnthropicProvider` | `Anthropic` | `POST https://api.anthropic.com/v1/messages` | `x-api-key` + `anthropic-version: 2023-06-01`、`tools` + `tool_choice: { type: "tool", name: "propose_layout_patch" }` を指定し、`content` 内の `tool_use.input` JSON 文字列を抽出 |
 | `GeminiProvider` | `Gemini` | `POST https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent` | `x-goog-api-key` ヘッダ（**URL クエリ `?key=` へのキー埋め込みはログ漏洩防止のため禁止**）、`generationConfig.responseMimeType = "application/json"` または `functionDeclarations` から JSON 抽出 |
-| `CliSubprocessProvider` | `Cli` | 事前許可リストまたは設定されたローカル CLI バイナリ | シェル経由（`cmd /C` / `sh -c`）を禁止し `Command::new(exe).args(...)` で直接起動、標準入力でプロンプト JSON を渡し、タイムアウト超過時は子プロセスを `kill()` |
+| `CliSubprocessProvider` | `Cli` | 事前許可ホワイトリストまたは存在確認済み絶対パス（`cli_command` + `cli_args`） | シェル経由（`cmd /C` / `sh -c`）および独自引数分割を禁止し `Command::new(&cli_command).args(&cli_args)` で直接起動、標準入力でプロンプト JSON を渡し、タイムアウト超過時は子プロセスを `kill()` |
 
 ### 4.3 HTTP ステータス・エラーマッピング
 
@@ -135,22 +138,34 @@ pub fn validate_local_endpoint(raw_url: &str) -> Result<url::Url, AiProviderErro
 
 ---
 
-## 5. OS 資格情報ストア（`OsKeyringCredentialStore`）
+## 5. OS 資格情報ストア（`ManagedCredentialStore` / `OsKeyringCredentialStore`）
 
 ```rust
+pub trait ManagedCredentialStore: CredentialStore + Send + Sync {
+    fn store_secret(&self, key_id: &str, value: &str) -> Result<SecretRef, CredentialError>;
+    fn delete_secret(&self, secret_ref: &SecretRef) -> Result<(), CredentialError>;
+    fn list_known_key_ids(&self) -> Vec<String>;
+    fn hydrate_known_key_ids(&self, key_ids: &[String]);
+}
+
 pub struct OsKeyringCredentialStore {
     service_name: String, // 例: "house-archi-pilot"
     known_key_ids: Arc<Mutex<Vec<String>>>,
 }
 ```
 
+- **トレイト定義元と DAG 境界**: `ManagedCredentialStore` トレイトは `crates/hap-ai` で定義し、`crates/hap-app-api` から re-export する（`hap-tauri` は `hap-app-api` のみに依存し、`hap-ai` へ直接依存しない）。
 - **保存先**:
   - Windows: Windows Credential Manager
   - macOS: Keychain Services
   - Linux: Secret Service API（D-Bus `org.freedesktop.secrets`）
+- **起動時 `known_key_ids` 復元・同期仕様（`keyring` v3 非列挙制約への対応）**:
+  - `keyring` v3 クレートには OS 資格情報ストア内の全エントリを一覧取得（enumerate）する標準 API が存在しない。そのためメモリ内の `known_key_ids` のみに頼ると、再起動後に `configured_secret_keys` が空になり、かつ `all_secret_values()` が空を返して `sanitize_secrets` によるマスクが効かなくなる。
+  - **復元手順**: アプリ起動時の初期化処理において、`ai-settings.json` 内の全 `ProviderProfile.secret_ref` と `AiSettings.registered_secret_keys` を合算した `key_id` 一覧を `hydrate_known_key_ids(&keys)` へ渡し、OS ストアに実在する（`resolve_secret` が `Some` を返す）`key_id` を `known_key_ids` へ復元・同期する。
+  - **更新同期**: `store_secret` 成功時は `known_key_ids` と `AiSettings.registered_secret_keys` の双方へ追記し、`delete_secret` 成功時は双方から削除して `ai-settings.json` を原子的保存する。
 - **API 契約**:
-  - `store_secret(&self, key_id: &str, value: &str) -> Result<SecretRef, CredentialError>`: 空値・空 `key_id` を拒否し、OS ストアへ書き込み、`known_key_ids`（および非機密メタ一覧）へ `key_id` を記録する。
-  - `delete_secret(&self, secret_ref: &SecretRef) -> Result<(), CredentialError>`: OS ストアからエントリを削除。
+  - `store_secret(&self, key_id: &str, value: &str) -> Result<SecretRef, CredentialError>`: 空値・空 `key_id` を拒否し、OS ストアへ書き込み、`known_key_ids` へ `key_id` を記録する。
+  - `delete_secret(&self, secret_ref: &SecretRef) -> Result<(), CredentialError>`: OS ストアからエントリを削除し、`known_key_ids` から除外する。
   - `CredentialStore::resolve_secret`: OS ストアから取得（未設定時は `None`）。
   - `CredentialStore::all_secret_values`: `known_key_ids` に登録された全キーの現在値を解決して `sanitize_secrets` 用に返却。
 - **`Debug` 実装**: `InMemoryCredentialStore` 同様、`key_id` 一覧のみ出力し、値は常に `"[REDACTED]"` とする。
@@ -165,7 +180,8 @@ pub struct OsKeyringCredentialStore {
 | :--- | :--- | :--- |
 | `T-P01` | 正常系（OpenAI互換） | `wiremock` に対して `OpenAiCompatibleProvider` 経由で `AiOrchestrator::submit_prompt` を実行し、`tool_calls` からパッチ抽出→`WaitingForApproval` 到達（`Authorization` ヘッダに API キー、トレースには `[REDACTED]`） |
 | `T-P02` | 正常系（Anthropic / Gemini） | Anthropic `tool_use` 応答・Gemini `x-goog-api-key` ヘッダ送信＋JSON 応答を `wiremock` で検証し、URL クエリに API キーが含まれないこと、正常に `ProposeLayoutPatchArgs` へ変換されることを確認 |
-| `T-P03` | セキュリティ（ローカル遮断） | `ProviderKind::LocalLlm` に対し `https://api.openai.com/v1` や `http://192.168.1.10:11434`、または外部へ 302 リダイレクトするローカルサーバを指定した場合、すべて `AiProviderError::NetworkBlockedForLocal` で拒否されること |
+| `T-P03` | セキュリティ（ローカル遮断） | `ProviderKind::LocalLlm` に対し `https://api.openai.com/v1` や `http://192.168.1.10:11434`、または外部へ 302 リダイレクトするローカルサーバを指定した場合に加え、`127.0.0.2` / `localhost.` / `[::1]` 等の境界判定および `HTTP_PROXY` / `HTTPS_PROXY` 設定下でも `.no_proxy()` によりプロキシ送信されないことを確認すること |
 | `T-P04` | 異常系（429 / Timeout） | `wiremock` で HTTP 429 および遅延タイムアウトを返し、それぞれ `AiProviderError::RateLimited` / `Timeout` となり `AiOrchestrator` が `Escalated` へ安全遷移すること |
 | `T-P05` | 設定永続化（非機密） | `AiSettings` を保存・再読込して一致すること、`max_retries = 3` や未知フィールド付き JSON が拒否されること、保存ファイルに API キー文字列が含まれないこと |
-| `T-P06` | CLI サブプロセス | モック用テストスクリプト/バイナリを指定して `CliSubprocessProvider` を実行し、正常 JSON 取得およびタイムアウト強制終了が動作すること |
+| `T-P06` | CLI サブプロセス | モック用テストバイナリを `cli_command` + `cli_args` 分離で指定して `CliSubprocessProvider` を実行し、正常 JSON 取得・タイムアウト強制終了、および引数混在やメタ文字を含む不正 `cli_command` が設定検証で拒否されること |
+| `T-P07` | 資格情報復元・マスク | `hydrate_known_key_ids` で `AiSettings` の登録済みキー ID 群から再起動後のストア状態を復元し、`list_known_key_ids()` の復帰と `all_secret_values()` 経由の `sanitize_secrets` マスクが継続動作すること（`delete_secret` 後は両一覧から除外） |

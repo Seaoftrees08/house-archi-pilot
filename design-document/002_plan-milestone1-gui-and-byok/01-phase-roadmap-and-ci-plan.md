@@ -54,7 +54,7 @@ flowchart TD
 - **実装項目**:
   - `AiSettings` / `ProviderProfile`（`#[serde(deny_unknown_fields)]`）と非機密設定ファイル `ai-settings.json` の原子的保存/読込
   - `OpenAiCompatibleProvider`（OpenAI / OpenRouter / ローカル LLM 共通）、`AnthropicProvider`、`GeminiProvider`、`CliSubprocessProvider`
-  - ローカル LLM（`is_local() == true`）選択時の外部通信遮断（`localhost` / `127.0.0.1` / `::1` ループバック限定＋リダイレクト禁止）
+  - ローカル LLM（`is_local() == true`）選択時の外部通信遮断（`url::Host` によるループバック限定・リダイレクト禁止・`.no_proxy()` によるプロキシ遮断）
   - `OsKeyringCredentialStore`（`keyring` クレートによる OS 資格情報ストア実装、CI 用 `InMemoryCredentialStore` と完全差し替え可能）
 - **必須テスト項目**:
   - `wiremock` 等のローカルモック HTTP サーバーを用いた OpenAI / Anthropic / Gemini プロトコル往復・429/タイムアウトハンドリング
@@ -69,8 +69,8 @@ flowchart TD
 - **詳細仕様**: [03. Tauri v2 実ランタイムと IPC 契約](./03-tauri-runtime-and-ipc-contract.md) §2
 - **実装項目**:
   - `SelectionTarget`（未選択 / 部屋 / 壁 / 柱 / 建具 / 階段 / 敷地 / 屋根）と `SelectedElementProperties` による選択状態＋編集対象パラメータの `PropertiesViewModel` 展開
-  - `PropertiesViewModel` / `ViewModel` への `can_undo`, `can_redo`, `is_dirty`, `current_file_path`, `ai_settings`, `configured_secret_keys` 追加
-  - `UiCommand` 拡張（`SelectElement`, `SetAiSettings`, `ResetDirtyAfterSave` 等）および `snap_point_to_grid`（Rust Core 側のグリッドスナップ補助純粋関数）
+  - `PropertiesViewModel` / `ViewModel` への `can_undo`, `can_redo`, `is_dirty`, `current_file_path`, `ai_settings`, `configured_secret_keys`, `last_ai_trace` 追加
+  - `UiCommand` 拡張（`SelectElement`, `SetActiveFloor`, `UpdateAiSettings` 等）および `snap_point_to_grid`（Rust Core 側のグリッドスナップ補助純粋関数）
   - 非同期 AI 実行キャンセル用トークン（`CancellationToken` 相当）管理と `ProviderFactory`（`AiSettings` + `CredentialStore` から実プロバイダを生成）
 - **必須テスト項目**:
   - 選択要素切り替えに伴う `PropertiesViewModel` のロック継承フラグ整合
@@ -102,7 +102,7 @@ flowchart TD
 - **詳細仕様**: [04. フロントエンド UI と 2D 間取りキャンバス設計](./04-frontend-ui-and-2d-canvas.md) §1〜2, §4〜5
 - **実装項目**:
   - `frontend/package.json`（React 19 + TypeScript strict + Vite 6 + Zustand + Vitest + Testing Library）
-  - `src/api/tauriClient.ts`（Tauri IPC 呼び出しと開発用モック境界）
+  - `src/api/client.ts`（Tauri IPC 呼び出しと開発用モック境界）
   - VS Code ベースレイアウト：左アクティビティバー、上部ツールバー（新規/開く/保存/Undo/Redo/グリッド表示）、メインタブ枠、右サイドバー（AI Chat / Properties タブ）、下部パネル（診断一覧）、ステータスバー（延床・坪・概算金額・未保存状態）
   - **Properties パネル**: 選択部材パラメータ編集（`ApplyHumanPatch` 送信）＋ロック切替（`SetLock` 送信）
   - **AI Chat & BYOK 設定モーダル**: プロンプト送信、状態表示（生成中/承認待ち/エスカレーション）、`WAITING_FOR_APPROVAL` 時の差分リストと承認/却下ボタン、API キーの OS ストア登録/削除フォーム
