@@ -81,8 +81,8 @@ function renderDoorPaths(
     const tip1Y = s.sy + ny * half * sign;
     const tip2X = e.sx + nx * half * sign;
     const tip2Y = e.sy + ny * half * sign;
-    const sweep1 = sign > 0 ? 1 : 0;
-    const sweep2 = sign > 0 ? 0 : 1;
+    const sweep1 = sign > 0 ? 0 : 1;
+    const sweep2 = sign > 0 ? 1 : 0;
     return [
       `M ${s.sx} ${s.sy} L ${tip1X} ${tip1Y} A ${half} ${half} 0 0 ${sweep1} ${midX} ${midY}`,
       `M ${e.sx} ${e.sy} L ${tip2X} ${tip2Y} A ${half} ${half} 0 0 ${sweep2} ${midX} ${midY}`,
@@ -105,7 +105,7 @@ function renderDoorPaths(
   // 片開きドア
   const tipX = s.sx + nx * len * sign;
   const tipY = s.sy + ny * len * sign;
-  const sweepFlag = sign > 0 ? 1 : 0;
+  const sweepFlag = sign > 0 ? 0 : 1;
   return [`M ${s.sx} ${s.sy} L ${tipX} ${tipY} A ${len} ${len} 0 0 ${sweepFlag} ${e.sx} ${e.sy}`];
 }
 
@@ -235,7 +235,7 @@ export function FloorplanCanvas({
   };
 
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (drag.kind === "none") return;
+    if (drag.kind === "none" || e.pointerId !== drag.pointerId) return;
     if (drag.kind === "pan") {
       const rect = svgRef.current?.getBoundingClientRect();
       const scaleX =
@@ -268,7 +268,7 @@ export function FloorplanCanvas({
   };
 
   const finishDrag = (e: React.PointerEvent<SVGSVGElement>, cancelled: boolean) => {
-    if (drag.kind === "none") return;
+    if (drag.kind === "none" || e.pointerId !== drag.pointerId) return;
     releasePointer(drag.pointerId);
 
     if (!cancelled && activeFloor) {

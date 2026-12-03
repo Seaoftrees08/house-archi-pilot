@@ -12,7 +12,8 @@ export function SiteConfigTab({
 }: SiteConfigTabProps) {
   const { site, roof } = viewModel.floorplan;
   const revision = viewModel.properties.revision;
-  const lastRevisionRef = useRef<number | null>(null);
+  const syncKey = `${viewModel.properties.current_file_path ?? ""}:${viewModel.properties.project_name}:${viewModel.properties.active_floor_id ?? ""}:${revision}:${JSON.stringify(site)}:${JSON.stringify(roof)}`;
+  const lastSyncKeyRef = useRef<string>("");
 
   const [northAzimuth, setNorthAzimuth] = useState(site.north_azimuth_deg);
   const [coverageLimit, setCoverageLimit] = useState(
@@ -29,10 +30,10 @@ export function SiteConfigTab({
   const [roofKind, setRoofKind] = useState<RoofKind>(roof.kind);
   const [roofPitch, setRoofPitch] = useState(roof.pitch_ratio_tenths);
 
-  // ViewModel の単なる再取得で入力中の値をリセットせず、実 revision 変化時のみ同期する
+  // ViewModel の単なる再取得で入力中の値をリセットせず、プロジェクト切替や実データ変化時のみ同期する
   useEffect(() => {
-    if (lastRevisionRef.current === revision) return;
-    lastRevisionRef.current = revision;
+    if (lastSyncKeyRef.current === syncKey) return;
+    lastSyncKeyRef.current = syncKey;
     setNorthAzimuth(site.north_azimuth_deg);
     setCoverageLimit(site.regulations.building_coverage_limit_percent);
     setFarLimit(site.regulations.floor_area_ratio_limit_percent);
@@ -43,7 +44,7 @@ export function SiteConfigTab({
     );
     setRoofKind(roof.kind);
     setRoofPitch(roof.pitch_ratio_tenths);
-  }, [revision, site, roof]);
+  }, [syncKey, site, roof]);
 
   return (
     <div className="site-config-tab">

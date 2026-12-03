@@ -416,4 +416,94 @@ describe("Phase 13: 2D間取りキャンバス座標変換・パッチ発行・�
       }),
     );
   });
+
+  it("レビュー回帰: ドア円弧 sweep-flag 方向・異 pointerId 無視・同一 revision 別プロジェクト時の SiteConfigTab 再同期", async () => {
+    const user = userEvent.setup();
+    const vmA = createDefaultMockViewModel("案件A");
+    vmA.floorplan.floors[0].openings.push({
+      id: "door-1",
+      wall_id: "wall-1",
+      kind: "hinged_door",
+      offset_from_start_mm: 0,
+      width_mm: 910,
+      height_mm: 2000,
+      sill_height_mm: 0,
+      swing_side: "left",
+      swing_direction: "pull",
+      start: { x: 0, y: 0 },
+      end: { x: 910, y: 0 },
+      is_locked: false,
+    });
+    vmA.floorplan.site.north_azimuth_deg = 15;
+
+    const vmB = createDefaultMockViewModel("案件B");
+    vmB.properties.current_file_path = "C:\\temp\\b.hap-savefile";
+    vmB.floorplan.site.north_azimuth_deg = 45;
+
+    let activeVm = structuredClone(vmA);
+    const dispatched: UiCommand[] = [];
+    const client: HapClient = {
+      ...createInMemoryMockClient(vmA),
+      async getViewModel() {
+        return structuredClone(activeVm);
+      },
+      async pickOpenFile() {
+        return "C:\\temp\\b.hap-savefile";
+      },
+      async dispatchCommand(command) {
+        dispatched.push(command);
+        if (command.command === "open_project") {
+          activeVm = structuredClone(vmB);
+        }
+        return { events: [], view_model: structuredClone(activeVm) };
+      },
+    };
+
+    render(<App client={client} />);
+    const svg = await screen.findByTestId("floorplan-svg");
+
+    // 1. 片開きドア (left/pull -> sign=+1) の SVG 円弧 sweep-flag が外向き (0) であること
+    const doorPath = svg.querySelector('[data-layer="openings"] path');
+    expect(doorPath).not.toBeNull();
+    expect(doorPath?.getAttribute("d")).toMatch(/A\s+[\d.]+\s+[\d.]+\s+0\s+0\s+0\s+/);
+
+    // 2. ドラッグ中に別の pointerId=99 の pointerUp が来ても途中確定せず、pointerId=10 で確定すること
+    await user.click(screen.getByRole("button", { name: "壁" }));
+    fireEvent.pointerDown(svg, {
+      pointerId: 10,
+      button: 0,
+      clientX: 200,
+      clientY: 200,
+    });
+    fireEvent.pointerUp(svg, {
+      pointerId: 99,
+      button: 0,
+      clientX: 400,
+      clientY: 200,
+    });
+    expect(
+      dispatched.filter((c) => c.command === "apply_human_patch"),
+    ).toHaveLength(0);
+    fireEvent.pointerUp(svg, {
+      pointerId: 10,
+      button: 0,
+      clientX: 400,
+      clientY: 200,
+    });
+    await waitFor(() =>
+      expect(
+        dispatched.filter((c) => c.command === "apply_human_patch"),
+      ).toHaveLength(1),
+    );
+
+    // 3. SiteConfigTab 表示中に同一 revision (0) の別プロジェクトを開くとフォーム値が更新されること
+    await user.click(screen.getByRole("tab", { name: "敷地・配置条件" }));
+    const northInput = (await screen.findByLabelText(
+      /真北方位角/,
+    )) as HTMLInputElement;
+    expect(northInput.value).toBe("15");
+
+    await user.click(screen.getByRole("button", { name: "開く" }));
+    await waitFor(() => expect(northInput.value).toBe("45"));
+  });
 });
