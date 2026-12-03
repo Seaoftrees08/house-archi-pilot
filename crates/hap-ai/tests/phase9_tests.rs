@@ -4,7 +4,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
-use hap_ai::credentials::filter_existing_key_ids;
+use hap_ai::credentials::{filter_existing_key_ids, merge_and_filter_key_ids};
 use hap_ai::{
     AiOrchestrator, AiProviderError, AiSettings, AiWorkflowState, AnthropicProvider,
     CliSubprocessProvider, CredentialStore, GeminiProvider, InMemoryCredentialStore, LlmProvider,
@@ -69,10 +69,20 @@ fn compile_cli_helper(dir: &Path) -> PathBuf {
     };
     let bin_path = dir.join(bin_name);
     let source = r#"
-use std::io::Read;
+use std::io::{Read, Write};
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mode = args.get(1).map(|s| s.as_str()).unwrap_or("ok");
+    if mode == "fail_fast" {
+        eprintln!("cli flag rejected on stderr");
+        std::process::exit(2);
+    }
+    if mode == "sleep_no_read" {
+        let _ = std::io::stdout().write_all(b"partial stdout");
+        let _ = std::io::stdout().flush();
+        std::thread::sleep(std::time::Duration::from_secs(10));
+        return;
+    }
     let mut input = String::new();
     let _ = std::io::stdin().read_to_string(&mut input);
     if mode == "sleep" {
@@ -172,6 +182,8 @@ async fn t_p01_openai_compatible_wiremock_roundtrip_and_secret_redaction() {
     assert_eq!(reqs.len(), 1);
     let body_str = String::from_utf8_lossy(&reqs[0].body);
     assert!(!body_str.contains(&dummy_token));
+    let body_json: serde_json::Value = serde_json::from_str(&body_str).unwrap();
+    assert!(body_json.pointer("/tools/0/function/strict").is_none());
 }
 
 #[tokio::test]
@@ -211,9 +223,15 @@ async fn t_p02_anthropic_and_gemini_wiremock_roundtrip_without_query_key() {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "candidates": [{
                 "content": {
-                    "parts": [{
-                        "text": tool_json
-                    }]
+                    "parts": [
+                        {
+                            "text": "thinking internal notes...",
+                            "thought": true
+                        },
+                        {
+                            "text": tool_json
+                        }
+                    ]
                 }
             }],
             "usageMetadata": {
@@ -252,9 +270,14 @@ async fn t_p02_anthropic_and_gemini_wiremock_roundtrip_without_query_key() {
     let ant_parsed: ProposeLayoutPatchArgs = serde_json::from_str(&ant_resp.raw_tool_json).unwrap();
     assert_eq!(ant_parsed.idempotency_key, "tp02-key");
 
-    let gem_resp = gemini.generate(req).await.unwrap();
+    let gem_resp = gemini.generate(req.clone()).await.unwrap();
     let gem_parsed: ProposeLayoutPatchArgs = serde_json::from_str(&gem_resp.raw_tool_json).unwrap();
     assert_eq!(gem_parsed.idempotency_key, "tp02-key");
+
+    // Gemini 不正 model_name (パス・クエリ注入) は送信前に拒否されること
+    let mut bad_req = req;
+    bad_req.model_name = "gemini-2.5-pro?key=leak".to_string();
+    assert!(gemini.generate(bad_req).await.is_err());
 
     // Gemini のリクエスト URL クエリに API キーが一切含まれないこと
     let reqs = server.received_requests().await.unwrap();
@@ -321,14 +344,7 @@ async fn t_p03_local_llm_blocks_external_urls_redirects_and_proxies() {
         })
         .await
         .expect_err("redirect from local endpoint must not be followed");
-    // reqwest Policy::none() returns 302 response directly (mapped to HTTP 302) or redirect error
-    assert!(
-        matches!(
-            err,
-            AiProviderError::NetworkBlockedForLocal | AiProviderError::Other(_)
-        ),
-        "unexpected error: {err:?}"
-    );
+    assert_eq!(err, AiProviderError::NetworkBlockedForLocal);
 
     // プロキシ環境変数が設定されていても .no_proxy() によりローカルサーバへ直結すること
     let ok_server = MockServer::start().await;
@@ -536,20 +552,20 @@ async fn t_p06_cli_subprocess_provider_executes_kills_on_timeout_and_rejects_uns
     let parsed: ProposeLayoutPatchArgs = serde_json::from_str(&resp.raw_tool_json).unwrap();
     assert_eq!(parsed.idempotency_key, "tp06-cli");
 
-    // タイムアウト時は強制終了され AiProviderError::Timeout となること
+    // タイムアウト時は強制終了され AiProviderError::Timeout となること（大きな stdin でもデッドロックしないこと）
     let cli_slow = CliSubprocessProvider::new(
         "cli-slow",
         helper_bin.to_string_lossy().into_owned(),
-        vec!["sleep".to_string()],
+        vec!["sleep_no_read".to_string()],
         1,
-        store,
+        store.clone(),
     )
     .unwrap();
     let err = cli_slow
         .generate(LlmRequest {
             model_name: "cli".to_string(),
             system_instruction: "sys".to_string(),
-            user_prompt: "hi".to_string(),
+            user_prompt: "x".repeat(64 * 1024),
             context_json: "{}".to_string(),
             feedback_diagnostics: None,
             attempt: 0,
@@ -558,10 +574,42 @@ async fn t_p06_cli_subprocess_provider_executes_kills_on_timeout_and_rejects_uns
         .expect_err("slow cli process must time out");
     assert_eq!(err, AiProviderError::Timeout);
 
-    // 不正コマンド（空白混在、シェルメタ文字、未許可相対パス）の拒否
+    // 即終了エラー時は BrokenPipe ではなく stderr 原因が返ること
+    let cli_fail = CliSubprocessProvider::new(
+        "cli-fail",
+        helper_bin.to_string_lossy().into_owned(),
+        vec!["fail_fast".to_string()],
+        5,
+        store,
+    )
+    .unwrap();
+    let fail_err = cli_fail
+        .generate(LlmRequest {
+            model_name: "cli".to_string(),
+            system_instruction: "sys".to_string(),
+            user_prompt: "x".repeat(64 * 1024),
+            context_json: "{}".to_string(),
+            feedback_diagnostics: None,
+            attempt: 0,
+        })
+        .await
+        .expect_err("fast-failing cli must return stderr error");
+    match fail_err {
+        AiProviderError::Other(msg) => {
+            assert!(msg.contains("cli flag rejected on stderr"), "{msg}")
+        }
+        other => panic!("expected Other with stderr, got {other:?}"),
+    }
+
+    // 不正コマンド（空白混在、シェルメタ文字、未許可相対パス、Windows UNC パス）の拒否
     assert!(validate_cli_command("claude --dangerously-skip").is_err());
     assert!(validate_cli_command("claude;rm -rf /").is_err());
     assert!(validate_cli_command("./unknown-bin").is_err());
+    #[cfg(windows)]
+    {
+        assert!(validate_cli_command(r"\\attacker\share\evil.exe").is_err());
+        assert!(validate_cli_command(r"\\?\UNC\attacker\share\evil.exe").is_err());
+    }
     assert!(validate_cli_command("claude").is_ok());
 }
 
@@ -574,7 +622,18 @@ fn t_p07_credential_hydration_redaction_and_deletion() {
     let ref_a = store.store_secret("key_alpha", &secret_a).unwrap();
     let _ref_b = store.store_secret("key_beta", &secret_b).unwrap();
 
-    // 再起動後を模擬して設定上の登録キー候補から存在するキーのみ復元できること
+    // 既存キーと設定候補キーをマージしつつ実在キーのみ復元できること
+    let merged = merge_and_filter_key_ids(
+        &store,
+        &["key_beta".to_string()],
+        &["key_alpha".to_string(), "key_missing".to_string()],
+    );
+    assert_eq!(
+        merged,
+        vec!["key_beta".to_string(), "key_alpha".to_string()]
+    );
+    store.hydrate_known_key_ids(&["key_alpha".to_string(), "key_missing".to_string()]);
+
     let hydrated = filter_existing_key_ids(
         &store,
         &[

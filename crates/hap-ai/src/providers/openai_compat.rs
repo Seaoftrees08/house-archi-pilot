@@ -105,7 +105,7 @@ impl LlmProvider for OpenAiCompatibleProvider {
             validate_local_endpoint(&self.base_url)?;
         }
 
-        let secrets = self.credentials.all_secret_values();
+        let mut secrets = self.credentials.all_secret_values();
         let api_key = if self.local {
             self.secret_ref
                 .as_ref()
@@ -117,6 +117,11 @@ impl LlmProvider for OpenAiCompatibleProvider {
                 &self.provider_id,
             )?)
         };
+        if let Some(ref key) = api_key
+            && !secrets.contains(key)
+        {
+            secrets.push(key.clone());
+        }
 
         let url = format!("{}/chat/completions", self.base_url);
         let payload = json!({
@@ -137,7 +142,6 @@ impl LlmProvider for OpenAiCompatibleProvider {
                     "function": {
                         "name": "propose_layout_patch",
                         "description": "Propose structured architectural layout patches.",
-                        "strict": true,
                         "parameters": propose_layout_patch_parameters_schema()
                     }
                 }
@@ -156,13 +160,16 @@ impl LlmProvider for OpenAiCompatibleProvider {
         let resp = req_builder
             .send()
             .await
-            .map_err(|e| map_reqwest_error(e, &secrets))?;
+            .map_err(|e| map_reqwest_error(e, &secrets, self.local))?;
 
         let status = resp.status();
+        if self.local && status.is_redirection() {
+            return Err(AiProviderError::NetworkBlockedForLocal);
+        }
         let body_text = resp
             .text()
             .await
-            .map_err(|e| map_reqwest_error(e, &secrets))?;
+            .map_err(|e| map_reqwest_error(e, &secrets, self.local))?;
 
         if !status.is_success() {
             return Err(map_http_status_error(status, &body_text, &secrets));

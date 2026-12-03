@@ -173,26 +173,29 @@ impl ManagedCredentialStore for OsKeyringCredentialStore {
     }
 
     fn hydrate_known_key_ids(&self, key_ids: &[String]) {
-        let mut hydrated = Vec::new();
-        for key_id in key_ids {
-            if key_id.trim().is_empty() || hydrated.iter().any(|k| k == key_id) {
-                continue;
-            }
-            if self
-                .resolve_secret(&SecretRef {
-                    key_id: key_id.clone(),
-                })
-                .is_some()
-            {
-                hydrated.push(key_id.clone());
-            }
-        }
+        let existing = self.list_known_key_ids();
+        let hydrated = merge_and_filter_key_ids(self, &existing, key_ids);
         let mut guard = self
             .known_key_ids
             .lock()
             .expect("os keyring known_key_ids lock");
         *guard = hydrated;
     }
+}
+
+/// 既存の `known_key_ids` と候補 `key_ids` をマージし、ストア内に実在するキーのみを返す。
+pub fn merge_and_filter_key_ids(
+    store: &dyn CredentialStore,
+    existing_keys: &[String],
+    candidate_keys: &[String],
+) -> Vec<String> {
+    let mut merged = Vec::with_capacity(existing_keys.len() + candidate_keys.len());
+    for k in existing_keys.iter().chain(candidate_keys.iter()) {
+        if !k.trim().is_empty() && !merged.iter().any(|x| x == k) {
+            merged.push(k.clone());
+        }
+    }
+    filter_existing_key_ids(store, &merged)
 }
 
 /// 任意の `CredentialStore` へ非機密のキー一覧を復元する際の共通ヘルパ（テストでも使用）。

@@ -122,6 +122,18 @@ pub fn validate_cli_command(cmd: &str) -> Result<(), String> {
     }
     let path = Path::new(cmd);
     if path.is_absolute() {
+        if matches!(
+            path.components().next(),
+            Some(std::path::Component::Prefix(p))
+                if matches!(
+                    p.kind(),
+                    std::path::Prefix::UNC(..)
+                        | std::path::Prefix::VerbatimUNC(..)
+                        | std::path::Prefix::DeviceNS(..)
+                )
+        ) {
+            return Err(format!("UNC or device cli_command '{cmd}' is not allowed"));
+        }
         let meta = fs::metadata(path)
             .map_err(|_| format!("absolute cli_command '{cmd}' does not exist or is unreadable"))?;
         if !meta.is_file() {
@@ -280,10 +292,19 @@ pub fn save_ai_settings(path: &Path, settings: &AiSettings) -> Result<(), AiSett
         f.sync_all()?;
     }
     if let Err(err) = fs::rename(&tmp_path, path) {
-        // Windows での既存ファイル上書き失敗時の安全フォールバック
+        // Windows での既存ファイル上書き失敗時はバックアップ退避でデータ喪失を防ぐ
         if path.exists() {
-            let _ = fs::remove_file(path);
-            fs::rename(&tmp_path, path)?;
+            let bak_path = path.with_file_name(format!(".{file_name}.{}.bak", Uuid::new_v4()));
+            if let Err(bak_err) = fs::rename(path, &bak_path) {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(bak_err.into());
+            }
+            if let Err(replace_err) = fs::rename(&tmp_path, path) {
+                let _ = fs::rename(&bak_path, path);
+                let _ = fs::remove_file(&tmp_path);
+                return Err(replace_err.into());
+            }
+            let _ = fs::remove_file(&bak_path);
         } else {
             let _ = fs::remove_file(&tmp_path);
             return Err(err.into());

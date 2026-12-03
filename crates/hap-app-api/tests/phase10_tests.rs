@@ -210,6 +210,11 @@ fn t_t02_snap_point_to_grid_supports_shaku_meter_and_custom() {
         snap_point_to_grid(Point2::new(680, -228), custom),
         Point2::new(455, -455)
     );
+
+    // i64 境界付近でもサイレントラップアラウンドしないこと
+    let extreme = snap_point_to_grid(Point2::new(i64::MAX, i64::MIN), shaku);
+    assert!(extreme.x.0 > 0);
+    assert!(extreme.y.0 < 0);
 }
 
 #[tokio::test]
@@ -403,4 +408,129 @@ async fn t_t03_detached_ai_nonblocking_cancel_and_credential_hydration() {
     }
 
     let _ = empty_project("unused", ModuleGrid::Shaku910 {});
+}
+
+#[tokio::test]
+async fn t_t03_stage2_new_project_rejects_stale_ai_outcome_and_save_syncs_live_scene() {
+    let temp = TempDirGuard::new("hap-tt03-toctou");
+    let live_dir = temp.path.join("live-scene");
+    let save_path = temp.path.join("saved.hap-savefile");
+
+    let server = MockServer::start().await;
+    let doc = sample_two_story_house();
+    let f1_id = doc.building.floors[0].id;
+    let wall = Wall {
+        id: WallId::new_v4(),
+        start: Point2::new(5_460, 3_640),
+        end: Point2::new(7_280, 3_640),
+        thickness: Mm(120),
+        height: Mm(2_900),
+        role: WallRole::InteriorPartition,
+        is_load_bearing: false,
+        material_ref_id: None,
+    };
+    let fast_payload = json!({
+        "patches": [{
+            "op": "add_wall",
+            "floor_id": f1_id,
+            "wall": wall
+        }],
+        "idempotency_key": "tt03-toctou-key",
+        "rationale": "旧プロジェクト向け提案"
+    })
+    .to_string();
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{
+                "message": {
+                    "tool_calls": [{
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {
+                            "name": "propose_layout_patch",
+                            "arguments": fast_payload
+                        }
+                    }]
+                }
+            }]
+        })))
+        .mount(&server)
+        .await;
+
+    let store = Arc::new(InMemoryCredentialStore::default());
+    store.insert("openai_key", "dummy-toctou-token");
+    let settings = AiSettings {
+        active_profile_id: Some("p1".to_string()),
+        profiles: vec![ProviderProfile {
+            id: "p1".to_string(),
+            kind: ProviderKind::OpenAi,
+            display_name: "Mock".to_string(),
+            model_name: "gpt-mock".to_string(),
+            endpoint_url: Some(format!("{}/v1", server.uri())),
+            cli_command: None,
+            cli_args: vec![],
+            secret_ref: Some(SecretRef {
+                key_id: "openai_key".to_string(),
+            }),
+            timeout_secs: 30,
+        }],
+        registered_secret_keys: vec!["openai_key".to_string()],
+        max_retries: 2,
+    };
+
+    let mut ctrl = AppController::with_managed_store(doc, Some(live_dir), store, None);
+    ctrl.dispatch_sync(UiCommand::UpdateAiSettings { settings })
+        .unwrap();
+
+    // 1. Stage 1 開始後に、Stage 2 実行途中で NewProject を実行
+    let (prepared, _cancel) = ctrl.begin_ai_prompt("壁を追加".to_string()).unwrap();
+    let old_run_id = prepared.run_id().to_string();
+    let stale_outcome = AppController::execute_ai_prompt_detached(prepared).await;
+
+    let new_evs = ctrl
+        .dispatch_sync(UiCommand::NewProject {
+            name: "新プロジェクト".to_string(),
+            grid: ModuleGrid::Meter1000 {},
+        })
+        .unwrap();
+    assert!(new_evs.iter().any(|e| matches!(
+        e,
+        DomainEvent::AiStateChanged { state_name } if state_name == "idle"
+    )));
+
+    // 2. 旧タスクの outcome を finish_ai_prompt へ渡しても新プロジェクトを汚染しないこと
+    let finish_evs = ctrl.finish_ai_prompt(stale_outcome).unwrap();
+    assert!(finish_evs.is_empty());
+    let vm = ctrl.view_model();
+    assert!(matches!(vm.ai_state, AiWorkflowState::Idle));
+    assert!(vm.pending_ai_diff.is_none());
+    assert!(vm.last_ai_trace.is_none());
+
+    // 3. abort_ai_prompt で GeneratingPatch 固着を解除できること
+    let (prepared2, _cancel2) = ctrl.begin_ai_prompt("中断テスト".to_string()).unwrap();
+    let run_id2 = prepared2.run_id().to_string();
+    assert!(matches!(
+        ctrl.view_model().ai_state,
+        AiWorkflowState::GeneratingPatch
+    ));
+    let abort_evs = ctrl.abort_ai_prompt(&run_id2);
+    assert!(!abort_evs.is_empty());
+    assert!(matches!(ctrl.view_model().ai_state, AiWorkflowState::Idle));
+    assert_ne!(old_run_id, run_id2);
+
+    // 4. SaveProject で LiveSceneSynced イベントも発火されること
+    let save_evs = ctrl
+        .dispatch_sync(UiCommand::SaveProject { path: save_path })
+        .unwrap();
+    assert!(
+        save_evs
+            .iter()
+            .any(|e| matches!(e, DomainEvent::Saved { .. }))
+    );
+    assert!(
+        save_evs
+            .iter()
+            .any(|e| matches!(e, DomainEvent::LiveSceneSynced { .. }))
+    );
 }

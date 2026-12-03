@@ -16,12 +16,39 @@ pub const KEYRING_SERVICE_NAME: &str = "house-archi-pilot";
 
 pub struct GuiAppState {
     pub controller: Arc<Mutex<AppController>>,
-    pub active_cancel: Arc<Mutex<Option<AiCancelHandle>>>,
+    pub active_cancel: Arc<Mutex<Option<(String, AiCancelHandle)>>>,
 }
 
 fn emit_events(app: &tauri::AppHandle, events: &[DomainEvent]) {
     for ev in events {
         let _ = app.emit(DOMAIN_EVENT_CHANNEL, ev);
+    }
+}
+
+struct AiRunGuard {
+    app: tauri::AppHandle,
+    controller: Arc<Mutex<AppController>>,
+    active_cancel: Arc<Mutex<Option<(String, AiCancelHandle)>>>,
+    run_id: String,
+    completed: bool,
+}
+
+impl Drop for AiRunGuard {
+    fn drop(&mut self) {
+        if self.completed {
+            return;
+        }
+        if let Ok(mut cancel_guard) = self.active_cancel.lock()
+            && cancel_guard
+                .as_ref()
+                .is_some_and(|(id, _)| id == &self.run_id)
+        {
+            *cancel_guard = None;
+        }
+        if let Ok(mut ctrl) = self.controller.lock() {
+            let events = ctrl.abort_ai_prompt(&self.run_id);
+            emit_events(&self.app, &events);
+        }
     }
 }
 
@@ -35,20 +62,33 @@ pub fn get_view_model(state: tauri::State<'_, GuiAppState>) -> Result<ViewModel,
 }
 
 #[tauri::command]
-pub fn dispatch_command(
+pub async fn dispatch_command(
     app: tauri::AppHandle,
     state: tauri::State<'_, GuiAppState>,
     command: UiCommand,
 ) -> Result<TauriDispatchResponse, String> {
-    let resp = {
-        let mut guard = state
-            .controller
+    // プロジェクト切替時は進行中の AI タスクをキャンセルし、古いハンドルを破棄する
+    if matches!(
+        command,
+        UiCommand::NewProject { .. } | UiCommand::OpenProject { .. }
+    ) && let Ok(mut cancel_guard) = state.active_cancel.lock()
+        && let Some((_, handle)) = cancel_guard.take()
+    {
+        let _ = handle.cancel();
+    }
+
+    let controller = Arc::clone(&state.controller);
+    let resp = tokio::task::spawn_blocking(move || {
+        let mut guard = controller
             .lock()
             .map_err(|_| "controller lock poisoned".to_string())?;
         let events = guard.dispatch_sync(command).map_err(|e| e.to_string())?;
         let view_model = guard.view_model();
-        TauriDispatchResponse { events, view_model }
-    };
+        Ok::<TauriDispatchResponse, String>(TauriDispatchResponse { events, view_model })
+    })
+    .await
+    .map_err(|e| format!("dispatch_command worker failed: {e}"))??;
+
     emit_events(&app, &resp.events);
     Ok(resp)
 }
@@ -59,19 +99,29 @@ pub async fn submit_ai_prompt(
     state: tauri::State<'_, GuiAppState>,
     prompt: String,
 ) -> Result<TauriDispatchResponse, String> {
-    // Stage 1: 短時間ロックで実行コンテキストを準備し即ロック解放
+    // Stage 1: active_cancel ロック確認のうえ短時間ロックで実行コンテキストを準備し即ロック解放
     let prepared = {
+        let mut cancel_guard = state
+            .active_cancel
+            .lock()
+            .map_err(|_| "cancel lock poisoned".to_string())?;
         let mut guard = state
             .controller
             .lock()
             .map_err(|_| "controller lock poisoned".to_string())?;
         let (prepared, cancel_handle) = guard.begin_ai_prompt(prompt).map_err(|e| e.to_string())?;
-        let mut cancel_guard = state
-            .active_cancel
-            .lock()
-            .map_err(|_| "cancel lock poisoned".to_string())?;
-        *cancel_guard = Some(cancel_handle);
+        let run_id = prepared.run_id().to_string();
+        *cancel_guard = Some((run_id, cancel_handle));
         prepared
+    };
+
+    let run_id = prepared.run_id().to_string();
+    let mut run_guard = AiRunGuard {
+        app: app.clone(),
+        controller: Arc::clone(&state.controller),
+        active_cancel: Arc::clone(&state.active_cancel),
+        run_id: run_id.clone(),
+        completed: false,
     };
 
     let _ = app.emit(
@@ -84,9 +134,12 @@ pub async fn submit_ai_prompt(
     // Stage 2: ロックを一切保持せずに非同期 LLM 通信 + 検証リトライを実行
     let outcome = AppController::execute_ai_prompt_detached(prepared).await;
 
-    // Stage 3: 短時間ロックで結果を反映
+    // Stage 3: 短時間ロックで結果を反映（自身の run_id 一致時のみキャンセルハンドルを解除）
+    run_guard.completed = true;
     let resp = {
-        if let Ok(mut cancel_guard) = state.active_cancel.lock() {
+        if let Ok(mut cancel_guard) = state.active_cancel.lock()
+            && cancel_guard.as_ref().is_some_and(|(id, _)| id == &run_id)
+        {
             *cancel_guard = None;
         }
         let mut guard = state
@@ -107,7 +160,9 @@ pub fn cancel_ai_prompt(state: tauri::State<'_, GuiAppState>) -> Result<bool, St
         .active_cancel
         .lock()
         .map_err(|_| "cancel lock poisoned".to_string())?;
-    Ok(guard.as_ref().is_some_and(AiCancelHandle::cancel))
+    Ok(guard
+        .as_ref()
+        .is_some_and(|(_, handle)| AiCancelHandle::cancel(handle)))
 }
 
 #[tauri::command]
@@ -123,14 +178,14 @@ pub fn get_ai_settings(state: tauri::State<'_, GuiAppState>) -> Result<AiSetting
 }
 
 #[tauri::command]
-pub fn update_ai_settings(
+pub async fn update_ai_settings(
     app: tauri::AppHandle,
     state: tauri::State<'_, GuiAppState>,
     settings: AiSettings,
 ) -> Result<AiSettingsViewDto, String> {
-    let (dto, events) = {
-        let mut guard = state
-            .controller
+    let controller = Arc::clone(&state.controller);
+    let (dto, events) = tokio::task::spawn_blocking(move || {
+        let mut guard = controller
             .lock()
             .map_err(|_| "controller lock poisoned".to_string())?;
         let events = guard
@@ -140,45 +195,54 @@ pub fn update_ai_settings(
             settings: guard.ai_settings().clone(),
             configured_secret_keys: guard.configured_secret_keys(),
         };
-        (dto, events)
-    };
+        Ok::<(AiSettingsViewDto, Vec<DomainEvent>), String>((dto, events))
+    })
+    .await
+    .map_err(|e| format!("update_ai_settings worker failed: {e}"))??;
+
     emit_events(&app, &events);
     Ok(dto)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn store_api_key(
+pub async fn store_api_key(
     app: tauri::AppHandle,
     state: tauri::State<'_, GuiAppState>,
     key_id: String,
     api_key: String,
 ) -> Result<SecretRef, String> {
-    let secret_ref = {
-        let mut guard = state
-            .controller
+    let controller = Arc::clone(&state.controller);
+    let secret_ref = tokio::task::spawn_blocking(move || {
+        let mut guard = controller
             .lock()
             .map_err(|_| "controller lock poisoned".to_string())?;
         guard
             .store_api_key(&key_id, &api_key)
-            .map_err(|e| e.to_string())?
-    };
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("store_api_key worker failed: {e}"))??;
+
     let _ = app.emit(DOMAIN_EVENT_CHANNEL, &DomainEvent::AiSettingsUpdated);
     Ok(secret_ref)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn delete_api_key(
+pub async fn delete_api_key(
     app: tauri::AppHandle,
     state: tauri::State<'_, GuiAppState>,
     key_id: String,
 ) -> Result<(), String> {
-    {
-        let mut guard = state
-            .controller
+    let controller = Arc::clone(&state.controller);
+    tokio::task::spawn_blocking(move || {
+        let mut guard = controller
             .lock()
             .map_err(|_| "controller lock poisoned".to_string())?;
-        guard.delete_api_key(&key_id).map_err(|e| e.to_string())?;
-    }
+        guard.delete_api_key(&key_id).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("delete_api_key worker failed: {e}"))??;
+
     let _ = app.emit(DOMAIN_EVENT_CHANNEL, &DomainEvent::AiSettingsUpdated);
     Ok(())
 }

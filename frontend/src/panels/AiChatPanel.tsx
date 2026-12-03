@@ -5,6 +5,7 @@ import { AiDiffPreviewCard } from "./AiDiffPreviewCard";
 interface AiChatPanelProps {
   viewModel: ViewModel;
   aiBusy: boolean;
+  proposalBusy: boolean;
   aiError: string | null;
   onSubmitPrompt: (prompt: string) => void;
   onCancelPrompt: () => void;
@@ -20,6 +21,7 @@ interface AiChatPanelProps {
 export function AiChatPanel({
   viewModel,
   aiBusy,
+  proposalBusy,
   aiError,
   onSubmitPrompt,
   onCancelPrompt,
@@ -81,6 +83,7 @@ export function AiChatPanel({
       {pending_ai_diff && (
         <AiDiffPreviewCard
           pending={pending_ai_diff}
+          busy={proposalBusy}
           onApprove={onApproveProposal}
           onReject={onRejectProposal}
         />

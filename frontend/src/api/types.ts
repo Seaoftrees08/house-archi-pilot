@@ -293,8 +293,12 @@ export type UiCommand =
 export interface RoomViewDto {
   id: string;
   name: string;
+  kind: RoomKind;
   polygon: Point2[];
+  ceiling_height_override_mm: number | null;
   is_void: boolean;
+  finish_ref_id: string | null;
+  notes: string;
   is_locked: boolean;
 }
 
@@ -358,6 +362,7 @@ export interface RoofViewDto {
   pitch_ratio_tenths: number;
   eaves_overhang_mm: number;
   ridge_elevation_mm: number;
+  material_ref_id: string | null;
   is_locked: boolean;
 }
 

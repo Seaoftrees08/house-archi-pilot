@@ -14,10 +14,10 @@ use hap_engine::{ChangeSource, EngineError, PatchBatch, PatchEngine, PatchOp};
 use hap_estimator::{EstimateSummary, EstimatorError, estimate_project};
 use hap_model::fixtures::empty_project;
 pub use hap_model::{
-    Column, ColumnId, ColumnKind, Floor, FloorId, LockTarget, Mm, ModuleGrid, Opening, OpeningId,
-    OpeningKind, PluginId, Point2, ProjectDocument, RoadEdge, Roof, RoofKind, Room, RoomId,
-    RoomKind, Site, SiteRegulations, Stair, StairId, StairKind, SwingDirection, SwingSide, Wall,
-    WallId, WallRole,
+    Column, ColumnId, ColumnKind, Floor, FloorId, LockTarget, MaterialRefId, Mm, ModuleGrid,
+    Opening, OpeningId, OpeningKind, PluginId, Point2, ProjectDocument, RoadEdge, Roof, RoofKind,
+    Room, RoomId, RoomKind, Site, SiteRegulations, Stair, StairId, StairKind, SwingDirection,
+    SwingSide, Wall, WallId, WallRole,
 };
 use hap_plugin_api::{PluginError, PluginExtensionPatch, PluginHost};
 use hap_storage::{
@@ -181,7 +181,7 @@ fn snap_scalar_to_pitch(value: i64, pitch: i64) -> i64 {
     } else {
         ((v - p / 2) / p) * p
     };
-    snapped as i64
+    snapped.clamp(i64::MIN as i128, i64::MAX as i128) as i64
 }
 
 /// 描画用の部屋 DTO（Read-Only）。
@@ -190,8 +190,12 @@ fn snap_scalar_to_pitch(value: i64, pitch: i64) -> i64 {
 pub struct RoomViewDto {
     pub id: String,
     pub name: String,
+    pub kind: RoomKind,
     pub polygon: Vec<Point2>,
+    pub ceiling_height_override_mm: Option<i64>,
     pub is_void: bool,
+    pub finish_ref_id: Option<MaterialRefId>,
+    pub notes: String,
     pub is_locked: bool,
 }
 
@@ -273,6 +277,7 @@ pub struct RoofViewDto {
     pub pitch_ratio_tenths: u32,
     pub eaves_overhang_mm: i64,
     pub ridge_elevation_mm: i64,
+    pub material_ref_id: Option<MaterialRefId>,
     pub is_locked: bool,
 }
 
@@ -429,6 +434,12 @@ pub struct PreparedAiExecution {
     input: DetachedAiInput,
     provider: Arc<dyn LlmProvider>,
     cancel_rx: watch::Receiver<bool>,
+}
+
+impl PreparedAiExecution {
+    pub fn run_id(&self) -> &str {
+        &self.input.run_id
+    }
 }
 
 /// 単一 `ProjectDocument` を保持し、全 Core クレートを調停する薄い UI 向けファサード。
@@ -621,6 +632,7 @@ impl AppController {
                 let doc = empty_project(&name, grid);
                 self.engine.replace_document(doc);
                 self.assets.clear();
+                let reset_ai = !matches!(self.ai.state(), AiWorkflowState::Idle);
                 self.ai.reset();
                 self.saved_revision = Some(self.engine.document().revision);
                 self.plugin_dirty = false;
@@ -628,6 +640,11 @@ impl AppController {
                 self.selection = SelectionTarget::None;
                 self.normalize_active_floor_and_selection();
                 self.recompute_derived();
+                if reset_ai {
+                    events.push(DomainEvent::AiStateChanged {
+                        state_name: "idle".to_string(),
+                    });
+                }
                 events.push(DomainEvent::DocumentUpdated {
                     revision: self.engine.document().revision,
                 });
@@ -637,6 +654,7 @@ impl AppController {
                 let loaded = load_project(&path)?;
                 self.engine.replace_document(loaded.document);
                 self.assets = loaded.assets;
+                let reset_ai = !matches!(self.ai.state(), AiWorkflowState::Idle);
                 self.ai.reset();
                 self.saved_revision = Some(self.engine.document().revision);
                 self.plugin_dirty = false;
@@ -644,6 +662,11 @@ impl AppController {
                 self.selection = SelectionTarget::None;
                 self.normalize_active_floor_and_selection();
                 self.recompute_derived();
+                if reset_ai {
+                    events.push(DomainEvent::AiStateChanged {
+                        state_name: "idle".to_string(),
+                    });
+                }
                 events.push(DomainEvent::DocumentUpdated {
                     revision: self.engine.document().revision,
                 });
@@ -656,6 +679,7 @@ impl AppController {
                 let path_str = path.to_string_lossy().into_owned();
                 self.current_file_path = Some(path_str.clone());
                 events.push(DomainEvent::Saved { path: path_str });
+                self.sync_live_scene_if_configured(&mut events)?;
             }
             UiCommand::ApplyHumanPatch { mut batch } => {
                 batch.source = ChangeSource::Human;
@@ -818,16 +842,30 @@ impl AppController {
         .await
     }
 
+    /// Stage 1〜2 の異常終了・Future 中断時に `GeneratingPatch` 固着を解除する。
+    pub fn abort_ai_prompt(&mut self, run_id: &str) -> Vec<DomainEvent> {
+        if self.ai.abort_detached_run(run_id) {
+            vec![DomainEvent::AiStateChanged {
+                state_name: "idle".to_string(),
+            }]
+        } else {
+            Vec::new()
+        }
+    }
+
     /// 3 段階ロック分離の Stage 3: 短時間ロック内で AI 実行結果を反映し、イベントを返す。
     pub fn finish_ai_prompt(
         &mut self,
         outcome: DetachedAiOutcome,
     ) -> Result<Vec<DomainEvent>, AppError> {
-        let state = self
+        if !self
             .ai
-            .finish_detached_run(self.engine.document().revision, outcome);
+            .finish_detached_run_if_active(self.engine.document().revision, outcome)
+        {
+            return Ok(Vec::new());
+        }
         Ok(vec![DomainEvent::AiStateChanged {
-            state_name: ai_state_label(state).to_string(),
+            state_name: ai_state_label(self.ai.state()).to_string(),
         }])
     }
 
@@ -927,8 +965,12 @@ impl AppController {
                         .map(|r| RoomViewDto {
                             id: r.id.to_string(),
                             name: r.name.clone(),
+                            kind: r.kind,
                             polygon: r.polygon.clone(),
+                            ceiling_height_override_mm: r.ceiling_height_override.map(|m| m.0),
                             is_void: r.is_void,
+                            finish_ref_id: r.finish_ref_id,
+                            notes: r.notes.clone(),
                             is_locked: doc
                                 .locks
                                 .is_effectively_locked(doc, &LockTarget::Room(r.id)),
@@ -968,6 +1010,7 @@ impl AppController {
             pitch_ratio_tenths: doc.building.roof.pitch_ratio_tenths,
             eaves_overhang_mm: doc.building.roof.eaves_overhang.0,
             ridge_elevation_mm: doc.building.roof.ridge_elevation.0,
+            material_ref_id: doc.building.roof.material_ref_id,
             is_locked: doc.locks.is_effectively_locked(doc, &LockTarget::Roof),
         };
 

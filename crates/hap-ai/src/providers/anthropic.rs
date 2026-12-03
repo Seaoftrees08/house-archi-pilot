@@ -52,12 +52,15 @@ impl LlmProvider for AnthropicProvider {
     }
 
     async fn generate(&self, request: LlmRequest) -> Result<LlmResponse, AiProviderError> {
-        let secrets = self.credentials.all_secret_values();
+        let mut secrets = self.credentials.all_secret_values();
         let api_key = resolve_api_key(
             self.credentials.as_ref(),
             self.secret_ref.as_ref(),
             &self.provider_id,
         )?;
+        if !secrets.contains(&api_key) {
+            secrets.push(api_key.clone());
+        }
 
         let url = format!("{}/messages", self.base_url);
         let payload = json!({
@@ -91,13 +94,13 @@ impl LlmProvider for AnthropicProvider {
             .json(&payload)
             .send()
             .await
-            .map_err(|e| map_reqwest_error(e, &secrets))?;
+            .map_err(|e| map_reqwest_error(e, &secrets, false))?;
 
         let status = resp.status();
         let body_text = resp
             .text()
             .await
-            .map_err(|e| map_reqwest_error(e, &secrets))?;
+            .map_err(|e| map_reqwest_error(e, &secrets, false))?;
 
         if !status.is_success() {
             return Err(map_http_status_error(status, &body_text, &secrets));

@@ -2,6 +2,7 @@ import type { PatchOp, PendingAiDiffViewModel } from "../api/types";
 
 interface AiDiffPreviewCardProps {
   pending: PendingAiDiffViewModel;
+  busy?: boolean;
   onApprove: (
     runId: string,
     idempotencyKey: string,
@@ -35,6 +36,7 @@ function summarizePatchOp(op: PatchOp): string {
 
 export function AiDiffPreviewCard({
   pending,
+  busy = false,
   onApprove,
   onReject,
 }: AiDiffPreviewCardProps) {
@@ -53,6 +55,7 @@ export function AiDiffPreviewCard({
         <button
           type="button"
           className="btn-primary"
+          disabled={busy}
           onClick={() =>
             onApprove(
               pending.run_id,
@@ -61,11 +64,12 @@ export function AiDiffPreviewCard({
             )
           }
         >
-          承認して適用
+          {busy ? "適用中..." : "承認して適用"}
         </button>
         <button
           type="button"
           className="btn-secondary"
+          disabled={busy}
           onClick={() => onReject(pending.run_id)}
         >
           却下

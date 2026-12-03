@@ -388,6 +388,7 @@ pub struct AiOrchestrator {
     max_retries: u8,
     last_trace: Option<AiRunTrace>,
     credential_store: Arc<dyn CredentialStore>,
+    active_run_id: Option<String>,
 }
 
 impl AiOrchestrator {
@@ -397,6 +398,7 @@ impl AiOrchestrator {
             max_retries: DEFAULT_MAX_RETRIES,
             last_trace: None,
             credential_store,
+            active_run_id: None,
         }
     }
 
@@ -417,6 +419,7 @@ impl AiOrchestrator {
     }
 
     pub fn reset(&mut self) {
+        self.active_run_id = None;
         self.state = AiWorkflowState::Idle;
     }
 
@@ -443,6 +446,7 @@ impl AiOrchestrator {
         let secrets = self.credential_store.all_secret_values();
         let (context_str, safe_prompt) =
             build_sanitized_context(engine.document(), user_prompt, &secrets);
+        self.active_run_id = Some(run_id.clone());
         self.state = AiWorkflowState::GeneratingPatch;
         DetachedAiInput {
             run_id,
@@ -456,16 +460,45 @@ impl AiOrchestrator {
         }
     }
 
-    /// ロック外で実行された AI 結果を検証し、状態機械と直近トレースを更新する。
-    pub fn finish_detached_run(
+    /// Stage 2 中断・パニック時に該当 `run_id` の `GeneratingPatch` 固着を確実に解除する。
+    pub fn abort_detached_run(&mut self, run_id: &str) -> bool {
+        if self.active_run_id.as_deref() == Some(run_id)
+            && matches!(
+                self.state,
+                AiWorkflowState::GeneratingPatch
+                    | AiWorkflowState::CollectingContext
+                    | AiWorkflowState::Validating
+            )
+        {
+            self.active_run_id = None;
+            self.state = AiWorkflowState::Idle;
+            return true;
+        }
+        false
+    }
+
+    /// ロック外で実行された AI 結果が現在のアクティブ `run_id` と一致する場合のみ反映する。
+    /// 一致しない（プロジェクト切替やリセット後の古い結果）場合は状態・トレースを変更せず `false` を返す。
+    pub fn finish_detached_run_if_active(
         &mut self,
         current_revision: u64,
         outcome: DetachedAiOutcome,
-    ) -> &AiWorkflowState {
+    ) -> bool {
+        if self.active_run_id.as_deref() != Some(outcome.run_id.as_str())
+            || !matches!(
+                self.state,
+                AiWorkflowState::GeneratingPatch
+                    | AiWorkflowState::CollectingContext
+                    | AiWorkflowState::Validating
+            )
+        {
+            return false;
+        }
+        self.active_run_id = None;
         if outcome.cancelled {
             self.state = AiWorkflowState::Idle;
             self.last_trace = Some(outcome.trace);
-            return &self.state;
+            return true;
         }
         if let AiWorkflowState::WaitingForApproval(ref pending) = outcome.next_state
             && current_revision != pending.base_revision
@@ -481,10 +514,20 @@ impl AiOrchestrator {
             let mut trace = outcome.trace;
             trace.stop_reason = "revision_conflict_during_generation".to_string();
             self.last_trace = Some(trace);
-            return &self.state;
+            return true;
         }
         self.state = outcome.next_state;
         self.last_trace = Some(outcome.trace);
+        true
+    }
+
+    /// ロック外で実行された AI 結果を検証し、状態機械と直近トレースを更新する。
+    pub fn finish_detached_run(
+        &mut self,
+        current_revision: u64,
+        outcome: DetachedAiOutcome,
+    ) -> &AiWorkflowState {
+        let _ = self.finish_detached_run_if_active(current_revision, outcome);
         &self.state
     }
 

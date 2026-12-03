@@ -193,7 +193,7 @@ jobs:
       - name: Check Tauri GUI feature build
         run: |
           mkdir -p frontend/dist
-          cargo check -p hap-tauri --features tauri-gui
+          cargo clippy -p hap-tauri --features tauri-gui --all-targets -- -D warnings
 
   frontend:
     name: Frontend checks

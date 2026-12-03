@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createDefaultClient, type HapClient } from "./api/client";
 import type {
   AiSettings,
@@ -30,7 +30,10 @@ export function App({ client: providedClient }: AppProps) {
   );
   const [viewModel, setViewModel] = useState<ViewModel | null>(null);
   const [aiBusy, setAiBusy] = useState(false);
+  const [proposalBusy, setProposalBusy] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+  const vmSeqRef = useRef(0);
+  const mountedRef = useRef(true);
 
   const activeMainTab = useUiStore((s) => s.activeMainTab);
   const settingsOpen = useUiStore((s) => s.settingsOpen);
@@ -40,105 +43,154 @@ export function App({ client: providedClient }: AppProps) {
   const setHighlightedTargetId = useUiStore((s) => s.setHighlightedTargetId);
   const setStatusMessage = useUiStore((s) => s.setStatusMessage);
 
-  const refreshViewModel = useCallback(async () => {
-    const vm = await client.getViewModel();
+  const applyLatestViewModel = useCallback((vm: ViewModel, seq: number) => {
+    if (!mountedRef.current || seq < vmSeqRef.current) {
+      return;
+    }
+    vmSeqRef.current = seq;
     setViewModel(vm);
-  }, [client]);
+  }, []);
+
+  const refreshViewModel = useCallback(async () => {
+    const seq = ++vmSeqRef.current;
+    try {
+      const vm = await client.getViewModel();
+      applyLatestViewModel(vm, seq);
+    } catch (err) {
+      if (mountedRef.current) {
+        setStatusMessage(String(err));
+      }
+    }
+  }, [applyLatestViewModel, client, setStatusMessage]);
 
   useEffect(() => {
-    let active = true;
-    void client.getViewModel().then((vm) => {
-      if (active) setViewModel(vm);
-    });
+    mountedRef.current = true;
+    void refreshViewModel();
     let unlisten: (() => void) | null = null;
     void client
       .listenDomainEvents((ev) => {
-        if (!active) return;
+        if (!mountedRef.current) return;
         if (ev.event === "error_occurred") {
           setStatusMessage(ev.message);
         }
-        void client.getViewModel().then((vm) => {
-          if (active) setViewModel(vm);
-        });
+        void refreshViewModel();
       })
       .then((fn) => {
-        if (active) {
+        if (mountedRef.current) {
           unlisten = fn;
         } else {
           fn();
         }
+      })
+      .catch((err) => {
+        if (mountedRef.current) {
+          setStatusMessage(String(err));
+        }
       });
     return () => {
-      active = false;
+      mountedRef.current = false;
       if (unlisten) unlisten();
     };
-  }, [client, setStatusMessage]);
+  }, [client, refreshViewModel, setStatusMessage]);
 
   const sendCommand = useCallback(
-    async (command: UiCommand) => {
+    async (command: UiCommand, rethrow = false) => {
+      const seq = ++vmSeqRef.current;
       try {
         const resp = await client.dispatchCommand(command);
-        setViewModel(resp.view_model);
+        applyLatestViewModel(resp.view_model, seq);
         setStatusMessage(null);
         return resp;
       } catch (err) {
         const msg = String(err);
-        setStatusMessage(msg);
-        throw err;
+        if (mountedRef.current) {
+          setStatusMessage(msg);
+        }
+        if (rethrow) {
+          throw err;
+        }
+        return null;
       }
     },
-    [client, setStatusMessage],
+    [applyLatestViewModel, client, setStatusMessage],
   );
 
+  const confirmDiscardIfDirty = useCallback(() => {
+    if (!viewModel?.properties.is_dirty) return true;
+    if (typeof window !== "undefined" && typeof window.confirm === "function") {
+      return window.confirm("未保存の変更があります。破棄して続行しますか？");
+    }
+    return true;
+  }, [viewModel?.properties.is_dirty]);
+
   const handleNewProject = useCallback(async () => {
+    if (!confirmDiscardIfDirty()) return;
     const grid = viewModel?.properties.module_grid ?? { kind: "shaku910" };
-    await sendCommand({
+    const resp = await sendCommand({
       command: "new_project",
       name: "Untitled Project",
       grid,
     });
-    setAiError(null);
-  }, [sendCommand, viewModel]);
+    if (resp) setAiError(null);
+  }, [confirmDiscardIfDirty, sendCommand, viewModel]);
 
   const handleOpenProject = useCallback(async () => {
-    const path = await client.pickOpenFile();
-    if (!path) return;
-    await sendCommand({ command: "open_project", path });
-    setAiError(null);
-  }, [client, sendCommand]);
+    if (!confirmDiscardIfDirty()) return;
+    try {
+      const path = await client.pickOpenFile();
+      if (!path) return;
+      const resp = await sendCommand({ command: "open_project", path });
+      if (resp) setAiError(null);
+    } catch (err) {
+      setStatusMessage(String(err));
+    }
+  }, [client, confirmDiscardIfDirty, sendCommand, setStatusMessage]);
 
   const handleSaveProject = useCallback(async () => {
-    const existing = viewModel?.properties.current_file_path;
-    const targetPath =
-      existing ??
-      (await client.pickSaveFile(
-        `${viewModel?.properties.project_name ?? "project"}.hap-savefile`,
-      ));
-    if (!targetPath) return;
-    await sendCommand({ command: "save_project", path: targetPath });
-    setStatusMessage(`保存しました: ${targetPath}`);
+    try {
+      const existing = viewModel?.properties.current_file_path;
+      const targetPath =
+        existing ??
+        (await client.pickSaveFile(
+          `${viewModel?.properties.project_name ?? "project"}.hap-savefile`,
+        ));
+      if (!targetPath) return;
+      const resp = await sendCommand({ command: "save_project", path: targetPath });
+      if (resp) setStatusMessage(`保存しました: ${targetPath}`);
+    } catch (err) {
+      setStatusMessage(String(err));
+    }
   }, [client, sendCommand, setStatusMessage, viewModel]);
 
   const handleSubmitAiPrompt = useCallback(
     async (prompt: string) => {
+      const seq = ++vmSeqRef.current;
       setAiBusy(true);
       setAiError(null);
       try {
         const resp = await client.submitAiPrompt(prompt);
-        setViewModel(resp.view_model);
+        applyLatestViewModel(resp.view_model, seq);
       } catch (err) {
-        setAiError(String(err));
+        if (mountedRef.current) {
+          setAiError(String(err));
+        }
       } finally {
-        setAiBusy(false);
+        if (mountedRef.current) {
+          setAiBusy(false);
+        }
       }
     },
-    [client],
+    [applyLatestViewModel, client],
   );
 
   const handleCancelAiPrompt = useCallback(async () => {
-    await client.cancelAiPrompt();
-    await refreshViewModel();
-  }, [client, refreshViewModel]);
+    try {
+      await client.cancelAiPrompt();
+      await refreshViewModel();
+    } catch (err) {
+      setStatusMessage(String(err));
+    }
+  }, [client, refreshViewModel, setStatusMessage]);
 
   const handleApproveProposal = useCallback(
     async (
@@ -146,14 +198,19 @@ export function App({ client: providedClient }: AppProps) {
       idempotencyKey: string,
       expectedBaseRevision: number,
     ) => {
+      if (proposalBusy) return;
+      setProposalBusy(true);
       setAiError(null);
       try {
-        await sendCommand({
-          command: "approve_ai_proposal",
-          run_id: runId,
-          idempotency_key: idempotencyKey,
-          expected_base_revision: expectedBaseRevision,
-        });
+        await sendCommand(
+          {
+            command: "approve_ai_proposal",
+            run_id: runId,
+            idempotency_key: idempotencyKey,
+            expected_base_revision: expectedBaseRevision,
+          },
+          true,
+        );
       } catch (err) {
         const msg = String(err);
         if (msg.toLowerCase().includes("revision conflict")) {
@@ -161,17 +218,29 @@ export function App({ client: providedClient }: AppProps) {
         } else {
           setAiError(msg);
         }
+      } finally {
+        if (mountedRef.current) {
+          setProposalBusy(false);
+        }
       }
     },
-    [sendCommand],
+    [proposalBusy, sendCommand],
   );
 
   const handleRejectProposal = useCallback(
     async (runId: string) => {
+      if (proposalBusy) return;
+      setProposalBusy(true);
       setAiError(null);
-      await sendCommand({ command: "reject_ai_proposal", run_id: runId });
+      try {
+        await sendCommand({ command: "reject_ai_proposal", run_id: runId });
+      } finally {
+        if (mountedRef.current) {
+          setProposalBusy(false);
+        }
+      }
     },
-    [sendCommand],
+    [proposalBusy, sendCommand],
   );
 
   const handleApplyHumanPatch = useCallback(
@@ -240,8 +309,13 @@ export function App({ client: providedClient }: AppProps) {
 
   const handleTriggerCalculation = useCallback(
     async (kind: CalculationKind) => {
-      await sendCommand({ command: "trigger_heavy_calculation", kind });
-      setStatusMessage("重量計算ジョブをキューに追加しました (Milestone 3枠)");
+      const resp = await sendCommand({
+        command: "trigger_heavy_calculation",
+        kind,
+      });
+      if (resp) {
+        setStatusMessage("重量計算ジョブをキューに追加しました (Milestone 3枠)");
+      }
     },
     [sendCommand, setStatusMessage],
   );
@@ -317,6 +391,7 @@ export function App({ client: providedClient }: AppProps) {
         <RightSidebar
           viewModel={viewModel}
           aiBusy={aiBusy}
+          proposalBusy={proposalBusy}
           aiError={aiError}
           onSubmitAiPrompt={(p) => void handleSubmitAiPrompt(p)}
           onCancelAiPrompt={() => void handleCancelAiPrompt()}

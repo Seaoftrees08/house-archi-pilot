@@ -55,11 +55,15 @@ pub(crate) fn build_http_client(
         .map_err(|e| AiProviderError::Other(format!("failed to build http client: {e}")))
 }
 
-pub(crate) fn map_reqwest_error(err: reqwest::Error, secrets: &[String]) -> AiProviderError {
+pub(crate) fn map_reqwest_error(
+    err: reqwest::Error,
+    secrets: &[String],
+    local_only: bool,
+) -> AiProviderError {
     if err.is_timeout() {
         return AiProviderError::Timeout;
     }
-    if err.is_redirect() {
+    if local_only && err.is_redirect() {
         return AiProviderError::NetworkBlockedForLocal;
     }
     let msg = sanitize_secrets(&err.to_string(), secrets);

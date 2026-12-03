@@ -103,6 +103,7 @@ export function createDefaultMockViewModel(
         pitch_ratio_tenths: 35,
         eaves_overhang_mm: 600,
         ridge_elevation_mm: 7200,
+        material_ref_id: null,
         is_locked: false,
       },
       building_footprint_offset: { x: 0, y: 0 },

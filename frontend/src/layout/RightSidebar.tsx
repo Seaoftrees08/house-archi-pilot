@@ -6,6 +6,7 @@ import { useUiStore } from "../store/uiStore";
 interface RightSidebarProps {
   viewModel: ViewModel;
   aiBusy: boolean;
+  proposalBusy: boolean;
   aiError: string | null;
   onSubmitAiPrompt: (prompt: string) => void;
   onCancelAiPrompt: () => void;
@@ -23,6 +24,7 @@ interface RightSidebarProps {
 export function RightSidebar({
   viewModel,
   aiBusy,
+  proposalBusy,
   aiError,
   onSubmitAiPrompt,
   onCancelAiPrompt,
@@ -63,6 +65,7 @@ export function RightSidebar({
           <AiChatPanel
             viewModel={viewModel}
             aiBusy={aiBusy}
+            proposalBusy={proposalBusy}
             aiError={aiError}
             onSubmitPrompt={onSubmitAiPrompt}
             onCancelPrompt={onCancelAiPrompt}

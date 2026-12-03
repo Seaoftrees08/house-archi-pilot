@@ -44,6 +44,22 @@ impl GeminiProvider {
     }
 }
 
+fn validate_gemini_model_name(model_name: &str) -> Result<(), AiProviderError> {
+    let trimmed = model_name.trim();
+    if trimmed.is_empty()
+        || trimmed != model_name
+        || model_name.contains("..")
+        || model_name
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\' | '?' | '#'))
+    {
+        return Err(AiProviderError::Other(
+            "invalid Gemini model_name".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 #[async_trait]
 impl LlmProvider for GeminiProvider {
     fn provider_id(&self) -> &str {
@@ -51,12 +67,16 @@ impl LlmProvider for GeminiProvider {
     }
 
     async fn generate(&self, request: LlmRequest) -> Result<LlmResponse, AiProviderError> {
-        let secrets = self.credentials.all_secret_values();
+        validate_gemini_model_name(&request.model_name)?;
+        let mut secrets = self.credentials.all_secret_values();
         let api_key = resolve_api_key(
             self.credentials.as_ref(),
             self.secret_ref.as_ref(),
             &self.provider_id,
         )?;
+        if !secrets.contains(&api_key) {
+            secrets.push(api_key.clone());
+        }
 
         // API キーは必ず x-goog-api-key ヘッダで送信し、URL クエリ ?key= への埋め込みを禁止する
         let url = format!(
@@ -90,13 +110,13 @@ impl LlmProvider for GeminiProvider {
             .json(&payload)
             .send()
             .await
-            .map_err(|e| map_reqwest_error(e, &secrets))?;
+            .map_err(|e| map_reqwest_error(e, &secrets, false))?;
 
         let status = resp.status();
         let body_text = resp
             .text()
             .await
-            .map_err(|e| map_reqwest_error(e, &secrets))?;
+            .map_err(|e| map_reqwest_error(e, &secrets, false))?;
 
         if !status.is_success() {
             return Err(map_http_status_error(status, &body_text, &secrets));
@@ -114,6 +134,9 @@ impl LlmProvider for GeminiProvider {
 
         let mut raw_tool_json = None;
         for part in parts {
+            if part.get("thought").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
             if let Some(args) = part.pointer("/functionCall/args") {
                 raw_tool_json = Some(args.to_string());
                 break;

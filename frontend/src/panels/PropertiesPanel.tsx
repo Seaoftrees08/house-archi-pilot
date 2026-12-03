@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type {
   LockTarget,
   PatchBatch,
@@ -12,9 +12,7 @@ interface PropertiesPanelProps {
   onSetLock: (target: LockTarget, locked: boolean) => void;
 }
 
-function lockTargetForSelection(
-  sel: SelectedElementProperties,
-): LockTarget {
+function lockTargetForSelection(sel: SelectedElementProperties): LockTarget {
   switch (sel.kind) {
     case "site":
       return { kind: "site" };
@@ -41,6 +39,9 @@ export function PropertiesPanel({
   onSetLock,
 }: PropertiesPanelProps) {
   const sel = viewModel.properties.selected_properties;
+  const revision = viewModel.properties.revision;
+  const selectionKey = JSON.stringify(viewModel.properties.selection);
+  const lastSyncTokenRef = useRef<string>("");
 
   const [roomName, setRoomName] = useState("");
   const [roomNotes, setRoomNotes] = useState("");
@@ -51,8 +52,16 @@ export function PropertiesPanel({
   const [openingHeight, setOpeningHeight] = useState(2000);
   const [openingSillHeight, setOpeningSillHeight] = useState(0);
 
+  // ViewModel 再取得のたびに編集中入力がリセットされないよう、選択対象または revision 変化時のみ同期する
   useEffect(() => {
-    if (!sel) return;
+    if (!sel) {
+      lastSyncTokenRef.current = "";
+      return;
+    }
+    const token = `${selectionKey}:${revision}`;
+    if (lastSyncTokenRef.current === token) return;
+    lastSyncTokenRef.current = token;
+
     if (sel.kind === "room") {
       setRoomName(sel.room.name);
       setRoomNotes(sel.room.notes);
@@ -65,7 +74,7 @@ export function PropertiesPanel({
       setOpeningHeight(sel.opening.height);
       setOpeningSillHeight(sel.opening.sill_height);
     }
-  }, [sel]);
+  }, [sel, selectionKey, revision]);
 
   if (!sel) {
     return (
@@ -104,7 +113,7 @@ export function PropertiesPanel({
 
       {locked && (
         <div className="lock-banner" role="status">
-          この要素はロック中（AI変更禁止）です。編集するにはロックを解除してください。
+          この要素はロック中（AI変更禁止）です。編集するにはロックを解除してください（階や部屋のロックが継承されている場合は親要素側のロック解除も必要です）。
         </div>
       )}
 
@@ -166,8 +175,8 @@ export function PropertiesPanel({
                   floor_id: sel.floor_id,
                   wall: {
                     ...sel.wall,
-                    thickness: wallThickness,
-                    height: wallHeight,
+                    thickness: Math.max(50, Math.round(wallThickness)),
+                    height: Math.max(1000, Math.round(wallHeight)),
                     is_load_bearing: wallLoadBearing,
                   },
                 },
@@ -179,6 +188,7 @@ export function PropertiesPanel({
             壁厚 (mm)
             <input
               type="number"
+              step={1}
               value={wallThickness}
               disabled={locked}
               min={50}
@@ -189,6 +199,7 @@ export function PropertiesPanel({
             壁高 (mm)
             <input
               type="number"
+              step={1}
               value={wallHeight}
               disabled={locked}
               min={1000}
@@ -225,9 +236,9 @@ export function PropertiesPanel({
                   floor_id: sel.floor_id,
                   opening: {
                     ...sel.opening,
-                    width: openingWidth,
-                    height: openingHeight,
-                    sill_height: openingSillHeight,
+                    width: Math.max(300, Math.round(openingWidth)),
+                    height: Math.max(300, Math.round(openingHeight)),
+                    sill_height: Math.max(0, Math.round(openingSillHeight)),
                   },
                 },
               ],
@@ -238,6 +249,7 @@ export function PropertiesPanel({
             幅 (mm)
             <input
               type="number"
+              step={1}
               value={openingWidth}
               disabled={locked}
               min={300}
@@ -248,6 +260,7 @@ export function PropertiesPanel({
             高さ (mm)
             <input
               type="number"
+              step={1}
               value={openingHeight}
               disabled={locked}
               min={300}
@@ -258,6 +271,7 @@ export function PropertiesPanel({
             下端高 (mm)
             <input
               type="number"
+              step={1}
               value={openingSillHeight}
               disabled={locked}
               min={0}

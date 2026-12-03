@@ -1,3 +1,4 @@
+use std::io::ErrorKind;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,6 +12,9 @@ use crate::{
     AiProviderError, CredentialStore, LlmProvider, LlmRequest, LlmResponse, TokenUsage,
     sanitize_secrets,
 };
+
+/// CLI サブプロセスの stdout/stderr 読み取り上限（4 MiB）。
+pub const MAX_CLI_OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
 
 pub struct CliSubprocessProvider {
     provider_id: String,
@@ -66,33 +70,43 @@ impl LlmProvider for CliSubprocessProvider {
                 ))
             })?;
 
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(req_json.as_bytes())
-                .await
-                .map_err(|e| AiProviderError::Other(format!("failed to write cli stdin: {e}")))?;
-            stdin
-                .shutdown()
-                .await
-                .map_err(|e| AiProviderError::Other(format!("failed to close cli stdin: {e}")))?;
-        }
-
         let mut stdout_pipe = child.stdout.take();
         let mut stderr_pipe = child.stderr.take();
+        let stdin_pipe = child.stdin.take();
 
+        // デッドロック・OOM 防止のため stdin 書き込みより前に上限付き stdout/stderr 読み取りタスクを起動する
         let stdout_task = tokio::spawn(async move {
             let mut buf = Vec::new();
-            if let Some(ref mut pipe) = stdout_pipe {
-                let _ = pipe.read_to_end(&mut buf).await;
+            if let Some(pipe) = stdout_pipe.take() {
+                let mut limited = pipe.take(MAX_CLI_OUTPUT_BYTES);
+                let _ = limited.read_to_end(&mut buf).await;
             }
             buf
         });
         let stderr_task = tokio::spawn(async move {
             let mut buf = Vec::new();
-            if let Some(ref mut pipe) = stderr_pipe {
-                let _ = pipe.read_to_end(&mut buf).await;
+            if let Some(pipe) = stderr_pipe.take() {
+                let mut limited = pipe.take(MAX_CLI_OUTPUT_BYTES);
+                let _ = limited.read_to_end(&mut buf).await;
             }
             buf
+        });
+
+        // stdin 書き込みも別タスクで実行し、タイムアウト管理下に置く（BrokenPipe は stderr 優先のため許容）
+        let stdin_task = tokio::spawn(async move {
+            if let Some(mut stdin) = stdin_pipe {
+                if let Err(err) = stdin.write_all(req_json.as_bytes()).await
+                    && err.kind() != ErrorKind::BrokenPipe
+                {
+                    return Err(format!("failed to write cli stdin: {err}"));
+                }
+                if let Err(err) = stdin.shutdown().await
+                    && err.kind() != ErrorKind::BrokenPipe
+                {
+                    return Err(format!("failed to close cli stdin: {err}"));
+                }
+            }
+            Ok::<(), String>(())
         });
 
         let timeout = Duration::from_secs(self.timeout_secs);
@@ -103,14 +117,16 @@ impl LlmProvider for CliSubprocessProvider {
                 })?
             }
             _ = tokio::time::sleep(timeout) => {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
+                stdin_task.abort();
                 stdout_task.abort();
                 stderr_task.abort();
+                let _ = child.kill().await;
+                let _ = child.wait().await;
                 return Err(AiProviderError::Timeout);
             }
         };
 
+        let stdin_res = stdin_task.await;
         let stdout_bytes = stdout_task.await.unwrap_or_default();
         let stderr_bytes = stderr_task.await.unwrap_or_default();
 
@@ -120,6 +136,12 @@ impl LlmProvider for CliSubprocessProvider {
             return Err(AiProviderError::Other(format!(
                 "cli exited with status {}: {}",
                 status, safe_err
+            )));
+        }
+
+        if let Ok(Err(stdin_err)) = stdin_res {
+            return Err(AiProviderError::Other(sanitize_secrets(
+                &stdin_err, &secrets,
             )));
         }
 

@@ -51,7 +51,7 @@ describe("Phase 13: 2D間取りキャンバス座標変換・パッチ発行・�
     expect(roundSouth).toEqual(south);
   });
 
-  it("T-F05: 2点壁作成および部屋移動確定操作がドラッグ中は送信せず確定時に ApplyHumanPatch 1バッチのみを発行する", async () => {
+  it("T-F05: 2点壁作成および部屋移動確定操作がドラッグ中は送信せず確定時に ApplyHumanPatch 1バッチのみを発行しメタデータを保持する", async () => {
     const user = userEvent.setup();
     const vm = createDefaultMockViewModel();
     const floorId = vm.floorplan.floors[0].id;
@@ -59,13 +59,17 @@ describe("Phase 13: 2D間取りキャンバス座標変換・パッチ発行・�
     vm.floorplan.floors[0].rooms.push({
       id: roomId,
       name: "和室",
+      kind: "bedroom",
       polygon: [
         { x: 0, y: 0 },
         { x: 3640, y: 0 },
         { x: 3640, y: 3640 },
         { x: 0, y: 3640 },
       ],
+      ceiling_height_override_mm: 2600,
       is_void: false,
+      finish_ref_id: null,
+      notes: "畳敷き指定",
       is_locked: false,
     });
 
@@ -82,14 +86,25 @@ describe("Phase 13: 2D間取りキャンバス座標変換・パッチ発行・�
     render(<App client={client} />);
     const svg = await screen.findByTestId("floorplan-svg");
 
-    // 1. 壁描画ツールでドラッグ: move中は送信せず mouseUp で add_wall 1バッチのみ
+    // 1. 壁描画ツールで既存部屋の上からドラッグしても透過して add_wall 1バッチが発行される
     await user.click(screen.getByRole("button", { name: "壁" }));
-    fireEvent.mouseDown(svg, { button: 0, clientX: 200, clientY: 200 });
-    fireEvent.mouseMove(svg, { clientX: 300, clientY: 200 });
+    const roomGroupForDraw = screen.getByText("和室").closest("g")!;
+    fireEvent.pointerDown(roomGroupForDraw, {
+      pointerId: 1,
+      button: 0,
+      clientX: 200,
+      clientY: 200,
+    });
+    fireEvent.pointerMove(svg, { pointerId: 1, clientX: 300, clientY: 200 });
     expect(
       dispatched.filter((c) => c.command === "apply_human_patch"),
     ).toHaveLength(0);
-    fireEvent.mouseUp(svg, { button: 0, clientX: 400, clientY: 200 });
+    fireEvent.pointerUp(svg, {
+      pointerId: 1,
+      button: 0,
+      clientX: 400,
+      clientY: 200,
+    });
 
     await waitFor(() =>
       expect(
@@ -104,17 +119,27 @@ describe("Phase 13: 2D間取りキャンバス座標変換・パッチ発行・�
       expect(wallPatch.batch.operations[0].op).toBe("add_wall");
     }
 
-    // 2. 選択ツールで部屋ドラッグ移動 -> mouseUp で update_room 1バッチのみ
+    // 2. 選択ツールで未選択の部屋を即ドラッグ移動しても kind / notes / ceiling_height_override が保持されること
     dispatched.length = 0;
     await user.click(screen.getByRole("button", { name: "選択" }));
     const roomText = screen.getByText("和室");
     const roomGroup = roomText.closest("g")!;
-    fireEvent.mouseDown(roomGroup, { button: 0, clientX: 250, clientY: 300 });
-    fireEvent.mouseMove(svg, { clientX: 350, clientY: 300 });
+    fireEvent.pointerDown(roomGroup, {
+      pointerId: 2,
+      button: 0,
+      clientX: 250,
+      clientY: 300,
+    });
+    fireEvent.pointerMove(svg, { pointerId: 2, clientX: 350, clientY: 300 });
     expect(
       dispatched.filter((c) => c.command === "apply_human_patch"),
     ).toHaveLength(0);
-    fireEvent.mouseUp(svg, { clientX: 350, clientY: 300 });
+    fireEvent.pointerUp(svg, {
+      pointerId: 2,
+      button: 0,
+      clientX: 350,
+      clientY: 300,
+    });
 
     await waitFor(() =>
       expect(
@@ -126,11 +151,17 @@ describe("Phase 13: 2D間取りキャンバス座標変換・パッチ発行・�
       expect(movePatch.batch.operations[0]).toMatchObject({
         op: "update_room",
         floor_id: floorId,
+        room: {
+          id: roomId,
+          kind: "bedroom",
+          ceiling_height_override: 2600,
+          notes: "畳敷き指定",
+        },
       });
     }
   });
 
-  it("T-F06: 診断パネルクリックで該当階へ切り替わり viewport.centerMm が診断 location へ移動する", async () => {
+  it("T-F06: 診断パネルクリックで該当階へ切り替わり viewport.centerMm が診断 location へ移動し別階AI差分は描かない", async () => {
     const user = userEvent.setup();
     const vm = createDefaultMockViewModel();
     const floor1Id = vm.floorplan.floors[0].id;
@@ -149,6 +180,28 @@ describe("Phase 13: 2D間取りキャンバス座標変換・パッチ発行・�
       is_locked: false,
     });
     vm.properties.active_floor_id = floor1Id;
+    vm.pending_ai_diff = {
+      run_id: "r-floor2",
+      base_revision: 0,
+      idempotency_key: "k-floor2",
+      rationale: "2Fのみ壁追加",
+      operations: [
+        {
+          op: "add_wall",
+          floor_id: floor2Id,
+          wall: {
+            id: "w-2f",
+            start: { x: 0, y: 0 },
+            end: { x: 1820, y: 0 },
+            thickness: 120,
+            height: 2800,
+            role: "interior_partition",
+            is_load_bearing: false,
+            material_ref_id: null,
+          },
+        },
+      ],
+    };
     vm.diagnostics.report.diagnostics.push({
       rule_id: "WALL-003",
       severity: "error",
@@ -171,6 +224,12 @@ describe("Phase 13: 2D間取りキャンバス座標変換・パッチ発行・�
     };
 
     render(<App client={client} />);
+    const svg = await screen.findByTestId("floorplan-svg");
+    // 1F 表示中は 2F 向けの AI 差分線を描画しないこと
+    expect(
+      svg.querySelector('[data-layer="ai-diff-overlay"] line'),
+    ).toBeNull();
+
     const diagBtn = await screen.findByRole("button", {
       name: /WALL-003/,
     });
@@ -211,8 +270,12 @@ describe("Phase 13: 2D間取りキャンバス座標変換・パッチ発行・�
               currentVm.floorplan.floors[0].rooms.push({
                 id: op.room.id,
                 name: op.room.name,
+                kind: op.room.kind,
                 polygon: op.room.polygon,
+                ceiling_height_override_mm: op.room.ceiling_height_override,
                 is_void: op.room.is_void,
+                finish_ref_id: op.room.finish_ref_id,
+                notes: op.room.notes,
                 is_locked: false,
               });
             }
@@ -305,9 +368,19 @@ describe("Phase 13: 2D間取りキャンバス座標変換・パッチ発行・�
     await user.click(screen.getByRole("button", { name: "新規" }));
     // 2. 部屋追加ドラッグ
     await user.click(screen.getByRole("button", { name: "部屋" }));
-    fireEvent.mouseDown(svg, { button: 0, clientX: 200, clientY: 200 });
-    fireEvent.mouseMove(svg, { clientX: 350, clientY: 320 });
-    fireEvent.mouseUp(svg, { button: 0, clientX: 350, clientY: 320 });
+    fireEvent.pointerDown(svg, {
+      pointerId: 3,
+      button: 0,
+      clientX: 200,
+      clientY: 200,
+    });
+    fireEvent.pointerMove(svg, { pointerId: 3, clientX: 350, clientY: 320 });
+    fireEvent.pointerUp(svg, {
+      pointerId: 3,
+      button: 0,
+      clientX: 350,
+      clientY: 320,
+    });
 
     await waitFor(() =>
       expect(

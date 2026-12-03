@@ -48,11 +48,15 @@ export function AiSettingsModal({
           dlg.setAttribute("open", "");
         }
       }
-    } else if (dlg.open) {
-      if (typeof dlg.close === "function") {
-        dlg.close();
-      } else {
-        dlg.removeAttribute("open");
+    } else {
+      // モーダル閉鎖時は未送信の平文 API キー入力も確実に破棄する
+      setApiKeyInput("");
+      if (dlg.open) {
+        if (typeof dlg.close === "function") {
+          dlg.close();
+        } else {
+          dlg.removeAttribute("open");
+        }
       }
     }
   }, [open]);
@@ -134,8 +138,12 @@ export function AiSettingsModal({
                     <button
                       type="button"
                       onClick={async () => {
-                        await onDeleteApiKey(k);
-                        setFeedback(`キーID '${k}' を削除しました。`);
+                        try {
+                          await onDeleteApiKey(k);
+                          setFeedback(`キーID '${k}' を削除しました。`);
+                        } catch (err) {
+                          setFeedback(`削除エラー: ${String(err)}`);
+                        }
                       }}
                     >
                       削除
@@ -175,7 +183,7 @@ export function AiSettingsModal({
                   ...aiSettings,
                   active_profile_id: newProfile.id,
                   profiles: [...remaining, newProfile],
-                  max_retries: maxRetries,
+                  max_retries: Math.min(2, Math.max(0, Math.round(maxRetries))),
                 });
                 setFeedback(`プロファイル '${newProfile.id}' を有効化しました。`);
               } catch (err) {

@@ -10,6 +10,7 @@ export function buildAddWallBatch(
   floorId: string,
   start: Point2,
   end: Point2,
+  floorHeightMm = 2900,
 ): PatchBatch {
   return {
     idempotency_key: crypto.randomUUID(),
@@ -24,7 +25,7 @@ export function buildAddWallBatch(
           start,
           end,
           thickness: 120,
-          height: 2900,
+          height: Math.round(floorHeightMm > 0 ? floorHeightMm : 2900),
           role: "interior_partition",
           is_load_bearing: false,
           material_ref_id: null,
@@ -81,27 +82,26 @@ export function buildMoveRoomBatch(
   room: Room | RoomViewDto,
   deltaMm: Point2,
 ): PatchBatch {
+  const movedPolygon = room.polygon.map((p) => ({
+    x: p.x + deltaMm.x,
+    y: p.y + deltaMm.y,
+  }));
+
   const fullRoom: Room =
-    "kind" in room
+    "ceiling_height_override" in room
       ? {
           ...room,
-          polygon: room.polygon.map((p) => ({
-            x: p.x + deltaMm.x,
-            y: p.y + deltaMm.y,
-          })),
+          polygon: movedPolygon,
         }
       : {
           id: room.id,
           name: room.name,
-          kind: "other",
-          polygon: room.polygon.map((p) => ({
-            x: p.x + deltaMm.x,
-            y: p.y + deltaMm.y,
-          })),
-          ceiling_height_override: null,
+          kind: room.kind,
+          polygon: movedPolygon,
+          ceiling_height_override: room.ceiling_height_override_mm,
           is_void: room.is_void,
-          finish_ref_id: null,
-          notes: "",
+          finish_ref_id: room.finish_ref_id,
+          notes: room.notes,
         };
 
   return {
@@ -158,7 +158,10 @@ export function buildAddOpeningBatch(
       ((clickMm.x - wall.start.x) * dx + (clickMm.y - wall.start.y) * dy) /
       (wallLen * wallLen);
     const rawOffset = Math.round(t * wallLen - openingWidth / 2);
-    offset = Math.max(0, Math.min(rawOffset, Math.max(0, Math.round(wallLen) - openingWidth)));
+    offset = Math.max(
+      0,
+      Math.min(rawOffset, Math.max(0, Math.round(wallLen) - openingWidth)),
+    );
   }
 
   return {
