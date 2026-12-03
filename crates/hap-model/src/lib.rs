@@ -16,6 +16,8 @@ pub use error::CoreError;
 pub use id::{
     ColumnId, FloorId, MaterialRefId, OpeningId, PluginId, ProjectId, RoomId, StairId, WallId,
 };
-pub use lock::{LockSet, LockTarget, ResolvedLocks, wall_touches_room_boundary};
+pub use lock::{
+    LockSet, LockTarget, ResolvedLocks, point_on_polygon_boundary, wall_touches_room_boundary,
+};
 pub use site::{RoadEdge, Site, SiteRegulations, SlantLimit};
 pub use units::{Mm, ModuleGrid, Point2, Point3, SQM_PER_TSUBO};

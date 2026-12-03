@@ -1,13 +1,15 @@
 use hap_geometry::{
-    abs_double_area, is_valid_simple_polygon, point_in_polygon_inclusive, point_in_polygon_strict,
-    polygon_area_m2, polygon_contains_polygon, rotate_90_cw, segments_intersect_proper,
-    translate_polygon,
+    abs_double_area, checked_abs_double_area, door_sweep_geometry, door_sweep_intersects_segment,
+    door_sweeps_interfere, is_valid_simple_polygon, point_in_polygon_inclusive,
+    point_in_polygon_strict, polygon_area_m2, polygon_contains_polygon,
+    polygons_overlap_positive_area, rotate_90_cw, segments_intersect_proper, translate_polygon,
 };
-use hap_model::{Mm, Point2};
+use hap_model::{
+    Mm, Opening, OpeningId, OpeningKind, Point2, SwingDirection, SwingSide, Wall, WallId, WallRole,
+};
 
 #[test]
 fn t_g01_shoelace_rectangle_lshape_trapezoid_and_large_coords() {
-    // 9100mm x 5460mm = 49.686 m2 厳密
     let rect = vec![
         Point2::new(0, 0),
         Point2::new(9_100, 0),
@@ -18,7 +20,6 @@ fn t_g01_shoelace_rectangle_lshape_trapezoid_and_large_coords() {
     assert_eq!(abs_double_area(&rect), 9_100 * 5_460 * 2);
     assert!((polygon_area_m2(&rect) - 49.686).abs() < 1e-12);
 
-    // L字ポリゴン（10x10 から右上 4x4 を欠き取り -> 84 m2）
     let l_shape = vec![
         Point2::new(0, 0),
         Point2::new(10_000, 0),
@@ -30,7 +31,6 @@ fn t_g01_shoelace_rectangle_lshape_trapezoid_and_large_coords() {
     assert!(is_valid_simple_polygon(&l_shape));
     assert!((polygon_area_m2(&l_shape) - 84.0).abs() < 1e-12);
 
-    // 台形（上底 4m, 下底 8m, 高さ 5m -> 30 m2）
     let trapezoid = vec![
         Point2::new(0, 0),
         Point2::new(8_000, 0),
@@ -40,7 +40,6 @@ fn t_g01_shoelace_rectangle_lshape_trapezoid_and_large_coords() {
     assert!(is_valid_simple_polygon(&trapezoid));
     assert!((polygon_area_m2(&trapezoid) - 30.0).abs() < 1e-12);
 
-    // 大規模座標（100_000mm = 100m）でオーバーフローなし
     let large = vec![
         Point2::new(0, 0),
         Point2::new(100_000, 0),
@@ -49,6 +48,15 @@ fn t_g01_shoelace_rectangle_lshape_trapezoid_and_large_coords() {
     ];
     assert_eq!(abs_double_area(&large), 20_000_000_000_i128);
     assert!((polygon_area_m2(&large) - 10_000.0).abs() < 1e-12);
+
+    // 極端座標で checked_abs_double_area がオーバーフロー時に None を返すこと
+    let overflow_poly = vec![
+        Point2::new(i64::MIN, i64::MIN),
+        Point2::new(i64::MAX, i64::MIN),
+        Point2::new(i64::MAX, i64::MAX),
+        Point2::new(i64::MIN, i64::MAX),
+    ];
+    assert!(checked_abs_double_area(&overflow_poly).is_none());
 }
 
 #[test]
@@ -73,7 +81,6 @@ fn polygon_invariance_under_translation_and_90deg_rotation() {
 
 #[test]
 fn polygon_invalid_cases_and_containment() {
-    // 2点以下・自己交差リボン型
     assert!(!is_valid_simple_polygon(&[
         Point2::new(0, 0),
         Point2::new(1000, 0)
@@ -114,4 +121,169 @@ fn polygon_invalid_cases_and_containment() {
         Point2::new(0, 10),
         Point2::new(10, 0)
     ));
+}
+
+#[test]
+fn concave_polygon_containment_and_overlap_counterexamples() {
+    // レビュー反例1: コの字敷地（切り欠きを跨ぐ建物を確実に拒否）
+    let u_shaped_site = vec![
+        Point2::new(0, 0),
+        Point2::new(10_000, 0),
+        Point2::new(10_000, 10_000),
+        Point2::new(4_000, 10_000),
+        Point2::new(4_000, 2_000),
+        Point2::new(2_000, 2_000),
+        Point2::new(2_000, 10_000),
+        Point2::new(0, 10_000),
+    ];
+    let spanning_building = vec![
+        Point2::new(0, 2_000),
+        Point2::new(10_000, 2_000),
+        Point2::new(10_000, 10_000),
+        Point2::new(0, 10_000),
+    ];
+    assert!(!polygon_contains_polygon(
+        &u_shaped_site,
+        &spanning_building
+    ));
+
+    // レビュー反例2: 辺・頂点を共有する2つのL字部屋の正面積重複（40m2）を確実に検知
+    let l_room_a = vec![
+        Point2::new(4_000, 10_000),
+        Point2::new(0, 10_000),
+        Point2::new(0, 4_000),
+        Point2::new(-6_000, 4_000),
+        Point2::new(-6_000, 0),
+        Point2::new(4_000, 0),
+    ];
+    let l_room_b = vec![
+        Point2::new(0, -6_000),
+        Point2::new(4_000, -6_000),
+        Point2::new(4_000, 4_000),
+        Point2::new(-6_000, 4_000),
+        Point2::new(-6_000, 0),
+        Point2::new(0, 0),
+    ];
+    assert!(polygons_overlap_positive_area(&l_room_a, &l_room_b));
+
+    // 辺共有のみのL字部屋ペアは false
+    let adj_a = vec![
+        Point2::new(0, 0),
+        Point2::new(4_000, 0),
+        Point2::new(4_000, 4_000),
+        Point2::new(0, 4_000),
+    ];
+    let adj_b = vec![
+        Point2::new(4_000, 0),
+        Point2::new(8_000, 0),
+        Point2::new(8_000, 4_000),
+        Point2::new(4_000, 4_000),
+    ];
+    assert!(!polygons_overlap_positive_area(&adj_a, &adj_b));
+}
+
+#[test]
+fn door_sweep_edge_cases_slide_band_and_analytic_circle_intersection() {
+    let wall = Wall {
+        id: WallId::new_v4(),
+        start: Point2::new(0, 0),
+        end: Point2::new(4_000, 0),
+        thickness: Mm(120),
+        height: Mm(2_900),
+        role: WallRole::InteriorPartition,
+        is_load_bearing: false,
+        material_ref_id: None,
+    };
+
+    // width <= 0 は None（NaN 回避）
+    let zero_door = Opening {
+        id: OpeningId::new_v4(),
+        wall_id: wall.id,
+        kind: OpeningKind::HingedDoor,
+        offset_from_start: Mm(500),
+        width: Mm(0),
+        height: Mm(2_000),
+        sill_height: Mm(0),
+        swing_side: SwingSide::Left,
+        swing_direction: SwingDirection::Pull,
+    };
+    assert!(door_sweep_geometry(&wall, &zero_door).is_none());
+
+    // 引き戸 SlideBand: 境界に接するだけの壁は非干渉、斜め貫通壁は干渉
+    let sliding = Opening {
+        id: OpeningId::new_v4(),
+        wall_id: wall.id,
+        kind: OpeningKind::SlidingDoor,
+        offset_from_start: Mm(500),
+        width: Mm(900),
+        height: Mm(2_000),
+        sill_height: Mm(0),
+        swing_side: SwingSide::Left,
+        swing_direction: SwingDirection::SlidePositive,
+    };
+    let sweep = door_sweep_geometry(&wall, &sliding).unwrap();
+    // SlideBand: x in [1400, 2300], y in [0, 90]
+    assert!(!door_sweep_intersects_segment(
+        &sweep,
+        Point2::new(1_400, 0),
+        Point2::new(1_400, 200)
+    ));
+    assert!(door_sweep_intersects_segment(
+        &sweep,
+        Point2::new(1_300, 45),
+        Point2::new(2_400, 45)
+    ));
+
+    // 解析的2円交点: 向き合う2ドアが 1mm 離隔なら false、1mm 重複なら true
+    let w_left = Wall {
+        id: WallId::new_v4(),
+        start: Point2::new(0, 0),
+        end: Point2::new(0, 2_000),
+        thickness: Mm(120),
+        height: Mm(2_900),
+        role: WallRole::InteriorPartition,
+        is_load_bearing: false,
+        material_ref_id: None,
+    };
+    let w_right = Wall {
+        id: WallId::new_v4(),
+        start: Point2::new(1_801, 0),
+        end: Point2::new(1_801, 2_000),
+        thickness: Mm(120),
+        height: Mm(2_900),
+        role: WallRole::InteriorPartition,
+        is_load_bearing: false,
+        material_ref_id: None,
+    };
+    let d1 = Opening {
+        id: OpeningId::new_v4(),
+        wall_id: w_left.id,
+        kind: OpeningKind::HingedDoor,
+        offset_from_start: Mm(500),
+        width: Mm(900),
+        height: Mm(2_000),
+        sill_height: Mm(0),
+        swing_side: SwingSide::Right, // +X 方向へ半径 900
+        swing_direction: SwingDirection::Pull,
+    };
+    let d2 = Opening {
+        id: OpeningId::new_v4(),
+        wall_id: w_right.id,
+        kind: OpeningKind::HingedDoor,
+        offset_from_start: Mm(500),
+        width: Mm(900),
+        height: Mm(2_000),
+        sill_height: Mm(0),
+        swing_side: SwingSide::Left, // -X 方向へ半径 900
+        swing_direction: SwingDirection::Pull,
+    };
+    let s1 = door_sweep_geometry(&w_left, &d1).unwrap();
+    let s2_clear = door_sweep_geometry(&w_right, &d2).unwrap();
+    assert!(!door_sweeps_interfere(&s1, &s2_clear));
+
+    let mut w_right_overlap = w_right;
+    w_right_overlap.start.x = Mm(1_799);
+    w_right_overlap.end.x = Mm(1_799);
+    let s2_overlap = door_sweep_geometry(&w_right_overlap, &d2).unwrap();
+    assert!(door_sweeps_interfere(&s1, &s2_overlap));
 }

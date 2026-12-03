@@ -1,7 +1,12 @@
-use crate::{CoreError, ModuleGrid, ProjectDocument, RoofKind};
+use std::collections::BTreeSet;
+
+use crate::{
+    ColumnId, CoreError, FloorId, ModuleGrid, OpeningId, ProjectDocument, RoofKind, RoomId,
+    StairId, WallId,
+};
 
 impl ProjectDocument {
-    /// データモデルの型不変条件（正値寸法・必須文字列・係数範囲など）を検証する。
+    /// データモデルの型不変条件（正値寸法・必須文字列・係数範囲・階昇順・全ID一意性など）を検証する。
     pub fn validate_invariants(&self) -> Result<(), CoreError> {
         if self.schema_version == 0 {
             return Err(CoreError::InvariantViolation {
@@ -63,7 +68,33 @@ impl ProjectDocument {
             });
         }
 
+        // 階の floor_index 狭義昇順チェック
+        for pair in self.building.floors.windows(2) {
+            if pair[0].floor_index >= pair[1].floor_index {
+                return Err(CoreError::InvariantViolation {
+                    code: "HAP-MODEL-119",
+                    message: format!(
+                        "floors must be strictly sorted by floor_index ascending ({} >= {})",
+                        pair[0].floor_index, pair[1].floor_index
+                    ),
+                });
+            }
+        }
+
+        let mut seen_floors: BTreeSet<FloorId> = BTreeSet::new();
+        let mut seen_rooms: BTreeSet<RoomId> = BTreeSet::new();
+        let mut seen_walls: BTreeSet<WallId> = BTreeSet::new();
+        let mut seen_columns: BTreeSet<ColumnId> = BTreeSet::new();
+        let mut seen_openings: BTreeSet<OpeningId> = BTreeSet::new();
+        let mut seen_stairs: BTreeSet<StairId> = BTreeSet::new();
+
         for floor in &self.building.floors {
+            if !seen_floors.insert(floor.id) {
+                return Err(CoreError::InvariantViolation {
+                    code: "HAP-MODEL-120",
+                    message: format!("duplicate floor id {}", floor.id),
+                });
+            }
             if floor.name.trim().is_empty() {
                 return Err(CoreError::InvariantViolation {
                     code: "HAP-MODEL-108",
@@ -89,6 +120,12 @@ impl ProjectDocument {
             }
 
             for room in &floor.rooms {
+                if !seen_rooms.insert(room.id) {
+                    return Err(CoreError::InvariantViolation {
+                        code: "HAP-MODEL-120",
+                        message: format!("duplicate room id {}", room.id),
+                    });
+                }
                 if room.name.trim().is_empty() {
                     return Err(CoreError::InvariantViolation {
                         code: "HAP-MODEL-111",
@@ -119,6 +156,12 @@ impl ProjectDocument {
             }
 
             for wall in &floor.walls {
+                if !seen_walls.insert(wall.id) {
+                    return Err(CoreError::InvariantViolation {
+                        code: "HAP-MODEL-120",
+                        message: format!("duplicate wall id {}", wall.id),
+                    });
+                }
                 if wall.start == wall.end {
                     return Err(CoreError::InvariantViolation {
                         code: "HAP-MODEL-114",
@@ -134,6 +177,12 @@ impl ProjectDocument {
             }
 
             for col in &floor.columns {
+                if !seen_columns.insert(col.id) {
+                    return Err(CoreError::InvariantViolation {
+                        code: "HAP-MODEL-120",
+                        message: format!("duplicate column id {}", col.id),
+                    });
+                }
                 if col.width.0 <= 0 || col.depth.0 <= 0 {
                     return Err(CoreError::InvariantViolation {
                         code: "HAP-MODEL-116",
@@ -143,6 +192,12 @@ impl ProjectDocument {
             }
 
             for opening in &floor.openings {
+                if !seen_openings.insert(opening.id) {
+                    return Err(CoreError::InvariantViolation {
+                        code: "HAP-MODEL-120",
+                        message: format!("duplicate opening id {}", opening.id),
+                    });
+                }
                 if opening.offset_from_start.0 < 0
                     || opening.width.0 <= 0
                     || opening.height.0 <= 0
@@ -159,6 +214,12 @@ impl ProjectDocument {
             }
 
             for stair in &floor.stairs {
+                if !seen_stairs.insert(stair.id) {
+                    return Err(CoreError::InvariantViolation {
+                        code: "HAP-MODEL-120",
+                        message: format!("duplicate stair id {}", stair.id),
+                    });
+                }
                 if stair.footprint.len() < 3
                     || stair.width.0 <= 0
                     || stair.step_count == 0

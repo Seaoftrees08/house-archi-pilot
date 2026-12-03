@@ -1,4 +1,4 @@
-use hap_model::{Mm, Point2, RoadEdge, Site, SiteRegulations};
+use hap_model::{Mm, Point2, RoadEdge, Site, SiteRegulations, SlantLimit};
 
 fn sample_site(north_azimuth_deg: f64) -> Site {
     Site {
@@ -47,4 +47,27 @@ fn site_rejects_unknown_fields() {
         "extra_field": 1
     }"#;
     assert!(serde_json::from_str::<Site>(raw).is_err());
+}
+
+#[test]
+fn site_rejects_invalid_north_slant_and_out_of_range_road_edge() {
+    let mut s1 = sample_site(0.0);
+    s1.regulations.north_slant = Some(SlantLimit {
+        setback_height: Mm(-1),
+        slope_ratio: 1.25,
+    });
+    assert!(s1.validate_scalars().is_err());
+
+    for bad_slope in [0.0, -1.25, f64::NAN, f64::INFINITY] {
+        let mut s2 = sample_site(0.0);
+        s2.regulations.north_slant = Some(SlantLimit {
+            setback_height: Mm(5_000),
+            slope_ratio: bad_slope,
+        });
+        assert!(s2.validate_scalars().is_err());
+    }
+
+    let mut s3 = sample_site(0.0);
+    s3.road_edges[0].edge_index = 4; // boundary.len() == 4
+    assert!(s3.validate_scalars().is_err());
 }

@@ -216,6 +216,7 @@ dependencies = [
  "hap-geometry",
  "hap-model",
  "serde",
+ "serde_json",
  "thiserror",
 ]
 

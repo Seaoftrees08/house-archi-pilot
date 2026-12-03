@@ -2,7 +2,9 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
-use hap_model::{PluginId, ProjectDocument, SCHEMA_VERSION};
+use hap_model::{
+    Building, LockSet, PluginId, ProjectDocument, ProjectId, ProjectMetadata, SCHEMA_VERSION, Site,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -36,24 +38,52 @@ pub struct PluginManifest {
     pub capabilities: Vec<PluginCapability>,
 }
 
-/// プラグインへ公開する単一モデルへの読取専用ビュー。
+/// プラグインへ公開する単一モデルへの読取専用ビュー（他プラグインの `plugin_extensions` を完全に隔離）。
 #[derive(Debug, Clone, Copy)]
 pub struct ReadOnlyModelView<'a> {
+    owner_plugin_id: &'a PluginId,
     document: &'a ProjectDocument,
 }
 
 impl<'a> ReadOnlyModelView<'a> {
-    pub const fn new(document: &'a ProjectDocument) -> Self {
-        Self { document }
+    pub(crate) const fn new(owner_plugin_id: &'a PluginId, document: &'a ProjectDocument) -> Self {
+        Self {
+            owner_plugin_id,
+            document,
+        }
     }
 
-    pub fn document(&self) -> &'a ProjectDocument {
-        self.document
+    pub fn schema_version(&self) -> u32 {
+        self.document.schema_version
     }
 
-    /// プラグイン自身の名前空間拡張データのみ参照する。
-    pub fn own_extension(&self, plugin_id: &PluginId) -> Option<&'a serde_json::Value> {
-        self.document.plugin_extensions.get(plugin_id)
+    pub fn revision(&self) -> u64 {
+        self.document.revision
+    }
+
+    pub fn id(&self) -> ProjectId {
+        self.document.id
+    }
+
+    pub fn metadata(&self) -> &'a ProjectMetadata {
+        &self.document.metadata
+    }
+
+    pub fn site(&self) -> &'a Site {
+        &self.document.site
+    }
+
+    pub fn building(&self) -> &'a Building {
+        &self.document.building
+    }
+
+    pub fn locks(&self) -> &'a LockSet {
+        &self.document.locks
+    }
+
+    /// 自プラグイン自身の名前空間拡張データのみ参照する。
+    pub fn own_extension(&self) -> Option<&'a serde_json::Value> {
+        self.document.plugin_extensions.get(self.owner_plugin_id)
     }
 }
 
@@ -68,6 +98,9 @@ pub struct PluginExtensionPatch {
 
 #[derive(Debug, Error)]
 pub enum PluginError {
+    #[error("plugin '{0}' is already registered")]
+    DuplicatePluginId(String),
+
     #[error("plugin '{0}' is not registered")]
     UnregisteredPlugin(String),
 
@@ -107,6 +140,9 @@ impl PluginHost {
                 id: manifest.id.to_string(),
                 required: manifest.min_core_schema,
             });
+        }
+        if self.manifests.contains_key(&manifest.id) {
+            return Err(PluginError::DuplicatePluginId(manifest.id.to_string()));
         }
         self.manifests.insert(manifest.id.clone(), manifest);
         Ok(())
@@ -151,7 +187,7 @@ impl PluginHost {
     /// プラグイン用の読取専用ビューを作成する（`ReadModel` capability 必須）。
     pub fn read_only_view<'a>(
         &self,
-        plugin_id: &PluginId,
+        plugin_id: &'a PluginId,
         doc: &'a ProjectDocument,
     ) -> Result<ReadOnlyModelView<'a>, PluginError> {
         let manifest = self
@@ -164,15 +200,14 @@ impl PluginHost {
                 PluginCapability::ReadModel,
             ));
         }
-        Ok(ReadOnlyModelView::new(doc))
+        Ok(ReadOnlyModelView::new(plugin_id, doc))
     }
 
-    /// プラグイン拡張領域へ追記する（自名前空間のみ許可し、他プラグイン領域への書込を禁止）。
-    pub fn apply_extension_patch(
+    /// 拡張パッチの権限・名前空間整合を検証する。
+    pub fn authorize_extension_patch(
         &self,
         actor: &PluginId,
-        doc: &mut ProjectDocument,
-        patch: PluginExtensionPatch,
+        patch: &PluginExtensionPatch,
     ) -> Result<(), PluginError> {
         let manifest = self
             .manifests
@@ -193,7 +228,17 @@ impl PluginHost {
                 target: patch.target_namespace.to_string(),
             });
         }
+        Ok(())
+    }
 
+    /// プラグイン拡張領域へ追記する（自名前空間のみ許可し、他プラグイン領域への書込を禁止）。
+    pub fn apply_extension_patch(
+        &self,
+        actor: &PluginId,
+        doc: &mut ProjectDocument,
+        patch: PluginExtensionPatch,
+    ) -> Result<(), PluginError> {
+        self.authorize_extension_patch(actor, &patch)?;
         doc.plugin_extensions
             .insert(patch.target_namespace, patch.payload);
         Ok(())

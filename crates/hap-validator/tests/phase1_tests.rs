@@ -128,10 +128,30 @@ fn t_g04_height_limit_and_north_slant() {
 
     let report_fail = validate_site_constraints(&SiteValidationInput {
         site: &site,
+        building_footprints: std::slice::from_ref(&footprint),
+        building_area_double_mm2: abs_double_area(&footprint),
+        total_floor_area_double_mm2: abs_double_area(&footprint),
+        max_building_elevation: Some(Mm(10_001)),
+    });
+    assert!(report_fail.has_rule("SITE-005"));
+
+    // max_height を引き上げ、北側斜線制限のみを独立検証（10_000mm パス vs 10_001mm エラー）
+    site.regulations.max_height = Some(Mm(20_000));
+    let slant_only_pass = validate_site_constraints(&SiteValidationInput {
+        site: &site,
+        building_footprints: std::slice::from_ref(&footprint),
+        building_area_double_mm2: abs_double_area(&footprint),
+        total_floor_area_double_mm2: abs_double_area(&footprint),
+        max_building_elevation: Some(Mm(10_000)),
+    });
+    assert!(!slant_only_pass.has_errors());
+
+    let slant_only_fail = validate_site_constraints(&SiteValidationInput {
+        site: &site,
         building_footprints: &[footprint],
         building_area_double_mm2: 60_000_000,
         total_floor_area_double_mm2: 60_000_000,
         max_building_elevation: Some(Mm(10_001)),
     });
-    assert!(report_fail.has_rule("SITE-005"));
+    assert!(slant_only_fail.has_rule("SITE-005"));
 }

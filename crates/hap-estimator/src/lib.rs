@@ -1,4 +1,4 @@
-use hap_geometry::abs_double_area;
+use hap_geometry::checked_abs_double_area;
 use hap_model::{
     ConstructionMethod, EstimateGrade, FloorId, ProjectDocument, RoomId, RoomKind, SQM_PER_TSUBO,
 };
@@ -97,7 +97,8 @@ pub fn estimate_project(doc: &ProjectDocument) -> Result<EstimateSummary, Estima
         let mut room_estimates = Vec::with_capacity(floor.rooms.len());
 
         for room in &floor.rooms {
-            let area2 = abs_double_area(&room.polygon);
+            let area2 =
+                checked_abs_double_area(&room.polygon).ok_or(EstimatorError::NumericOverflow)?;
             let is_void = room.is_void || room.kind == RoomKind::Void;
             if is_void {
                 void_double_mm2 = void_double_mm2
@@ -144,10 +145,11 @@ pub fn estimate_project(doc: &ProjectDocument) -> Result<EstimateSummary, Estima
     let tsubo = construction_area_m2 / SQM_PER_TSUBO;
 
     let price_f64 = tsubo * (unit_price as f64) * method_factor;
-    if !price_f64.is_finite() || price_f64 < 0.0 || price_f64 > (u64::MAX as f64) {
+    let rounded = price_f64.round();
+    if !rounded.is_finite() || rounded < 0.0 || rounded >= (u64::MAX as f64) {
         return Err(EstimatorError::NumericOverflow);
     }
-    let estimated_price_jpy = price_f64.round() as u64;
+    let estimated_price_jpy = rounded as u64;
 
     Ok(EstimateSummary {
         total_floor_area_m2,

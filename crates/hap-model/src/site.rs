@@ -40,7 +40,7 @@ pub struct Site {
 }
 
 impl Site {
-    /// 敷地の基本スカラー制約（真北方位角の範囲、正の制限値など）を検証する。
+    /// 敷地の基本スカラー制約（真北方位角の範囲、正の制限値、斜線制限、接道インデックスなど）を検証する。
     pub fn validate_scalars(&self) -> Result<(), CoreError> {
         if !self.north_azimuth_deg.is_finite()
             || self.north_azimuth_deg < 0.0
@@ -78,11 +78,41 @@ impl Site {
                 message: format!("max_height must be positive, got {}mm", max_h.0),
             });
         }
+        if let Some(slant) = &self.regulations.north_slant {
+            if slant.setback_height.0 < 0 {
+                return Err(CoreError::InvariantViolation {
+                    code: "HAP-SITE-006",
+                    message: format!(
+                        "north_slant.setback_height must be >= 0, got {}mm",
+                        slant.setback_height.0
+                    ),
+                });
+            }
+            if !slant.slope_ratio.is_finite() || slant.slope_ratio <= 0.0 {
+                return Err(CoreError::InvariantViolation {
+                    code: "HAP-SITE-007",
+                    message: format!(
+                        "north_slant.slope_ratio must be positive and finite, got {}",
+                        slant.slope_ratio
+                    ),
+                });
+            }
+        }
         for road in &self.road_edges {
             if road.width.0 <= 0 {
                 return Err(CoreError::InvariantViolation {
                     code: "HAP-SITE-005",
                     message: format!("road width must be positive, got {}mm", road.width.0),
+                });
+            }
+            if !self.boundary.is_empty() && road.edge_index >= self.boundary.len() {
+                return Err(CoreError::InvariantViolation {
+                    code: "HAP-SITE-008",
+                    message: format!(
+                        "road edge_index {} is out of bounds for boundary len {}",
+                        road.edge_index,
+                        self.boundary.len()
+                    ),
                 });
             }
         }

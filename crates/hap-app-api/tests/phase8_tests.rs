@@ -9,9 +9,10 @@ use hap_app_api::{AppController, CalculationKind, DomainEvent, UiCommand};
 use hap_engine::{ChangeSource, PatchBatch, PatchOp};
 use hap_model::fixtures::empty_project;
 use hap_model::{
-    Floor, FloorId, Mm, ModuleGrid, Point2, RoadEdge, Room, RoomId, RoomKind, Site,
-    SiteRegulations, Wall, WallId, WallRole,
+    Floor, FloorId, LockTarget, Mm, ModuleGrid, PluginId, Point2, RoadEdge, Room, RoomId, RoomKind,
+    Site, SiteRegulations, Wall, WallId, WallRole,
 };
+use hap_plugin_api::{PluginCapability, PluginExtensionPatch, PluginKind, PluginManifest};
 use hap_storage::LIVE_SCENE_FILENAME;
 use uuid::Uuid;
 
@@ -227,4 +228,54 @@ async fn t_u02_headless_e2e_lifecycle_via_app_controller() {
         .unwrap();
     assert_eq!(ctrl2.view_model().properties.revision, expected_rev);
     assert_eq!(ctrl2.view_model().properties.project_name, "E2E注文住宅");
+}
+
+#[test]
+fn plugin_extension_preserves_undo_history_and_set_lock_survives_undo() {
+    let mut ctrl = AppController::new_empty("履歴テスト", ModuleGrid::Shaku910 {}, None);
+    let p_id = PluginId::new("sample-ext").unwrap();
+    ctrl.plugin_host_mut()
+        .register(PluginManifest {
+            id: p_id.clone(),
+            version: "1.0.0".to_string(),
+            min_core_schema: 1,
+            kind: PluginKind::Declarative,
+            capabilities: vec![
+                PluginCapability::ReadModel,
+                PluginCapability::AppendNamespace,
+            ],
+        })
+        .unwrap();
+
+    // 1. SetLock(Site, true) -> rev 1
+    ctrl.dispatch_sync(UiCommand::SetLock {
+        target: LockTarget::Site,
+        locked: true,
+    })
+    .unwrap();
+    assert!(ctrl.view_model().properties.site_locked);
+
+    // 2. プラグイン拡張を書き込んでも Undo 履歴が消えないこと
+    ctrl.apply_plugin_extension(
+        &p_id,
+        PluginExtensionPatch {
+            actor_plugin_id: p_id.clone(),
+            target_namespace: p_id.clone(),
+            payload: serde_json::json!({"note": "ok"}),
+        },
+    )
+    .unwrap();
+    assert!(ctrl.document().plugin_extensions.contains_key(&p_id));
+
+    // 3. Undo で site_locked が false に戻ること
+    ctrl.dispatch_sync(UiCommand::Undo).unwrap();
+    assert!(!ctrl.view_model().properties.site_locked);
+
+    // 4. Undo 後に別の対象 (Roof) を SetLock してもキー衝突で無視されないこと
+    ctrl.dispatch_sync(UiCommand::SetLock {
+        target: LockTarget::Roof,
+        locked: true,
+    })
+    .unwrap();
+    assert!(ctrl.view_model().properties.roof_locked);
 }

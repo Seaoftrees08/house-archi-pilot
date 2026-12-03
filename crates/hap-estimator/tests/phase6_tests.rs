@@ -1,8 +1,8 @@
 use hap_estimator::{EstimatorError, estimate_project};
 use hap_model::fixtures::empty_project;
 use hap_model::{
-    ConstructionMethod, EstimateGrade, Floor, FloorId, Mm, ModuleGrid, Point2, Room, RoomId,
-    RoomKind,
+    ConstructionMethod, EstimateGrade, EstimateProfile, Floor, FloorId, Mm, ModuleGrid, Point2,
+    Room, RoomId, RoomKind,
 };
 
 fn rect(x0: i64, y0: i64, x1: i64, y1: i64) -> Vec<Point2> {
@@ -107,4 +107,45 @@ fn t_c03_invalid_void_factor_and_large_area_safety() {
         let err = estimate_project(&doc).expect_err("invalid factor must fail");
         assert!(matches!(err, EstimatorError::InvalidVoidFactor(_)));
     }
+
+    // 負の単価設定は JSON デシリアライズで拒否されること
+    let neg_price_json = r#"{
+        "grade": "standard",
+        "unit_price_override_jpy_per_tsubo": -100,
+        "void_area_factor": 0.5
+    }"#;
+    assert!(serde_json::from_str::<EstimateProfile>(neg_price_json).is_err());
+
+    // 異常大面積による概算額 u64 オーバーフロー（価格が 2^64 近傍を超過）で NumericOverflow を返すこと
+    let mut doc_huge = empty_project("超大面積", ModuleGrid::Meter1000 {});
+    doc_huge
+        .metadata
+        .estimate_profile
+        .unit_price_override_jpy_per_tsubo = Some(u64::MAX / 2);
+    doc_huge.building.floors.push(Floor {
+        id: FloorId::new_v4(),
+        floor_index: 1,
+        name: "1F".to_string(),
+        fl_elevation: Mm(450),
+        floor_height: Mm(2_900),
+        default_ceiling_height: Mm(2_400),
+        rooms: vec![Room {
+            id: RoomId::new_v4(),
+            name: "巨大空間".to_string(),
+            kind: RoomKind::Living,
+            polygon: rect(0, 0, 1_000_000, 1_000_000),
+            ceiling_height_override: None,
+            is_void: false,
+            finish_ref_id: None,
+            notes: String::new(),
+        }],
+        walls: vec![],
+        columns: vec![],
+        openings: vec![],
+        stairs: vec![],
+    });
+    assert!(matches!(
+        estimate_project(&doc_huge),
+        Err(EstimatorError::NumericOverflow)
+    ));
 }

@@ -1,8 +1,8 @@
 use hap_engine::{ChangeSource, EngineError, PatchBatch, PatchEngine, PatchOp};
 use hap_model::fixtures::sample_two_story_house;
 use hap_model::{
-    LockTarget, Mm, Opening, OpeningId, OpeningKind, Point2, SwingDirection, SwingSide, Wall,
-    WallId, WallRole,
+    Column, ColumnId, ColumnKind, LockTarget, Mm, Opening, OpeningId, OpeningKind, Point2,
+    SwingDirection, SwingSide, Wall, WallId, WallRole,
 };
 
 #[test]
@@ -229,4 +229,129 @@ fn patch_batch_rejects_unknown_fields() {
         "extra": true
     }"#;
     assert!(serde_json::from_str::<PatchBatch>(raw).is_err());
+}
+
+#[test]
+fn ai_lock_checks_cover_floor_descendants_target_destinations_and_monotone_revision() {
+    // 1. 階自体が未ロックでも配下部屋がロックされていれば RemoveFloor / UpdateFloor は拒否
+    let mut doc = sample_two_story_house();
+    let f1_id = doc.building.floors[0].id;
+    let f2_id = doc.building.floors[1].id;
+    let entrance_id = doc.building.floors[0].rooms[0].id;
+    doc.locks.set_locked(&LockTarget::Room(entrance_id), true);
+    let mut engine = PatchEngine::new(doc.clone());
+
+    let remove_floor = PatchBatch {
+        idempotency_key: "rm-f1".to_string(),
+        source: ChangeSource::AiProposal,
+        description: "1F削除".to_string(),
+        operations: vec![PatchOp::RemoveFloor { floor_id: f1_id }],
+    };
+    assert!(matches!(
+        engine.apply(&remove_floor),
+        Err(EngineError::LockedElementViolation { .. })
+    ));
+
+    // 他階(1F)のロック済み階段が参照している到達階(2F)の削除も拒否
+    let mut doc_stair = sample_two_story_house();
+    let stair_id = doc_stair.building.floors[0].stairs[0].id;
+    doc_stair
+        .locks
+        .set_locked(&LockTarget::Stair(stair_id), true);
+    let mut eng_stair = PatchEngine::new(doc_stair);
+    let rm_f2 = PatchBatch {
+        idempotency_key: "rm-f2".to_string(),
+        source: ChangeSource::AiProposal,
+        description: "2F削除".to_string(),
+        operations: vec![PatchOp::RemoveFloor { floor_id: f2_id }],
+    };
+    assert!(matches!(
+        eng_stair.apply(&rm_f2),
+        Err(EngineError::LockedElementViolation { .. })
+    ));
+
+    // 2. 非ロック壁を移動してロック中部屋境界に接触させる UpdateWall / AddColumn も拒否
+    let mut doc2 = sample_two_story_house();
+    let mut inner_wall = Wall {
+        id: WallId::new_v4(),
+        start: Point2::new(5_000, 1_000),
+        end: Point2::new(7_000, 1_000),
+        thickness: Mm(120),
+        height: Mm(2_900),
+        role: WallRole::InteriorPartition,
+        is_load_bearing: false,
+        material_ref_id: None,
+    };
+    doc2.building.floors[0].walls.push(inner_wall.clone());
+    doc2.locks.set_locked(&LockTarget::Room(entrance_id), true);
+    let mut eng2 = PatchEngine::new(doc2);
+
+    inner_wall.start = Point2::new(0, 1_000); // 玄関境界 x=0 に接触
+    let move_wall = PatchBatch {
+        idempotency_key: "move-wall-to-locked".to_string(),
+        source: ChangeSource::AiProposal,
+        description: "壁をロック部屋境界へ移動".to_string(),
+        operations: vec![PatchOp::UpdateWall {
+            floor_id: f1_id,
+            wall: inner_wall,
+        }],
+    };
+    assert!(matches!(
+        eng2.apply(&move_wall),
+        Err(EngineError::LockedElementViolation { .. })
+    ));
+
+    let add_col_on_locked = PatchBatch {
+        idempotency_key: "add-col-on-locked".to_string(),
+        source: ChangeSource::AiProposal,
+        description: "ロック部屋境界上に柱追加".to_string(),
+        operations: vec![PatchOp::AddColumn {
+            floor_id: f1_id,
+            column: Column {
+                id: ColumnId::new_v4(),
+                position: Point2::new(1_820, 0),
+                width: Mm(120),
+                depth: Mm(120),
+                kind: ColumnKind::Post,
+            },
+        }],
+    };
+    assert!(matches!(
+        eng2.apply(&add_col_on_locked),
+        Err(EngineError::LockedElementViolation { .. })
+    ));
+
+    // 3. Undo 後に別パッチを適用しても revision が再利用されないこと（単調増加）
+    let mut eng3 = PatchEngine::new(sample_two_story_house());
+    let base_rev = eng3.document().revision;
+    let mut room1 = eng3.document().building.floors[0].rooms[2].clone();
+    room1.name = "変更1".to_string();
+    let r1 = eng3
+        .apply(&PatchBatch {
+            idempotency_key: "mono-1".to_string(),
+            source: ChangeSource::Human,
+            description: "1".to_string(),
+            operations: vec![PatchOp::UpdateRoom {
+                floor_id: f1_id,
+                room: room1.clone(),
+            }],
+        })
+        .unwrap();
+    assert_eq!(r1.revision, base_rev + 1);
+    eng3.undo().unwrap();
+    assert_eq!(eng3.document().revision, base_rev);
+
+    room1.name = "変更2".to_string();
+    let r2 = eng3
+        .apply(&PatchBatch {
+            idempotency_key: "mono-2".to_string(),
+            source: ChangeSource::Human,
+            description: "2".to_string(),
+            operations: vec![PatchOp::UpdateRoom {
+                floor_id: f1_id,
+                room: room1,
+            }],
+        })
+        .unwrap();
+    assert_eq!(r2.revision, base_rev + 2);
 }

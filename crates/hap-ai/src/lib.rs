@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -28,9 +29,22 @@ pub trait CredentialStore: Send + Sync {
 }
 
 /// テスト・メモリ内検証用の `CredentialStore`。
-#[derive(Debug, Default, Clone)]
+///
+/// `Debug` 出力時は格納キーのみを表示し、秘密値自体は `[REDACTED]` とする。
+#[derive(Default, Clone)]
 pub struct InMemoryCredentialStore {
     secrets: Arc<Mutex<HashMap<String, String>>>,
+}
+
+impl fmt::Debug for InMemoryCredentialStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let guard = self.secrets.lock().expect("credential store lock");
+        let keys: Vec<&str> = guard.keys().map(|k| k.as_str()).collect();
+        f.debug_struct("InMemoryCredentialStore")
+            .field("key_ids", &keys)
+            .field("values", &"[REDACTED]")
+            .finish()
+    }
 }
 
 impl InMemoryCredentialStore {
@@ -54,15 +68,31 @@ impl CredentialStore for InMemoryCredentialStore {
     }
 }
 
-/// ログ・トレース・エラー文字列から秘密文字列を `[REDACTED]` にマスクする。
+/// ログ・トレース・エラー文字列から秘密文字列を `[REDACTED]` にマスクする（長い秘密文字列優先）。
 pub fn sanitize_secrets(input: &str, secrets: &[String]) -> String {
+    let mut sorted: Vec<&str> = secrets
+        .iter()
+        .map(|s| s.as_str())
+        .filter(|s| !s.is_empty())
+        .collect();
+    sorted.sort_by_key(|b| std::cmp::Reverse(b.len()));
+
     let mut out = input.to_string();
-    for secret in secrets {
-        if !secret.is_empty() {
-            out = out.replace(secret, "[REDACTED]");
-        }
+    for secret in sorted {
+        out = out.replace(secret, "[REDACTED]");
     }
     out
+}
+
+fn sanitize_validation_report(report: &mut ValidationReport, secrets: &[String]) {
+    for d in &mut report.diagnostics {
+        d.message = sanitize_secrets(&d.message, secrets);
+        d.expected = d.expected.as_deref().map(|s| sanitize_secrets(s, secrets));
+        d.actual = d.actual.as_deref().map(|s| sanitize_secrets(s, secrets));
+        for t in &mut d.target_ids {
+            *t = sanitize_secrets(t, secrets);
+        }
+    }
 }
 
 /// Read 系ツール 1: 敷地制約サマリ。
@@ -318,6 +348,9 @@ pub enum AiWorkflowError {
         current_revision: u64,
     },
 
+    #[error("proposal idempotency_key '{0}' was already applied")]
+    AlreadyApplied(String),
+
     #[error("max_retries ({0}) exceeds allowed hard cap ({DEFAULT_MAX_RETRIES})")]
     InvalidRetryCap(u8),
 
@@ -477,21 +510,24 @@ impl AiOrchestrator {
             };
 
             self.state = AiWorkflowState::Validating;
+            let safe_rationale = sanitize_secrets(&args.rationale, &secrets);
+            let safe_idempotency_key = sanitize_secrets(&args.idempotency_key, &secrets);
             let batch = PatchBatch {
-                idempotency_key: args.idempotency_key,
+                idempotency_key: safe_idempotency_key,
                 source: ChangeSource::AiProposal,
-                description: sanitize_secrets(&args.rationale, &secrets),
+                description: safe_rationale.clone(),
                 operations: args.patches,
             };
 
             match engine.dry_run(&batch) {
-                Ok(report) => {
+                Ok(mut report) => {
+                    sanitize_validation_report(&mut report, &secrets);
                     validation_reports.push(report.clone());
                     self.state = AiWorkflowState::WaitingForApproval(PendingProposal {
                         run_id: run_id.clone(),
                         base_revision: doc.revision,
                         batch,
-                        rationale: sanitize_secrets(&args.rationale, &secrets),
+                        rationale: safe_rationale,
                         report,
                     });
                     self.last_trace = Some(AiRunTrace {
@@ -509,12 +545,15 @@ impl AiOrchestrator {
                     return &self.state;
                 }
                 Err(err) => {
-                    let diag_str = match &err {
-                        EngineError::ValidationFailed(rep) => {
-                            validation_reports.push(rep.clone());
-                            serde_json::to_string(rep).unwrap_or_else(|_| err.to_string())
+                    let diag_str = match err {
+                        EngineError::ValidationFailed(mut rep) => {
+                            sanitize_validation_report(&mut rep, &secrets);
+                            let serialized =
+                                serde_json::to_string(&rep).unwrap_or_else(|_| String::new());
+                            validation_reports.push(rep);
+                            serialized
                         }
-                        _ => err.to_string(),
+                        other => other.to_string(),
                     };
                     let safe_diag = sanitize_secrets(&diag_str, &secrets);
                     if attempt < self.max_retries {
@@ -577,7 +616,7 @@ impl AiOrchestrator {
         }
 
         let current_rev = engine.document().revision;
-        if current_rev != pending.base_revision || current_rev != expected_base_revision {
+        if current_rev != pending.base_revision {
             self.state = AiWorkflowState::Escalated {
                 run_id: pending.run_id,
                 reason: "revision conflict during approval".to_string(),
@@ -592,7 +631,20 @@ impl AiOrchestrator {
             });
         }
 
+        if expected_base_revision != pending.base_revision {
+            // モデル自体は未変更のため WaitingForApproval を破壊せず拒否
+            return Err(AiWorkflowError::RevisionConflict {
+                base_revision: expected_base_revision,
+                current_revision: current_rev,
+            });
+        }
+
         let res = engine.apply(&pending.batch)?;
+        if res.already_applied {
+            return Err(AiWorkflowError::AlreadyApplied(
+                pending.batch.idempotency_key,
+            ));
+        }
         self.state = AiWorkflowState::Applied {
             run_id: pending.run_id,
             revision: res.revision,

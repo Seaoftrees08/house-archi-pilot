@@ -193,6 +193,7 @@ pub struct AppController {
     assets: Vec<AssetPayload>,
     last_report: ValidationReport,
     last_estimate: Option<EstimateSummary>,
+    lock_op_seq: u64,
 }
 
 impl AppController {
@@ -211,6 +212,7 @@ impl AppController {
             assets: Vec::new(),
             last_report: ValidationReport::default(),
             last_estimate: None,
+            lock_op_seq: 0,
         };
         controller.recompute_derived();
         controller
@@ -241,10 +243,9 @@ impl AppController {
         actor: &PluginId,
         patch: PluginExtensionPatch,
     ) -> Result<(), AppError> {
-        let mut staged = self.engine.document().clone();
-        self.plugin_host
-            .apply_extension_patch(actor, &mut staged, patch)?;
-        self.engine.replace_document(staged);
+        self.plugin_host.authorize_extension_patch(actor, &patch)?;
+        self.engine
+            .update_plugin_extension(patch.target_namespace, patch.payload);
         Ok(())
     }
 
@@ -307,8 +308,9 @@ impl AppController {
                 self.sync_live_scene_if_configured(&mut events)?;
             }
             UiCommand::SetLock { target, locked } => {
+                self.lock_op_seq += 1;
                 let batch = PatchBatch {
-                    idempotency_key: format!("set-lock-rev-{}", self.engine.document().revision),
+                    idempotency_key: format!("set-lock-seq-{}", self.lock_op_seq),
                     source: ChangeSource::Human,
                     description: "toggle element lock".to_string(),
                     operations: vec![PatchOp::SetLock { target, locked }],

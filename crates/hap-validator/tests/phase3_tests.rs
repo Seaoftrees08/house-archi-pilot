@@ -167,8 +167,8 @@ fn t_v04_door_sweep_interference_with_wall_and_door() {
         "1mm clearance must pass"
     );
 
-    doc3.building.floors[0].walls.last_mut().unwrap().start.y = Mm(898);
-    doc3.building.floors[0].walls.last_mut().unwrap().end.y = Mm(898);
+    doc3.building.floors[0].walls.last_mut().unwrap().start.y = Mm(899);
+    doc3.building.floors[0].walls.last_mut().unwrap().end.y = Mm(899);
     assert!(
         validate_document(&doc3, &ValidationConfig::default()).has_rule("OPEN-004"),
         "overlapping door sweep must trigger OPEN-004"
@@ -196,4 +196,51 @@ fn t_v05_upper_wall_alignment_through_column_and_stair_void() {
     doc3.building.floors[1].rooms[0].kind = hap_model::RoomKind::Hallway;
     let report3 = validate_document(&doc3, &ValidationConfig::default());
     assert!(report3.has_rule("STRUCT-003"));
+
+    // 2F 吹抜が階段の一部しか覆っていない場合も STRUCT-003 Error
+    let mut doc4 = sample_two_story_house();
+    doc4.building.floors[1].rooms[0].polygon = vec![
+        Point2::new(1_820, 1_820),
+        Point2::new(2_730, 1_820),
+        Point2::new(2_730, 2_730),
+        Point2::new(1_820, 2_730),
+    ];
+    let report4 = validate_document(&doc4, &ValidationConfig::default());
+    assert!(report4.has_rule("STRUCT-003"));
+
+    // 1F 壁を 2 本に分割しても上階壁直下を連続被覆していれば STRUCT-001 パス
+    let mut doc5 = sample_two_story_house();
+    let mid_wall = doc5.building.floors[0].walls.remove(4);
+    doc5.building.floors[0]
+        .openings
+        .retain(|o| o.wall_id != mid_wall.id);
+    doc5.building.floors[0].walls.push(Wall {
+        id: WallId::new_v4(),
+        start: Point2::new(3_640, 0),
+        end: Point2::new(3_640, 3_640),
+        thickness: Mm(120),
+        height: Mm(2_900),
+        role: WallRole::InteriorPartition,
+        is_load_bearing: true,
+        material_ref_id: None,
+    });
+    doc5.building.floors[0].walls.push(Wall {
+        id: WallId::new_v4(),
+        start: Point2::new(3_640, 3_640),
+        end: Point2::new(3_640, 7_280),
+        thickness: Mm(120),
+        height: Mm(2_900),
+        role: WallRole::InteriorPartition,
+        is_load_bearing: true,
+        material_ref_id: None,
+    });
+    assert!(
+        !validate_document(&doc5, &ValidationConfig::default()).has_rule("STRUCT-001"),
+        "split lower walls covering upper wall must pass"
+    );
+
+    // 2F 通し柱を管柱 (Post) へ変えると STRUCT-002 Error
+    let mut doc6 = sample_two_story_house();
+    doc6.building.floors[1].columns[0].kind = hap_model::ColumnKind::Post;
+    assert!(validate_document(&doc6, &ValidationConfig::default()).has_rule("STRUCT-002"));
 }

@@ -1,5 +1,7 @@
 use hap_model::fixtures::sample_two_story_house;
-use hap_model::{LockTarget, Mm, PluginId, ProjectDocument, RoofKind};
+use hap_model::{
+    LockTarget, Mm, PluginId, Point2, ProjectDocument, RoofKind, Wall, WallId, WallRole,
+};
 
 #[test]
 fn t_m04_two_story_fixture_roundtrip_and_invariants() {
@@ -141,5 +143,73 @@ fn t_m08_plugin_extensions_roundtrip() {
     assert_eq!(
         decoded.plugin_extensions.get(&p_b),
         doc.plugin_extensions.get(&p_b)
+    );
+}
+
+#[test]
+fn invariants_and_locks_additional_boundary_cases() {
+    let mut doc = sample_two_story_house();
+    doc.building.floors[0].walls[0].thickness = Mm(-10);
+    assert!(doc.validate_invariants().is_err());
+
+    let mut doc2 = sample_two_story_house();
+    doc2.building.floors[0].rooms[0].ceiling_height_override = Some(Mm(3_000));
+    assert!(doc2.validate_invariants().is_err());
+
+    let mut doc3 = sample_two_story_house();
+    doc3.building.floors.swap(0, 1);
+    assert!(doc3.validate_invariants().is_err());
+
+    let mut doc4 = sample_two_story_house();
+    doc4.building.floors[1].walls[0].id = doc4.building.floors[0].walls[0].id;
+    assert!(doc4.validate_invariants().is_err());
+
+    let mut doc5 = sample_two_story_house();
+    let inner_wall_id = WallId::new_v4();
+    doc5.building.floors[0].walls.push(Wall {
+        id: inner_wall_id,
+        start: Point2::new(5_000, 1_000),
+        end: Point2::new(7_000, 1_000),
+        thickness: Mm(120),
+        height: Mm(2_900),
+        role: WallRole::InteriorPartition,
+        is_load_bearing: false,
+        material_ref_id: None,
+    });
+    let entrance_id = doc5.building.floors[0].rooms[0].id;
+    doc5.locks.set_locked(&LockTarget::Room(entrance_id), true);
+    assert!(
+        !doc5
+            .locks
+            .is_effectively_locked(&doc5, &LockTarget::Wall(inner_wall_id))
+    );
+
+    let south_wall_id = doc5.building.floors[0].walls[0].id;
+    let door_id = doc5.building.floors[0].openings[0].id;
+    doc5.locks = Default::default();
+    doc5.locks
+        .set_locked(&LockTarget::Wall(south_wall_id), true);
+    assert!(
+        doc5.locks
+            .is_effectively_locked(&doc5, &LockTarget::Opening(door_id))
+    );
+
+    let mut doc6 = sample_two_story_house();
+    let extreme_wall_id = WallId::new_v4();
+    doc6.building.floors[0].walls.push(Wall {
+        id: extreme_wall_id,
+        start: Point2::new(i64::MIN, i64::MIN),
+        end: Point2::new(i64::MAX, i64::MAX),
+        thickness: Mm(120),
+        height: Mm(2_900),
+        role: WallRole::InteriorPartition,
+        is_load_bearing: false,
+        material_ref_id: None,
+    });
+    let r_id = doc6.building.floors[0].rooms[0].id;
+    doc6.locks.set_locked(&LockTarget::Room(r_id), true);
+    assert!(
+        doc6.locks
+            .is_effectively_locked(&doc6, &LockTarget::Wall(extreme_wall_id))
     );
 }

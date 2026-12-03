@@ -4,8 +4,8 @@ use std::path::PathBuf;
 
 use hap_model::fixtures::sample_two_story_house;
 use hap_storage::{
-    AssetPayload, LIVE_SCENE_FILENAME, LiveSceneSnapshot, StorageError, load_project, save_project,
-    write_live_scene_snapshot,
+    AssetPayload, LIVE_SCENE_FILENAME, LiveSceneSnapshot, MAX_ARCHIVE_ENTRIES,
+    MAX_JSON_ENTRY_BYTES, StorageError, load_project, save_project, write_live_scene_snapshot,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -208,4 +208,119 @@ fn t_s04_live_scene_snapshot_reflects_revision_updates() {
     let out2 = write_live_scene_snapshot(&dir.path, &doc, Some(&asset_dir)).unwrap();
     let snap2: LiveSceneSnapshot = serde_json::from_slice(&fs::read(&out2).unwrap()).unwrap();
     assert_eq!(snap2.revision, snap1.revision + 1);
+}
+
+#[test]
+fn rejects_zip_bomb_limits_extra_entries_and_schema_mismatch() {
+    let dir = TempDirGuard::new("hap-s05-security");
+    let doc = sample_two_story_house();
+
+    // 1. エントリ数上限超過 (> MAX_ARCHIVE_ENTRIES)
+    let many_path = dir.path.join("too_many.hap-savefile");
+    {
+        let f = File::create(&many_path).unwrap();
+        let mut zw = ZipWriter::new(f);
+        let opts = SimpleFileOptions::default();
+        for i in 0..=MAX_ARCHIVE_ENTRIES {
+            zw.start_file(format!("assets/f_{i}.txt"), opts).unwrap();
+            zw.write_all(b"x").unwrap();
+        }
+        zw.finish().unwrap();
+    }
+    assert!(matches!(
+        load_project(&many_path),
+        Err(StorageError::ArchiveLimitExceeded(_))
+    ));
+
+    // 2. 単一 JSON エントリサイズ上限超過 (Zip Bomb 対策)
+    let bomb_path = dir.path.join("bomb.hap-savefile");
+    {
+        let huge = vec![b' '; (MAX_JSON_ENTRY_BYTES as usize) + 16];
+        let mut hasher = Sha256::new();
+        hasher.update(&huge);
+        let digest = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let manifest = hap_storage::SavefileManifest {
+            format_version: 1,
+            schema_version: 1,
+            app_version: "0.1.0".to_string(),
+            project_sha256: digest,
+            assets: vec![],
+        };
+        let f = File::create(&bomb_path).unwrap();
+        let mut zw = ZipWriter::new(f);
+        let opts =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        zw.start_file("manifest.json", opts).unwrap();
+        zw.write_all(&serde_json::to_vec(&manifest).unwrap())
+            .unwrap();
+        zw.start_file("project.json", opts).unwrap();
+        zw.write_all(&huge).unwrap();
+        zw.finish().unwrap();
+    }
+    assert!(matches!(
+        load_project(&bomb_path),
+        Err(StorageError::ArchiveLimitExceeded(_))
+    ));
+
+    // 3. 余剰エントリ混入拒否
+    let base_path = dir.path.join("base.hap-savefile");
+    save_project(&base_path, &doc, &[]).unwrap();
+    let extra_path = dir.path.join("extra.hap-savefile");
+    {
+        let orig = File::open(&base_path).unwrap();
+        let mut zr = zip::ZipArchive::new(orig).unwrap();
+        let f = File::create(&extra_path).unwrap();
+        let mut zw = ZipWriter::new(f);
+        for i in 0..zr.len() {
+            let entry = zr.by_index(i).unwrap();
+            zw.raw_copy_file(entry).unwrap();
+        }
+        zw.start_file("evil.json", SimpleFileOptions::default())
+            .unwrap();
+        zw.write_all(b"{}").unwrap();
+        zw.finish().unwrap();
+    }
+    assert!(matches!(
+        load_project(&extra_path),
+        Err(StorageError::UnexpectedArchiveEntry(_))
+    ));
+
+    // 4. manifest.schema_version != document.schema_version 拒否
+    let mismatch_path = dir.path.join("mismatch.hap-savefile");
+    {
+        let mut doc2 = doc;
+        doc2.schema_version = 2; // manifest は 1
+        let project_bytes = serde_json::to_vec(&doc2).unwrap();
+        let mut hasher = Sha256::new();
+        hasher.update(&project_bytes);
+        let digest = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let manifest = hap_storage::SavefileManifest {
+            format_version: 1,
+            schema_version: 1,
+            app_version: "0.1.0".to_string(),
+            project_sha256: digest,
+            assets: vec![],
+        };
+        let f = File::create(&mismatch_path).unwrap();
+        let mut zw = ZipWriter::new(f);
+        let opts = SimpleFileOptions::default();
+        zw.start_file("manifest.json", opts).unwrap();
+        zw.write_all(&serde_json::to_vec(&manifest).unwrap())
+            .unwrap();
+        zw.start_file("project.json", opts).unwrap();
+        zw.write_all(&project_bytes).unwrap();
+        zw.finish().unwrap();
+    }
+    assert!(matches!(
+        load_project(&mismatch_path),
+        Err(StorageError::SchemaVersionMismatch { .. })
+    ));
 }

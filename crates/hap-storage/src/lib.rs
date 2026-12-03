@@ -20,6 +20,12 @@ pub const FORMAT_VERSION: u32 = 1;
 /// 3D ビューワー連携用ライブスナップショットファイル名。
 pub const LIVE_SCENE_FILENAME: &str = "live-scene.json";
 
+/// Zip Bomb 対策の上限定数。
+pub const MAX_ARCHIVE_ENTRIES: usize = 1024;
+pub const MAX_JSON_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
+pub const MAX_ASSET_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_TOTAL_UNCOMPRESSED_BYTES: u64 = 256 * 1024 * 1024;
+
 /// `.hap-savefile` 内 `manifest.json` スキーマ。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -89,11 +95,20 @@ pub enum StorageError {
     #[error("missing required archive entry: '{0}'")]
     MissingEntry(String),
 
+    #[error("unexpected or duplicate archive entry: '{0}'")]
+    UnexpectedArchiveEntry(String),
+
+    #[error("archive limit exceeded: {0}")]
+    ArchiveLimitExceeded(String),
+
     #[error("unsupported savefile format_version: {0}")]
     UnsupportedFormatVersion(u32),
 
     #[error("unsupported schema_version: {0} (max supported: {SCHEMA_VERSION})")]
     UnsupportedSchemaVersion(u32),
+
+    #[error("schema_version mismatch: manifest={manifest}, document={document}")]
+    SchemaVersionMismatch { manifest: u32, document: u32 },
 
     #[error("checksum mismatch for '{path}': expected {expected}, actual {actual}")]
     ChecksumMismatch {
@@ -146,11 +161,16 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn is_safe_relative_zip_path(raw: &str) -> bool {
-    if raw.is_empty() || raw.starts_with('/') || raw.starts_with('\\') || raw.contains(':') {
+    if raw.is_empty()
+        || raw.starts_with('/')
+        || raw.starts_with('\\')
+        || raw.contains(':')
+        || raw.contains('\\')
+        || raw.contains('\0')
+    {
         return false;
     }
-    let normalized = raw.replace('\\', "/");
-    for seg in normalized.split('/') {
+    for seg in raw.split('/') {
         if seg.is_empty() || seg == "." || seg == ".." {
             return false;
         }
@@ -159,7 +179,7 @@ fn is_safe_relative_zip_path(raw: &str) -> bool {
 }
 
 fn normalize_asset_path(raw: &str) -> Result<String, StorageError> {
-    if !is_safe_relative_zip_path(raw) || raw.contains('\\') {
+    if !is_safe_relative_zip_path(raw) {
         return Err(StorageError::InvalidAssetPath(raw.to_string()));
     }
     if raw.starts_with("assets/") {
@@ -176,10 +196,19 @@ fn atomic_replace_file(tmp_path: &Path, target_path: &Path) -> Result<(), std::i
         match fs::rename(tmp_path, target_path) {
             Ok(()) => return Ok(()),
             Err(err)
-                if matches!(
+                if (matches!(
                     err.kind(),
                     ErrorKind::PermissionDenied | ErrorKind::WouldBlock
-                ) && attempt < backoff_ms.len() =>
+                ) || {
+                    #[cfg(windows)]
+                    {
+                        matches!(err.raw_os_error(), Some(32 | 33))
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        false
+                    }
+                }) && attempt < backoff_ms.len() =>
             {
                 last_err = Some(err);
                 thread::sleep(Duration::from_millis(backoff_ms[attempt]));
@@ -275,24 +304,43 @@ pub fn save_project(
     Ok(())
 }
 
-/// `.hap-savefile` を安全に検証・読込する（Zip Slip 対策・SHA-256 検証・schema 検証付き）。
+/// `.hap-savefile` を安全に検証・読込する（Zip Slip / Zip Bomb 対策・SHA-256 検証・schema 検証・余剰エントリ拒否）。
 pub fn load_project(path: &Path) -> Result<LoadedSavefile, StorageError> {
     validate_savefile_extension(path)?;
 
     let file = File::open(path)?;
     let mut archive = ZipArchive::new(file)?;
 
-    // 1. 全エントリの Zip Slip パス検査
+    // 0. Zip Bomb エントリ数上限
+    if archive.len() > MAX_ARCHIVE_ENTRIES {
+        return Err(StorageError::ArchiveLimitExceeded(format!(
+            "entry count {} exceeds limit {MAX_ARCHIVE_ENTRIES}",
+            archive.len()
+        )));
+    }
+
+    // 1. 全エントリの Zip Slip パス検査と重複・集合収集
+    let mut archive_entries = HashSet::with_capacity(archive.len());
     for idx in 0..archive.len() {
         let entry = archive.by_index(idx)?;
         let raw_name = entry.name().to_string();
         if !is_safe_relative_zip_path(&raw_name) || entry.enclosed_name().is_none() {
             return Err(StorageError::UnsafeEntryPath(raw_name));
         }
+        if !archive_entries.insert(raw_name.clone()) {
+            return Err(StorageError::UnexpectedArchiveEntry(raw_name));
+        }
     }
 
+    let mut total_uncompressed: u64 = 0;
+
     // 2. manifest.json 読込
-    let manifest_bytes = read_zip_entry(&mut archive, "manifest.json")?;
+    let manifest_bytes = read_zip_entry(
+        &mut archive,
+        "manifest.json",
+        MAX_JSON_ENTRY_BYTES,
+        &mut total_uncompressed,
+    )?;
     let manifest: SavefileManifest = serde_json::from_slice(&manifest_bytes)?;
     if manifest.format_version != FORMAT_VERSION {
         return Err(StorageError::UnsupportedFormatVersion(
@@ -305,8 +353,13 @@ pub fn load_project(path: &Path) -> Result<LoadedSavefile, StorageError> {
         ));
     }
 
-    // 3. project.json SHA-256 検証・マイグレーションフック・厳格デシリアライズ
-    let project_bytes = read_zip_entry(&mut archive, "project.json")?;
+    // 3. project.json SHA-256 検証・マイグレーションフック・厳格デシリアライズ・schema 一致検証
+    let project_bytes = read_zip_entry(
+        &mut archive,
+        "project.json",
+        MAX_JSON_ENTRY_BYTES,
+        &mut total_uncompressed,
+    )?;
     let actual_project_sha = sha256_hex(&project_bytes);
     if actual_project_sha != manifest.project_sha256 {
         return Err(StorageError::ChecksumMismatch {
@@ -317,15 +370,35 @@ pub fn load_project(path: &Path) -> Result<LoadedSavefile, StorageError> {
     }
     let migrated_bytes = migrate_project_json(manifest.schema_version, &project_bytes)?;
     let document: ProjectDocument = serde_json::from_slice(&migrated_bytes)?;
+    if document.schema_version != manifest.schema_version {
+        return Err(StorageError::SchemaVersionMismatch {
+            manifest: manifest.schema_version,
+            document: document.schema_version,
+        });
+    }
+    if document.schema_version > SCHEMA_VERSION {
+        return Err(StorageError::UnsupportedSchemaVersion(
+            document.schema_version,
+        ));
+    }
     document.validate_invariants()?;
 
-    // 4. アセット検証・読込
+    // 4. アセット検証・読込（重複・assets/ プレフィックス強制）
+    let mut seen_assets = HashSet::with_capacity(manifest.assets.len());
     let mut assets = Vec::with_capacity(manifest.assets.len());
     for entry in &manifest.assets {
-        if !is_safe_relative_zip_path(&entry.path) {
-            return Err(StorageError::UnsafeEntryPath(entry.path.clone()));
+        if !is_safe_relative_zip_path(&entry.path) || !entry.path.starts_with("assets/") {
+            return Err(StorageError::InvalidAssetPath(entry.path.clone()));
         }
-        let bytes = read_zip_entry(&mut archive, &entry.path)?;
+        if !seen_assets.insert(entry.path.clone()) {
+            return Err(StorageError::DuplicateAssetPath(entry.path.clone()));
+        }
+        let bytes = read_zip_entry(
+            &mut archive,
+            &entry.path,
+            MAX_ASSET_ENTRY_BYTES,
+            &mut total_uncompressed,
+        )?;
         if bytes.len() as u64 != entry.size_bytes {
             return Err(StorageError::AssetSizeMismatch {
                 path: entry.path.clone(),
@@ -348,6 +421,20 @@ pub fn load_project(path: &Path) -> Result<LoadedSavefile, StorageError> {
         });
     }
 
+    // 5. 未記載の余剰 ZIP エントリがないこと（厳密集合一致）
+    let mut expected_entries = HashSet::with_capacity(seen_assets.len() + 2);
+    expected_entries.insert("manifest.json".to_string());
+    expected_entries.insert("project.json".to_string());
+    expected_entries.extend(seen_assets);
+    if archive_entries != expected_entries {
+        let extra = archive_entries
+            .difference(&expected_entries)
+            .next()
+            .cloned()
+            .unwrap_or_else(|| "missing expected entry".to_string());
+        return Err(StorageError::UnexpectedArchiveEntry(extra));
+    }
+
     Ok(LoadedSavefile {
         manifest,
         document,
@@ -355,8 +442,13 @@ pub fn load_project(path: &Path) -> Result<LoadedSavefile, StorageError> {
     })
 }
 
-fn read_zip_entry(archive: &mut ZipArchive<File>, name: &str) -> Result<Vec<u8>, StorageError> {
-    let mut entry = match archive.by_name(name) {
+fn read_zip_entry(
+    archive: &mut ZipArchive<File>,
+    name: &str,
+    max_entry_bytes: u64,
+    total_uncompressed: &mut u64,
+) -> Result<Vec<u8>, StorageError> {
+    let entry = match archive.by_name(name) {
         Ok(f) => f,
         Err(zip::result::ZipError::FileNotFound) => {
             return Err(StorageError::MissingEntry(name.to_string()));
@@ -364,7 +456,18 @@ fn read_zip_entry(archive: &mut ZipArchive<File>, name: &str) -> Result<Vec<u8>,
         Err(e) => return Err(StorageError::Zip(e)),
     };
     let mut buf = Vec::new();
-    entry.read_to_end(&mut buf)?;
+    entry.take(max_entry_bytes + 1).read_to_end(&mut buf)?;
+    if (buf.len() as u64) > max_entry_bytes {
+        return Err(StorageError::ArchiveLimitExceeded(format!(
+            "entry '{name}' exceeds limit {max_entry_bytes} bytes"
+        )));
+    }
+    *total_uncompressed = total_uncompressed.saturating_add(buf.len() as u64);
+    if *total_uncompressed > MAX_TOTAL_UNCOMPRESSED_BYTES {
+        return Err(StorageError::ArchiveLimitExceeded(format!(
+            "total uncompressed size exceeds limit {MAX_TOTAL_UNCOMPRESSED_BYTES} bytes"
+        )));
+    }
     Ok(buf)
 }
 

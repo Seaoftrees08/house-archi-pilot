@@ -65,6 +65,26 @@ fn t_u01_plugin_isolation_allows_own_namespace_and_denies_other() {
         .expect_err("cross-namespace write must be denied");
     assert!(matches!(err, PluginError::CrossNamespaceWriteDenied { .. }));
     assert!(!doc.plugin_extensions.contains_key(&plugin_b));
+
+    // ReadOnlyModelView が自身の名前空間のみ参照可能（他プラグイン領域には一切アクセス不可）
+    doc.plugin_extensions
+        .insert(plugin_b.clone(), serde_json::json!({"secret_b": 42}));
+    let view_a = host.read_only_view(&plugin_a, &doc).unwrap();
+    assert_eq!(
+        view_a.own_extension(),
+        Some(&serde_json::json!({"finish_table": ["oak", "hinoki"]}))
+    );
+    assert_eq!(view_a.revision(), doc.revision);
+
+    // 同一 PluginId の重複登録はエラー
+    let dup = host.register(PluginManifest {
+        id: plugin_a,
+        version: "2.0.0".to_string(),
+        min_core_schema: 1,
+        kind: PluginKind::Declarative,
+        capabilities: vec![PluginCapability::ReadModel],
+    });
+    assert!(matches!(dup, Err(PluginError::DuplicatePluginId(_))));
 }
 
 #[test]

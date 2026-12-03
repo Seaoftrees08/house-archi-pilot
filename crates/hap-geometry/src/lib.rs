@@ -25,6 +25,23 @@ pub fn signed_double_area(polygon: &[Point2]) -> i128 {
     sum
 }
 
+/// オーバーフロー安全に符号なし 2 倍面積（単位: `mm²`）を算出する。
+pub fn checked_abs_double_area(polygon: &[Point2]) -> Option<i128> {
+    if polygon.len() < 3 {
+        return Some(0);
+    }
+    let mut sum: i128 = 0;
+    for i in 0..polygon.len() {
+        let p0 = polygon[i];
+        let p1 = polygon[(i + 1) % polygon.len()];
+        let term1 = p0.x.as_i128().checked_mul(p1.y.as_i128())?;
+        let term2 = p1.x.as_i128().checked_mul(p0.y.as_i128())?;
+        let diff = term1.checked_sub(term2)?;
+        sum = sum.checked_add(diff)?;
+    }
+    sum.checked_abs()
+}
+
 /// 符号なし 2 倍面積（単位: `mm²`）。
 pub fn abs_double_area(polygon: &[Point2]) -> i128 {
     signed_double_area(polygon).abs()
@@ -44,16 +61,16 @@ pub fn distance_sq_i128(a: Point2, b: Point2) -> i128 {
 
 /// 点 `p` が線分 `[a, b]` 上（端点含む）にあるか判定する。
 pub fn point_on_segment(p: Point2, a: Point2, b: Point2) -> bool {
-    if orient2d(a, b, p) != 0 {
-        return false;
-    }
     let min_x = a.x.as_i128().min(b.x.as_i128());
     let max_x = a.x.as_i128().max(b.x.as_i128());
     let min_y = a.y.as_i128().min(b.y.as_i128());
     let max_y = a.y.as_i128().max(b.y.as_i128());
     let px = p.x.as_i128();
     let py = p.y.as_i128();
-    px >= min_x && px <= max_x && py >= min_y && py <= max_y
+    if px < min_x || px > max_x || py < min_y || py > max_y {
+        return false;
+    }
+    orient2d(a, b, p) == 0
 }
 
 fn aabb_overlaps(a1: Point2, a2: Point2, b1: Point2, b2: Point2) -> bool {
@@ -263,43 +280,81 @@ fn point_in_polygon_strict_scaled(px: i128, py: i128, polygon: &[Point2], scale:
         && point_in_polygon_ray_cast(px, py, polygon, scale)
 }
 
-/// 単純ポリゴン内の耳三角形の重心（3倍整数座標 `(x3, y3)`）を 1 点返す。
-fn interior_sample_point_scaled3(polygon: &[Point2]) -> Option<(i128, i128)> {
+/// 単純ポリゴンを耳切り法で完全三角分割し、すべての三角形を返す。
+pub fn triangulate_ear_clipping(polygon: &[Point2]) -> Vec<[Point2; 3]> {
     let n = polygon.len();
     if n < 3 {
-        return None;
+        return Vec::new();
     }
     let ccw = signed_double_area(polygon) > 0;
+    let mut verts: Vec<Point2> = polygon.to_vec();
+    if !ccw {
+        verts.reverse();
+    }
+    let mut tris = Vec::with_capacity(n - 2);
+    let mut guard = 0;
 
-    for i in 0..n {
-        let prev = polygon[(i + n - 1) % n];
-        let curr = polygon[i];
-        let next = polygon[(i + 1) % n];
-        let turn = orient2d(prev, curr, next);
-        let is_convex = if ccw { turn > 0 } else { turn < 0 };
-        if !is_convex {
-            continue;
-        }
-
-        // 三角形 (prev, curr, next) の内部に他の頂点が入らないかチェック
-        let tri = [prev, curr, next];
-        let mut contains_other = false;
-        for (k, &v) in polygon.iter().enumerate() {
-            if k == (i + n - 1) % n || k == i || k == (i + 1) % n {
+    while verts.len() > 3 && guard < verts.len() * verts.len() + 10 {
+        guard += 1;
+        let m = verts.len();
+        let mut clipped = false;
+        for i in 0..m {
+            let prev = verts[(i + m - 1) % m];
+            let curr = verts[i];
+            let next = verts[(i + 1) % m];
+            if orient2d(prev, curr, next) <= 0 {
                 continue;
             }
-            if point_in_polygon_inclusive(v, &tri) {
-                contains_other = true;
+            let tri = [prev, curr, next];
+            let mut has_inside = false;
+            for (k, &v) in verts.iter().enumerate() {
+                if k == (i + m - 1) % m || k == i || k == (i + 1) % m {
+                    continue;
+                }
+                if point_in_polygon_inclusive(v, &tri) {
+                    has_inside = true;
+                    break;
+                }
+            }
+            if !has_inside {
+                tris.push(tri);
+                verts.remove(i);
+                clipped = true;
                 break;
             }
         }
-        if !contains_other {
-            let x3 = prev.x.as_i128() + curr.x.as_i128() + next.x.as_i128();
-            let y3 = prev.y.as_i128() + curr.y.as_i128() + next.y.as_i128();
-            return Some((x3, y3));
+        if !clipped {
+            break;
         }
     }
-    None
+    if verts.len() == 3 {
+        tris.push([verts[0], verts[1], verts[2]]);
+    }
+    tris
+}
+
+/// 辺 `(a1, a2)` 上に載る点列 `split_candidates`（端点除く）を `a1` からの投影順に並べて分割点列を返す。
+fn subdivide_edge_by_points(a1: Point2, a2: Point2, split_candidates: &[Point2]) -> Vec<Point2> {
+    let dx = a2.x.as_i128() - a1.x.as_i128();
+    let dy = a2.y.as_i128() - a1.y.as_i128();
+    let mut inner_pts: Vec<(i128, Point2)> = Vec::new();
+    for &p in split_candidates {
+        if p != a1 && p != a2 && point_on_segment(p, a1, a2) {
+            let proj =
+                (p.x.as_i128() - a1.x.as_i128()) * dx + (p.y.as_i128() - a1.y.as_i128()) * dy;
+            inner_pts.push((proj, p));
+        }
+    }
+    inner_pts.sort_by_key(|(proj, _)| *proj);
+    inner_pts.dedup_by_key(|(_, p)| *p);
+
+    let mut pts = Vec::with_capacity(inner_pts.len() + 2);
+    pts.push(a1);
+    for (_, p) in inner_pts {
+        pts.push(p);
+    }
+    pts.push(a2);
+    pts
 }
 
 /// `outer` ポリゴンが `inner` ポリゴン（境界接触許容）を完全に内包しているか判定する。
@@ -308,19 +363,31 @@ pub fn polygon_contains_polygon(outer: &[Point2], inner: &[Point2]) -> bool {
         return false;
     }
 
-    for i in 0..inner.len() {
-        let p0 = inner[i];
-        let p1 = inner[(i + 1) % inner.len()];
-        if !point_in_polygon_inclusive(p0, outer) {
-            return false;
-        }
-        let mx2 = p0.x.as_i128() + p1.x.as_i128();
-        let my2 = p0.y.as_i128() + p1.y.as_i128();
-        if !point_in_polygon_inclusive_scaled(mx2, my2, outer, 2) {
+    // 1. outer の頂点が inner の厳密内部にあれば、outer の穴/切り欠きが inner 内部に入っているため不可
+    for &ov in outer {
+        if point_in_polygon_strict(ov, inner) {
             return false;
         }
     }
 
+    // 2. inner の各辺を outer の辺上頂点で分割し、すべての端点・部分線分中点が outer 内にあること
+    for i in 0..inner.len() {
+        let a1 = inner[i];
+        let a2 = inner[(i + 1) % inner.len()];
+        if !point_in_polygon_inclusive(a1, outer) {
+            return false;
+        }
+        let sub_pts = subdivide_edge_by_points(a1, a2, outer);
+        for seg in sub_pts.windows(2) {
+            let mx2 = seg[0].x.as_i128() + seg[1].x.as_i128();
+            let my2 = seg[0].y.as_i128() + seg[1].y.as_i128();
+            if !point_in_polygon_inclusive_scaled(mx2, my2, outer, 2) {
+                return false;
+            }
+        }
+    }
+
+    // 3. inner の辺と outer の辺が厳密交差しないこと
     for i in 0..inner.len() {
         let a1 = inner[i];
         let a2 = inner[(i + 1) % inner.len()];
@@ -333,10 +400,56 @@ pub fn polygon_contains_polygon(outer: &[Point2], inner: &[Point2]) -> bool {
         }
     }
 
-    if let Some((ix3, iy3)) = interior_sample_point_scaled3(inner)
-        && !point_in_polygon_inclusive_scaled(ix3, iy3, outer, 3)
-    {
+    // 4. inner のすべての耳三角形の重心（3倍整数座標）が outer の inclusive 内部にあること
+    for [t0, t1, t2] in triangulate_ear_clipping(inner) {
+        let gx3 = t0.x.as_i128() + t1.x.as_i128() + t2.x.as_i128();
+        let gy3 = t0.y.as_i128() + t1.y.as_i128() + t2.y.as_i128();
+        if !point_in_polygon_inclusive_scaled(gx3, gy3, outer, 3) {
+            return false;
+        }
+    }
+
+    true
+}
+
+/// 対象ポリゴン `target` が複数ポリゴンの和集合 `covers` に完全に被覆されているか判定する。
+pub fn polygon_covered_by_union(target: &[Point2], covers: &[&[Point2]]) -> bool {
+    if !is_valid_simple_polygon(target) || covers.is_empty() {
         return false;
+    }
+    if covers.iter().any(|c| polygon_contains_polygon(c, target)) {
+        return true;
+    }
+
+    let all_cover_pts: Vec<Point2> = covers.iter().flat_map(|c| c.iter().copied()).collect();
+    let in_any_cover_scaled = |px: i128, py: i128, scale: i128| -> bool {
+        covers
+            .iter()
+            .any(|c| point_in_polygon_inclusive_scaled(px, py, c, scale))
+    };
+
+    for i in 0..target.len() {
+        let a1 = target[i];
+        let a2 = target[(i + 1) % target.len()];
+        if !in_any_cover_scaled(a1.x.as_i128(), a1.y.as_i128(), 1) {
+            return false;
+        }
+        let sub = subdivide_edge_by_points(a1, a2, &all_cover_pts);
+        for seg in sub.windows(2) {
+            let mx2 = seg[0].x.as_i128() + seg[1].x.as_i128();
+            let my2 = seg[0].y.as_i128() + seg[1].y.as_i128();
+            if !in_any_cover_scaled(mx2, my2, 2) {
+                return false;
+            }
+        }
+    }
+
+    for [t0, t1, t2] in triangulate_ear_clipping(target) {
+        let gx3 = t0.x.as_i128() + t1.x.as_i128() + t2.x.as_i128();
+        let gy3 = t0.y.as_i128() + t1.y.as_i128() + t2.y.as_i128();
+        if !in_any_cover_scaled(gx3, gy3, 3) {
+            return false;
+        }
     }
 
     true
@@ -361,46 +474,52 @@ pub fn polygons_overlap_positive_area(a: &[Point2], b: &[Point2]) -> bool {
         }
     }
 
-    // 2. いずれかの頂点または辺中点が相手ポリゴンの厳密内部にあれば共通面積 > 0
+    // 2. 各辺を相手頂点で細分化したすべての端点・部分線分中点が相手の厳密内部にあるか
     for i in 0..a.len() {
-        let p0 = a[i];
-        let p1 = a[(i + 1) % a.len()];
-        if point_in_polygon_strict(p0, b)
-            || point_in_polygon_strict_scaled(
-                p0.x.as_i128() + p1.x.as_i128(),
-                p0.y.as_i128() + p1.y.as_i128(),
-                b,
-                2,
-            )
-        {
+        let a1 = a[i];
+        let a2 = a[(i + 1) % a.len()];
+        if point_in_polygon_strict(a1, b) {
             return true;
+        }
+        let sub = subdivide_edge_by_points(a1, a2, b);
+        for seg in sub.windows(2) {
+            let mx2 = seg[0].x.as_i128() + seg[1].x.as_i128();
+            let my2 = seg[0].y.as_i128() + seg[1].y.as_i128();
+            if point_in_polygon_strict_scaled(mx2, my2, b, 2) {
+                return true;
+            }
         }
     }
     for i in 0..b.len() {
-        let p0 = b[i];
-        let p1 = b[(i + 1) % b.len()];
-        if point_in_polygon_strict(p0, a)
-            || point_in_polygon_strict_scaled(
-                p0.x.as_i128() + p1.x.as_i128(),
-                p0.y.as_i128() + p1.y.as_i128(),
-                a,
-                2,
-            )
-        {
+        let b1 = b[i];
+        let b2 = b[(i + 1) % b.len()];
+        if point_in_polygon_strict(b1, a) {
             return true;
+        }
+        let sub = subdivide_edge_by_points(b1, b2, a);
+        for seg in sub.windows(2) {
+            let mx2 = seg[0].x.as_i128() + seg[1].x.as_i128();
+            let my2 = seg[0].y.as_i128() + seg[1].y.as_i128();
+            if point_in_polygon_strict_scaled(mx2, my2, a, 2) {
+                return true;
+            }
         }
     }
 
-    // 3. 完全一致・内部包含（全辺共有含む）のケースを耳重心で判定
-    if let Some((ax3, ay3)) = interior_sample_point_scaled3(a)
-        && point_in_polygon_strict_scaled(ax3, ay3, b, 3)
-    {
-        return true;
+    // 3. すべての耳三角形の重心（3倍整数座標）のいずれかが相手ポリゴンの厳密内部にあれば重複
+    for [t0, t1, t2] in triangulate_ear_clipping(a) {
+        let gx3 = t0.x.as_i128() + t1.x.as_i128() + t2.x.as_i128();
+        let gy3 = t0.y.as_i128() + t1.y.as_i128() + t2.y.as_i128();
+        if point_in_polygon_strict_scaled(gx3, gy3, b, 3) {
+            return true;
+        }
     }
-    if let Some((bx3, by3)) = interior_sample_point_scaled3(b)
-        && point_in_polygon_strict_scaled(bx3, by3, a, 3)
-    {
-        return true;
+    for [t0, t1, t2] in triangulate_ear_clipping(b) {
+        let gx3 = t0.x.as_i128() + t1.x.as_i128() + t2.x.as_i128();
+        let gy3 = t0.y.as_i128() + t1.y.as_i128() + t2.y.as_i128();
+        if point_in_polygon_strict_scaled(gx3, gy3, a, 3) {
+            return true;
+        }
     }
 
     false
@@ -429,11 +548,10 @@ pub fn point_within_segment_tolerance(p: Point2, a: Point2, b: Point2, tolerance
         return distance_sq_i128(p, b) <= tol_sq;
     }
     let cross = abx * apy - aby * apx;
-    // 最短距離^2 = cross^2 / ab_len_sq <= tol_sq
     cross.saturating_mul(cross) <= tol_sq.saturating_mul(ab_len_sq)
 }
 
-/// 2 つの壁線分が許容誤差 `tolerance` 以内で位置整合（一方が他方の線分上に載る等）しているか判定する。
+/// 2 つの壁線分が許容誤差 `tolerance` 以内で単一壁同士として位置整合しているか判定する。
 pub fn wall_segments_aligned_within_tolerance(
     a1: Point2,
     a2: Point2,
@@ -441,9 +559,75 @@ pub fn wall_segments_aligned_within_tolerance(
     b2: Point2,
     tolerance: Mm,
 ) -> bool {
-    // 2x 座標の中点も併用して、端点が多少長くても直下に壁があるか、あるいは完全に線分上に載るか確認
     point_within_segment_tolerance(a1, b1, b2, tolerance)
         && point_within_segment_tolerance(a2, b1, b2, tolerance)
+}
+
+/// 上階壁 `(u1, u2)` が、許容誤差 `tolerance` 以内に位置する下階壁群 `lower_walls` の射影区間和集合で完全に被覆されるか判定する。
+pub fn wall_segments_covered_within_tolerance(
+    u1: Point2,
+    u2: Point2,
+    lower_walls: &[(Point2, Point2)],
+    tolerance: Mm,
+) -> bool {
+    if tolerance.0 < 0 {
+        return false;
+    }
+    let ux = (u2.x.0 - u1.x.0) as f64;
+    let uy = (u2.y.0 - u1.y.0) as f64;
+    let u_len = (ux * ux + uy * uy).sqrt();
+    if u_len <= 0.0 {
+        return false;
+    }
+    let dir = (ux / u_len, uy / u_len);
+    let tol = tolerance.0 as f64;
+
+    let mut intervals: Vec<(f64, f64)> = Vec::new();
+    for &(w1, w2) in lower_walls {
+        let wx = (w2.x.0 - w1.x.0) as f64;
+        let wy = (w2.y.0 - w1.y.0) as f64;
+        let w_len = (wx * wx + wy * wy).sqrt();
+        if w_len <= 0.0 {
+            continue;
+        }
+        // 下階壁が上階壁と平行か（直交成分が微小、sin(theta) <= 1e-4）
+        let cross_unit = ((dir.0 * wy - dir.1 * wx) / w_len).abs();
+        if cross_unit > 1e-4 {
+            continue;
+        }
+        // W の端点の U 直線への垂直距離が tol 以下であること
+        let rel1 = ((w1.x.0 - u1.x.0) as f64, (w1.y.0 - u1.y.0) as f64);
+        let rel2 = ((w2.x.0 - u1.x.0) as f64, (w2.y.0 - u1.y.0) as f64);
+        let perp1 = (dir.0 * rel1.1 - dir.1 * rel1.0).abs();
+        let perp2 = (dir.0 * rel2.1 - dir.1 * rel2.0).abs();
+        if perp1 > tol + 1e-6 || perp2 > tol + 1e-6 {
+            continue;
+        }
+
+        let s1 = rel1.0 * dir.0 + rel1.1 * dir.1;
+        let s2 = rel2.0 * dir.0 + rel2.1 * dir.1;
+        let lo = s1.min(s2).max(0.0);
+        let hi = s1.max(s2).min(u_len);
+        if hi > lo + 1e-6 {
+            intervals.push((lo, hi));
+        }
+    }
+
+    if intervals.is_empty() {
+        return false;
+    }
+    intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    let mut covered_end = 0.0_f64;
+    for (lo, hi) in intervals {
+        if lo > covered_end + 1e-4 {
+            return false;
+        }
+        if hi > covered_end {
+            covered_end = hi;
+        }
+    }
+    covered_end >= u_len - 1e-4
 }
 
 /// ポリゴンを指定ベクトル `(dx, dy)` だけ平行移動する。
@@ -477,7 +661,7 @@ pub enum DoorSweepGeometry {
         left: Box<DoorSweepGeometry>,
         right: Box<DoorSweepGeometry>,
     },
-    /// 引き戸のスライド帯矩形（4 頂点）
+    /// 引き戸のスライド帯矩形（4 頂点: 原点 p0, 幅方向 p1, 対角 p2, 奥行き方向 p3）
     SlideBand { rect: [(f64, f64); 4] },
 }
 
@@ -491,15 +675,17 @@ fn wall_unit_vectors(wall: &Wall) -> Option<((f64, f64), f64)> {
     Some(((dx / len, dy / len), len))
 }
 
-/// 建具から平面上の開閉軌跡ジオメトリを生成する（窓は `None`）。
+/// 建具から平面上の開閉軌跡ジオメトリを生成する（窓または `width <= 0` は `None`）。
 pub fn door_sweep_geometry(wall: &Wall, opening: &Opening) -> Option<DoorSweepGeometry> {
+    if opening.width.0 <= 0 {
+        return None;
+    }
     let ((ux, uy), _) = wall_unit_vectors(wall)?;
     let sx = wall.start.x.0 as f64;
     let sy = wall.start.y.0 as f64;
     let off = opening.offset_from_start.0 as f64;
     let w = opening.width.0 as f64;
 
-    // 左法線 (-uy, ux), 右法線 (uy, -ux)
     let side_sign = match opening.swing_side {
         SwingSide::Left => 1.0,
         SwingSide::Right => -1.0,
@@ -553,7 +739,7 @@ pub fn door_sweep_geometry(wall: &Wall, opening: &Opening) -> Option<DoorSweepGe
             };
             let p0 = (sx + ux * slide_start, sy + uy * slide_start);
             let p1 = (sx + ux * (slide_start + w), sy + uy * (slide_start + w));
-            let clearance = (wall.thickness.0 as f64) * 0.5 + 30.0;
+            let clearance = (wall.thickness.0.max(0) as f64) * 0.5 + 30.0;
             let p2 = (p1.0 + nx * clearance, p1.1 + ny * clearance);
             let p3 = (p0.0 + nx * clearance, p0.1 + ny * clearance);
             Some(DoorSweepGeometry::SlideBand {
@@ -563,7 +749,7 @@ pub fn door_sweep_geometry(wall: &Wall, opening: &Opening) -> Option<DoorSweepGe
     }
 }
 
-/// 線分が 90° 扇形の「厳密内部」（境界接触のみ除く、1mm 以上の侵入）に干渉するか判定する。
+/// 線分が 90° 扇形の「厳密内部」（境界接触除く）と交差するか単一点 `t_star` で厳密判定する。
 fn segment_intersects_sector(
     seg_a: (f64, f64),
     seg_b: (f64, f64),
@@ -572,6 +758,10 @@ fn segment_intersects_sector(
     open_tip: (f64, f64),
     radius: f64,
 ) -> bool {
+    if radius <= 0.0 {
+        return false;
+    }
+    const EPS: f64 = 1e-6;
     let u = (
         (closed_tip.0 - hinge.0) / radius,
         (closed_tip.1 - hinge.1) / radius,
@@ -581,38 +771,33 @@ fn segment_intersects_sector(
         (open_tip.1 - hinge.1) / radius,
     );
 
-    // 1. 扇形内のサンプル点群への線分近接、および線分サンプル点が扇形厳密内部にあるか
-    //    さらに幾何学的厳密判定として、線分を扇形の 2 本の半直線 (u>=0, v>=0) でクリッピングし、
-    //    残った線分部分上の hinge への最短距離 < radius - 0.5mm をチェックする！
     let a = (seg_a.0 - hinge.0, seg_a.1 - hinge.1);
     let b = (seg_b.0 - hinge.0, seg_b.1 - hinge.1);
     let d = (b.0 - a.0, b.1 - a.1);
 
-    // パラメータ t in [0, 1] に対して:
-    // (a + t*d) . u > 0  かつ  (a + t*d) . v > 0
     let mut t_min = 0.0_f64;
     let mut t_max = 1.0_f64;
 
+    // 象限の厳密内部 (dot(p, u) >= EPS && dot(p, v) >= EPS) で線分をクリッピング
     for axis in [u, v] {
         let val_a = a.0 * axis.0 + a.1 * axis.1;
         let slope = d.0 * axis.0 + d.1 * axis.1;
-        // val_a + t * slope > 0
+        // val_a + t * slope >= EPS
         if slope.abs() < 1e-12 {
-            if val_a <= 1e-6 {
+            if val_a < EPS {
                 return false;
             }
         } else if slope > 0.0 {
-            t_min = t_min.max(-val_a / slope);
+            t_min = t_min.max((EPS - val_a) / slope);
         } else {
-            t_max = t_max.min(-val_a / slope);
+            t_max = t_max.min((EPS - val_a) / slope);
         }
     }
 
-    if t_min >= t_max - 1e-9 {
+    if t_min > t_max {
         return false;
     }
 
-    // 厳密に象限内部に入る区間 [t_min, t_max] の中で原点 (hinge) への最短距離の 2 乗を求める
     let dd = d.0 * d.0 + d.1 * d.1;
     let t_star = if dd > 1e-12 {
         (-(a.0 * d.0 + a.1 * d.1) / dd).clamp(t_min, t_max)
@@ -620,29 +805,79 @@ fn segment_intersects_sector(
         t_min
     };
 
-    // 境界接触（ちょうど距離 == radius や象限境界上）を許容するため 0.5mm の内側に余裕を持たせる
     let px = a.0 + t_star * d.0;
     let py = a.1 + t_star * d.1;
-    let dist_sq = px * px + py * py;
-    let effective_r = (radius - 0.5).max(0.0);
-    if dist_sq < effective_r * effective_r {
-        // ただし t_star が端点 t_min / t_max ちょうどのときは象限境界上にいるだけなので、
-        // 中間点 (t_min + t_max)/2 も見て区間内に厳密内部点があることを保証する
-        let t_mid = 0.5 * (t_min + t_max);
-        let mx = a.0 + t_mid * d.0;
-        let my = a.1 + t_mid * d.1;
-        let m_u = mx * u.0 + my * u.1;
-        let m_v = mx * v.0 + my * v.1;
-        if m_u > 0.5 && m_v > 0.5 {
-            return true;
+    let p_u = px * u.0 + py * u.1;
+    let p_v = px * v.0 + py * v.1;
+    let effective_r = (radius - EPS).max(0.0);
+
+    p_u >= EPS && p_v >= EPS && (px * px + py * py) < effective_r * effective_r
+}
+
+/// 矩形 `rect = [p0, p1, p2, p3]` の開矩形内部と線分 `(seg_a, seg_b)` が交差するか Liang-Barsky 法で厳密判定する。
+fn segment_intersects_rect_open(
+    seg_a: (f64, f64),
+    seg_b: (f64, f64),
+    rect: &[(f64, f64); 4],
+) -> bool {
+    let p0 = rect[0];
+    let e1 = (rect[1].0 - p0.0, rect[1].1 - p0.1);
+    let e2 = (rect[3].0 - p0.0, rect[3].1 - p0.1);
+    let w = (e1.0 * e1.0 + e1.1 * e1.1).sqrt();
+    let h = (e2.0 * e2.0 + e2.1 * e2.1).sqrt();
+    if w <= 1e-9 || h <= 1e-9 {
+        return false;
+    }
+    let ux = (e1.0 / w, e1.1 / w);
+    let uy = (e2.0 / h, e2.1 / h);
+
+    let to_local = |p: (f64, f64)| -> (f64, f64) {
+        let rx = p.0 - p0.0;
+        let ry = p.1 - p0.1;
+        (rx * ux.0 + ry * ux.1, rx * uy.0 + ry * uy.1)
+    };
+    let la = to_local(seg_a);
+    let lb = to_local(seg_b);
+    let dx = lb.0 - la.0;
+    let dy = lb.1 - la.1;
+
+    const EPS: f64 = 1e-6;
+    let mut t_min = 0.0_f64;
+    let mut t_max = 1.0_f64;
+
+    // 開矩形 [EPS, w - EPS] x [EPS, h - EPS] との Liang-Barsky クリッピング
+    let constraints = [
+        (-dx, la.0 - EPS),
+        (dx, (w - EPS) - la.0),
+        (-dy, la.1 - EPS),
+        (dy, (h - EPS) - la.1),
+    ];
+    for (p, q) in constraints {
+        if p.abs() < 1e-12 {
+            if q < 0.0 {
+                return false;
+            }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                if r > t_max {
+                    return false;
+                }
+                if r > t_min {
+                    t_min = r;
+                }
+            } else {
+                if r < t_min {
+                    return false;
+                }
+                if r < t_max {
+                    t_max = r;
+                }
+            }
         }
-        // t_star 自体が厳密に u > 0.5, v > 0.5 にいる場合も true
-        let p_u = px * u.0 + py * u.1;
-        let p_v = px * v.0 + py * v.1;
-        return p_u > 0.5 && p_v > 0.5;
     }
 
-    false
+    t_min <= t_max
 }
 
 fn seg_crosses_f64(a1: (f64, f64), a2: (f64, f64), b1: (f64, f64), b2: (f64, f64)) -> bool {
@@ -657,7 +892,29 @@ fn seg_crosses_f64(a1: (f64, f64), a2: (f64, f64), b1: (f64, f64), b2: (f64, f64
         && ((o3 > 1e-6 && o4 < -1e-6) || (o3 < -1e-6 && o4 > 1e-6))
 }
 
+fn point_on_seg_f64(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> bool {
+    let abx = b.0 - a.0;
+    let aby = b.1 - a.1;
+    let apx = p.0 - a.0;
+    let apy = p.1 - a.1;
+    let len = (abx * abx + aby * aby).sqrt();
+    if len <= 1e-9 {
+        return (apx * apx + apy * apy).sqrt() <= 1e-6;
+    }
+    let perp = (abx * apy - aby * apx).abs() / len;
+    if perp > 1e-6 {
+        return false;
+    }
+    let dot = abx * apx + aby * apy;
+    dot >= -1e-6 * len && dot <= len * len + 1e-6 * len
+}
+
 fn point_in_poly_f64_strict(p: (f64, f64), poly: &[(f64, f64)]) -> bool {
+    for i in 0..poly.len() {
+        if point_on_seg_f64(p, poly[i], poly[(i + 1) % poly.len()]) {
+            return false;
+        }
+    }
     let mut inside = false;
     for i in 0..poly.len() {
         let a = poly[i];
@@ -676,6 +933,10 @@ fn point_in_sector_strict(
     open_tip: (f64, f64),
     radius: f64,
 ) -> bool {
+    if radius <= 0.0 {
+        return false;
+    }
+    const EPS: f64 = 1e-6;
     let u = (
         (closed_tip.0 - hinge.0) / radius,
         (closed_tip.1 - hinge.1) / radius,
@@ -687,8 +948,8 @@ fn point_in_sector_strict(
     let rel = (p.0 - hinge.0, p.1 - hinge.1);
     let du = rel.0 * u.0 + rel.1 * u.1;
     let dv = rel.0 * v.0 + rel.1 * v.1;
-    let eff_r = (radius - 0.5).max(0.0);
-    du > 0.5 && dv > 0.5 && (rel.0 * rel.0 + rel.1 * rel.1) < eff_r * eff_r
+    let eff_r = (radius - EPS).max(0.0);
+    du > EPS && dv > EPS && (rel.0 * rel.0 + rel.1 * rel.1) < eff_r * eff_r
 }
 
 struct SectorArgs {
@@ -698,63 +959,115 @@ struct SectorArgs {
     radius: f64,
 }
 
-/// 扇形同士（あるいは開き戸と他の扇形）の干渉を判定する。
+/// 扇形同士の干渉を 2 円の解析的交点および境界線分クリッピングにより厳密判定する。
 fn sectors_interfere(s1: SectorArgs, s2: SectorArgs) -> bool {
-    let edges1 = [(s1.hinge, s1.closed_tip), (s1.hinge, s1.open_tip)];
-    for &(ea, eb) in &edges1 {
+    if s1.radius <= 0.0 || s2.radius <= 0.0 {
+        return false;
+    }
+
+    // 1. 扇形の直線境界（hinge->closed_tip, hinge->open_tip）が相手扇形と交差するか
+    for &(ea, eb) in &[(s1.hinge, s1.closed_tip), (s1.hinge, s1.open_tip)] {
         if segment_intersects_sector(ea, eb, s2.hinge, s2.closed_tip, s2.open_tip, s2.radius) {
             return true;
         }
     }
-    let edges2 = [(s2.hinge, s2.closed_tip), (s2.hinge, s2.open_tip)];
-    for &(ea, eb) in &edges2 {
+    for &(ea, eb) in &[(s2.hinge, s2.closed_tip), (s2.hinge, s2.open_tip)] {
         if segment_intersects_sector(ea, eb, s1.hinge, s1.closed_tip, s1.open_tip, s1.radius) {
             return true;
         }
     }
 
-    let arc_pts = |s: &SectorArgs| -> Vec<(f64, f64)> {
-        let ux = s.closed_tip.0 - s.hinge.0;
-        let uy = s.closed_tip.1 - s.hinge.1;
-        let vx = s.open_tip.0 - s.hinge.0;
-        let vy = s.open_tip.1 - s.hinge.1;
-        let mut pts = Vec::with_capacity(18);
-        pts.push(s.hinge);
-        for k in 0..=16 {
-            let theta = (k as f64 / 16.0) * std::f64::consts::FRAC_PI_2;
-            let ct = theta.cos();
-            let st = theta.sin();
-            let px = ux * ct + vx * st;
-            let py = uy * ct + vy * st;
-            let norm = (px * px + py * py).sqrt().max(1e-9);
-            pts.push((
-                s.hinge.0 + px / norm * s.radius,
-                s.hinge.1 + py / norm * s.radius,
-            ));
-        }
-        pts
+    // 2. 各扇形の円弧上代表点（閉先端・中央45度点・開先端）が相手扇形の厳密内部にあるか
+    let arc_mid = |s: &SectorArgs| -> (f64, f64) {
+        let u = (
+            (s.closed_tip.0 - s.hinge.0) / s.radius,
+            (s.closed_tip.1 - s.hinge.1) / s.radius,
+        );
+        let v = (
+            (s.open_tip.0 - s.hinge.0) / s.radius,
+            (s.open_tip.1 - s.hinge.1) / s.radius,
+        );
+        let diag = (u.0 + v.0, u.1 + v.1);
+        let norm = (diag.0 * diag.0 + diag.1 * diag.1).sqrt().max(1e-12);
+        (
+            s.hinge.0 + diag.0 / norm * s.radius,
+            s.hinge.1 + diag.1 / norm * s.radius,
+        )
+    };
+    let mid1 = arc_mid(&s1);
+    let mid2 = arc_mid(&s2);
+    if point_in_sector_strict(mid1, s2.hinge, s2.closed_tip, s2.open_tip, s2.radius)
+        || point_in_sector_strict(mid2, s1.hinge, s1.closed_tip, s1.open_tip, s1.radius)
+    {
+        return true;
+    }
+
+    // 3. 2 円の解析的交点を求め、両扇形の象限厳密内部にあれば円弧同士の重複あり
+    let dx = s2.hinge.0 - s1.hinge.0;
+    let dy = s2.hinge.1 - s1.hinge.1;
+    let d_sq = dx * dx + dy * dy;
+    let d = d_sq.sqrt();
+    if d >= s1.radius + s2.radius - 1e-6 || d <= (s1.radius - s2.radius).abs() + 1e-6 || d <= 1e-9 {
+        // 同心または外接・内包のケース: 重心点で内包を確認
+        let c1 = (
+            (s1.hinge.0 + s1.closed_tip.0 + s1.open_tip.0) / 3.0,
+            (s1.hinge.1 + s1.closed_tip.1 + s1.open_tip.1) / 3.0,
+        );
+        let c2 = (
+            (s2.hinge.0 + s2.closed_tip.0 + s2.open_tip.0) / 3.0,
+            (s2.hinge.1 + s2.closed_tip.1 + s2.open_tip.1) / 3.0,
+        );
+        return point_in_sector_strict(c1, s2.hinge, s2.closed_tip, s2.open_tip, s2.radius)
+            || point_in_sector_strict(c2, s1.hinge, s1.closed_tip, s1.open_tip, s1.radius);
+    }
+
+    let a = (s1.radius * s1.radius - s2.radius * s2.radius + d_sq) / (2.0 * d);
+    let h_sq = (s1.radius * s1.radius - a * a).max(0.0);
+    let h = h_sq.sqrt();
+    let px = s1.hinge.0 + a * dx / d;
+    let py = s1.hinge.1 + a * dy / d;
+    let rx = -dy * (h / d);
+    let ry = dx * (h / d);
+
+    let p_plus = (px + rx, py + ry);
+    let p_minus = (px - rx, py - ry);
+
+    let in_quadrant_strict = |p: (f64, f64), s: &SectorArgs| -> bool {
+        let u = (
+            (s.closed_tip.0 - s.hinge.0) / s.radius,
+            (s.closed_tip.1 - s.hinge.1) / s.radius,
+        );
+        let v = (
+            (s.open_tip.0 - s.hinge.0) / s.radius,
+            (s.open_tip.1 - s.hinge.1) / s.radius,
+        );
+        let rel = (p.0 - s.hinge.0, p.1 - s.hinge.1);
+        (rel.0 * u.0 + rel.1 * u.1) > 1e-6 && (rel.0 * v.0 + rel.1 * v.1) > 1e-6
     };
 
-    let p1 = arc_pts(&s1);
-    let p2 = arc_pts(&s2);
-    for i in 0..p1.len() {
-        let a1 = p1[i];
-        let a2 = p1[(i + 1) % p1.len()];
-        for j in 0..p2.len() {
-            let b1 = p2[j];
-            let b2 = p2[(j + 1) % p2.len()];
-            if seg_crosses_f64(a1, a2, b1, b2) {
-                return true;
-            }
-        }
+    // 2交点 p_plus, p_minus のうち、両方の扇形の象限内にあるものがあれば円弧が交差
+    // （厳密接点は d >= r1+r2-1e-6 で既に除外済みなので、交差時は必ず有限面積で重なる）
+    if (in_quadrant_strict(p_plus, &s1) && in_quadrant_strict(p_plus, &s2))
+        || (in_quadrant_strict(p_minus, &s1) && in_quadrant_strict(p_minus, &s2))
+    {
+        return true;
     }
-    p1.iter()
-        .skip(1)
-        .any(|&pt| point_in_sector_strict(pt, s2.hinge, s2.closed_tip, s2.open_tip, s2.radius))
-        || p2
-            .iter()
-            .skip(1)
-            .any(|&pt| point_in_sector_strict(pt, s1.hinge, s1.closed_tip, s1.open_tip, s1.radius))
+
+    // 円弧交点間の微小弧が象限内に含まれる場合も考慮し、2交点の中点方向も確認
+    let arc_mid_between = (0.5 * (p_plus.0 + p_minus.0), 0.5 * (p_plus.1 + p_minus.1));
+    point_in_sector_strict(
+        arc_mid_between,
+        s1.hinge,
+        s1.closed_tip,
+        s1.open_tip,
+        s1.radius,
+    ) && point_in_sector_strict(
+        arc_mid_between,
+        s2.hinge,
+        s2.closed_tip,
+        s2.open_tip,
+        s2.radius,
+    )
 }
 
 /// ドア開閉軌跡が線分（他壁）と干渉するか判定する。
@@ -771,17 +1084,7 @@ pub fn door_sweep_intersects_segment(sweep: &DoorSweepGeometry, a: Point2, b: Po
         DoorSweepGeometry::DoubleSector { left, right } => {
             door_sweep_intersects_segment(left, a, b) || door_sweep_intersects_segment(right, a, b)
         }
-        DoorSweepGeometry::SlideBand { rect } => {
-            for i in 0..4 {
-                if seg_crosses_f64(fa, fb, rect[i], rect[(i + 1) % 4]) {
-                    return true;
-                }
-            }
-            let mid = (0.5 * (fa.0 + fb.0), 0.5 * (fa.1 + fb.1));
-            point_in_poly_f64_strict(fa, rect)
-                || point_in_poly_f64_strict(fb, rect)
-                || point_in_poly_f64_strict(mid, rect)
-        }
+        DoorSweepGeometry::SlideBand { rect } => segment_intersects_rect_open(fa, fb, rect),
     }
 }
 
@@ -897,6 +1200,12 @@ pub fn door_sweeps_interfere(a: &DoorSweepGeometry, b: &DoorSweepGeometry) -> bo
         }
         (DoorSweepGeometry::SlideBand { rect: r1 }, DoorSweepGeometry::SlideBand { rect: r2 }) => {
             for i in 0..4 {
+                if segment_intersects_rect_open(r1[i], r1[(i + 1) % 4], r2) {
+                    return true;
+                }
+                if segment_intersects_rect_open(r2[i], r2[(i + 1) % 4], r1) {
+                    return true;
+                }
                 for j in 0..4 {
                     if seg_crosses_f64(r1[i], r1[(i + 1) % 4], r2[j], r2[(j + 1) % 4]) {
                         return true;

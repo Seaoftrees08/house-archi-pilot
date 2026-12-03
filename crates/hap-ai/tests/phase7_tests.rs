@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use hap_ai::{
     AiOrchestrator, AiProviderError, AiWorkflowError, AiWorkflowState, InMemoryCredentialStore,
-    LlmResponse, MockLlmProvider, ProposeLayoutPatchArgs, TokenUsage,
+    LlmResponse, MockLlmProvider, ProposeLayoutPatchArgs, TokenUsage, sanitize_secrets,
 };
 use hap_engine::{ChangeSource, PatchBatch, PatchEngine, PatchOp};
 use hap_model::fixtures::sample_two_story_house;
@@ -368,4 +368,104 @@ async fn t_a06_optimistic_lock_rejects_stale_approval_on_revision_conflict() {
     assert!(matches!(err, AiWorkflowError::RevisionConflict { .. }));
     assert_eq!(engine.document(), &after_human);
     assert!(matches!(orch.state(), AiWorkflowState::Escalated { .. }));
+}
+
+#[tokio::test]
+async fn secret_debug_prefix_redaction_duplicate_idempotency_and_stale_expected_rev() {
+    // 1. InMemoryCredentialStore の Debug 出力に秘密値が出ないこと＆包含秘密文字列の長さ順マスク
+    let store = Arc::new(InMemoryCredentialStore::default());
+    let short_val = ["tok", "1234"].join("-");
+    let long_val = ["tok", "12345678"].join("-");
+    store.insert("k_short", &short_val);
+    store.insert("k_long", &long_val);
+    let dbg = format!("{store:?}");
+    assert!(!dbg.contains(&short_val));
+    assert!(!dbg.contains(&long_val));
+    assert!(dbg.contains("[REDACTED]"));
+
+    let sanitized = sanitize_secrets(&format!("auth={long_val}"), &[short_val, long_val]);
+    assert_eq!(sanitized, "auth=[REDACTED]");
+
+    // 2. 既使用 idempotency_key を提案する LLM は dry_run で弾かれリトライ/エスカレーションされること
+    let doc = sample_two_story_house();
+    let f1_id = doc.building.floors[0].id;
+    let mut engine = PatchEngine::new(doc);
+    let wall1 = Wall {
+        id: WallId::new_v4(),
+        start: Point2::new(5_460, 3_640),
+        end: Point2::new(7_280, 3_640),
+        thickness: Mm(120),
+        height: Mm(2_900),
+        role: WallRole::InteriorPartition,
+        is_load_bearing: false,
+        material_ref_id: None,
+    };
+    engine
+        .apply(&PatchBatch {
+            idempotency_key: "used-key-1".to_string(),
+            source: ChangeSource::Human,
+            description: "initial".to_string(),
+            operations: vec![PatchOp::AddWall {
+                floor_id: f1_id,
+                wall: wall1,
+            }],
+        })
+        .unwrap();
+
+    let wall2 = Wall {
+        id: WallId::new_v4(),
+        start: Point2::new(5_460, 1_820),
+        end: Point2::new(7_280, 1_820),
+        thickness: Mm(120),
+        height: Mm(2_900),
+        role: WallRole::InteriorPartition,
+        is_load_bearing: false,
+        material_ref_id: None,
+    };
+    let dup_mock = MockLlmProvider::new(
+        "openai",
+        vec![
+            Ok(make_tool_json(&ProposeLayoutPatchArgs {
+                patches: vec![PatchOp::AddWall {
+                    floor_id: f1_id,
+                    wall: wall2.clone(),
+                }],
+                idempotency_key: "used-key-1".to_string(),
+                rationale: "reuse key".to_string(),
+            })),
+            Ok(make_tool_json(&ProposeLayoutPatchArgs {
+                patches: vec![PatchOp::AddWall {
+                    floor_id: f1_id,
+                    wall: wall2,
+                }],
+                idempotency_key: "fresh-key-2".to_string(),
+                rationale: "fresh key".to_string(),
+            })),
+        ],
+    );
+
+    let mut orch = AiOrchestrator::new(store);
+    orch.submit_prompt(&engine, &dup_mock, "gpt-test", None, "壁追加")
+        .await;
+    assert_eq!(dup_mock.call_count(), 2);
+    let (run_id, base_rev) = match orch.state() {
+        AiWorkflowState::WaitingForApproval(p) => (p.run_id.clone(), p.base_revision),
+        other => panic!("expected WaitingForApproval, got {other:?}"),
+    };
+
+    // 3. ドキュメント未変更でクライアントの expected_base_revision だけ不一致のときは WaitingForApproval を維持して拒否
+    let err = orch
+        .approve_proposal(&mut engine, &run_id, "fresh-key-2", base_rev + 99)
+        .expect_err("mismatched expected_base_revision must fail");
+    assert!(matches!(err, AiWorkflowError::RevisionConflict { .. }));
+    assert!(matches!(
+        orch.state(),
+        AiWorkflowState::WaitingForApproval(_)
+    ));
+
+    // 正しい base_rev ならそのまま承認適用できること
+    let applied = orch
+        .approve_proposal(&mut engine, &run_id, "fresh-key-2", base_rev)
+        .expect("valid approve must still succeed");
+    assert_eq!(applied.revision, base_rev + 1);
 }

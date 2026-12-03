@@ -9,7 +9,7 @@ pub struct SiteValidationInput<'a> {
     pub site: &'a Site,
     /// 建築面積対象となる建物外周ポリゴン（敷地座標系へ変換済み）
     pub building_footprints: &'a [Vec<Point2>],
-    /// 建築面積の 2 倍値（mm²）。通常は最大階外周または投影外周の 2 倍面積。
+    /// 建築面積の 2 倍値（mm²）。通常は全階投影面積または最大階面積の 2 倍。
     pub building_area_double_mm2: i128,
     /// 延床面積（吹抜等除外後）の 2 倍値（mm²）。
     pub total_floor_area_double_mm2: i128,
@@ -23,10 +23,64 @@ fn exceeds_percent_limit(subject_double: i128, site_double: i128, limit_percent:
     if site_double <= 0 || !limit_percent.is_finite() || limit_percent < 0.0 {
         return true;
     }
-    // 1_000_000 分率（ppm）の整数演算で 0.000001% 単位まで誤差なしで比較
     const SCALE: i128 = 1_000_000;
     let scaled_limit = (limit_percent * SCALE as f64).round() as i128;
     subject_double.saturating_mul(100 * SCALE) > site_double.saturating_mul(scaled_limit)
+}
+
+/// 建物頂点から真北単位ベクトル `north_dir` 方向へレイを伸ばしたとき、敷地境界と最初に交わる（離れる）距離を算出する。
+fn min_north_setback_distance(
+    site_boundary: &[Point2],
+    footprints: &[Vec<Point2>],
+    north_azimuth_deg: f64,
+) -> Option<f64> {
+    let rad = north_azimuth_deg.to_radians();
+    let dx = rad.sin();
+    let dy = rad.cos();
+
+    let mut min_dist: Option<f64> = None;
+    for fp in footprints {
+        for &p in fp {
+            let px = p.x.0 as f64;
+            let py = p.y.0 as f64;
+            let mut best_t: Option<f64> = None;
+
+            for i in 0..site_boundary.len() {
+                let a = site_boundary[i];
+                let b = site_boundary[(i + 1) % site_boundary.len()];
+                let ax = a.x.0 as f64;
+                let ay = a.y.0 as f64;
+                let sx = (b.x.0 - a.x.0) as f64;
+                let sy = (b.y.0 - a.y.0) as f64;
+
+                // p + t * d = a + u * s  =>  [dx, -sx; dy, -sy] [t; u] = [ax - px; ay - py]
+                let det = dx * (-sy) - dy * (-sx);
+                if det.abs() < 1e-12 {
+                    continue;
+                }
+                let rhs_x = ax - px;
+                let rhs_y = ay - py;
+                let t = (rhs_x * (-sy) - rhs_y * (-sx)) / det;
+                let u = (dx * rhs_y - dy * rhs_x) / det;
+
+                if t >= -1e-6 && (-1e-6..=1.0 + 1e-6).contains(&u) {
+                    let t_clamped = t.max(0.0);
+                    best_t = Some(match best_t {
+                        Some(prev) => prev.min(t_clamped),
+                        None => t_clamped,
+                    });
+                }
+            }
+
+            if let Some(t) = best_t {
+                min_dist = Some(match min_dist {
+                    Some(prev) => prev.min(t),
+                    None => t,
+                });
+            }
+        }
+    }
+    min_dist
 }
 
 /// `SITE-001` 〜 `SITE-005` の敷地・配置・法規制チェックを実行する。
@@ -34,7 +88,7 @@ pub fn validate_site_constraints(input: &SiteValidationInput<'_>) -> ValidationR
     let mut report = ValidationReport::default();
     let site = input.site;
 
-    // スカラー制約（真北方位角 [0, 360) など）
+    // スカラー制約（真北方位角 [0, 360)、斜線制限パラメータ、接道インデックス等）
     if let Err(err) = site.validate_scalars() {
         report.diagnostics.push(Diagnostic {
             rule_id: "SITE-001".to_string(),
@@ -43,8 +97,11 @@ pub fn validate_site_constraints(input: &SiteValidationInput<'_>) -> ValidationR
             target_ids: vec!["site".to_string()],
             location: site.boundary.first().copied(),
             message: err.to_string(),
-            expected: Some("0.0 <= north_azimuth_deg < 360.0 and valid regulations".to_string()),
-            actual: Some(format!("{}", site.north_azimuth_deg)),
+            expected: Some(
+                "valid site scalars (azimuth in [0, 360), positive limits, valid road edges)"
+                    .to_string(),
+            ),
+            actual: Some(err.to_string()),
         });
     }
 
@@ -141,31 +198,29 @@ pub fn validate_site_constraints(input: &SiteValidationInput<'_>) -> ValidationR
             });
         }
 
-        if let Some(slant) = &site.regulations.north_slant {
-            // 敷地最北端 Y と建物最北端 Y の最小水平離隔から簡易北側斜線上限を算出
-            let site_max_y = site.boundary.iter().map(|p| p.y.0).max().unwrap_or(0);
-            let building_max_y = input
-                .building_footprints
-                .iter()
-                .flat_map(|fp| fp.iter())
-                .map(|p| p.y.0)
-                .max();
-            if let Some(b_max_y) = building_max_y {
-                let setback_dist_mm = (site_max_y - b_max_y).max(0) as f64;
-                let slant_limit_mm =
-                    slant.setback_height.0 as f64 + setback_dist_mm * slant.slope_ratio;
-                if (elev.0 as f64) > slant_limit_mm {
-                    report.diagnostics.push(Diagnostic {
-                        rule_id: "SITE-005".to_string(),
-                        severity: Severity::Error,
-                        floor_id: None,
-                        target_ids: vec!["site.regulations.north_slant".to_string()],
-                        location: Some(Point2::new(0, b_max_y)),
-                        message: "北側斜線制限を超過しています".to_string(),
-                        expected: Some(format!("<= {slant_limit_mm:.1}mm")),
-                        actual: Some(format!("{}mm", elev.0)),
-                    });
-                }
+        if let Some(slant) = &site.regulations.north_slant
+            && slant.slope_ratio.is_finite()
+            && slant.slope_ratio > 0.0
+            && slant.setback_height.0 >= 0
+            && let Some(setback_dist_mm) = min_north_setback_distance(
+                &site.boundary,
+                input.building_footprints,
+                site.north_azimuth_deg,
+            )
+        {
+            let slant_limit_mm =
+                slant.setback_height.0 as f64 + setback_dist_mm * slant.slope_ratio;
+            if (elev.0 as f64) > slant_limit_mm {
+                report.diagnostics.push(Diagnostic {
+                    rule_id: "SITE-005".to_string(),
+                    severity: Severity::Error,
+                    floor_id: None,
+                    target_ids: vec!["site.regulations.north_slant".to_string()],
+                    location: site.boundary.first().copied(),
+                    message: "北側斜線制限を超過しています".to_string(),
+                    expected: Some(format!("<= {slant_limit_mm:.1}mm")),
+                    actual: Some(format!("{}mm", elev.0)),
+                });
             }
         }
     }

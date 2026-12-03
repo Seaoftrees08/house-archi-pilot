@@ -1,10 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use hap_geometry::{
     DoorSweepGeometry, abs_double_area, distance_sq_i128, door_sweep_geometry,
     door_sweep_intersects_polygon, door_sweep_intersects_segment, door_sweeps_interfere,
-    is_valid_simple_polygon, polygons_overlap_positive_area, translate_polygon,
-    wall_segments_aligned_within_tolerance,
+    is_valid_simple_polygon, polygon_covered_by_union, polygons_overlap_positive_area,
+    translate_polygon, wall_segments_covered_within_tolerance,
 };
 use hap_model::{ColumnKind, FloorId, Mm, Point2, ProjectDocument, RoomKind, Wall, WallId};
 use serde::{Deserialize, Serialize};
@@ -38,13 +38,16 @@ pub fn validate_document(doc: &ProjectDocument, config: &ValidationConfig) -> Va
     // 1. SITE-* ルール
     let offset = doc.building.building_footprint_offset;
     let mut footprints = Vec::new();
-    let mut floor_footprint_areas: Vec<(i32, i128)> = Vec::new();
+    let mut max_floor_total_double: i128 = 0;
     let mut total_floor_area_double: i128 = 0;
 
     for floor in &doc.building.floors {
         let mut floor_non_void_double: i128 = 0;
         let mut floor_total_double: i128 = 0;
         for room in &floor.rooms {
+            if !is_valid_simple_polygon(&room.polygon) {
+                continue;
+            }
             let area2 = abs_double_area(&room.polygon);
             floor_total_double += area2;
             if !room.is_void && room.kind != RoomKind::Void {
@@ -53,25 +56,13 @@ pub fn validate_document(doc: &ProjectDocument, config: &ValidationConfig) -> Va
             footprints.push(translate_polygon(&room.polygon, offset.x, offset.y));
         }
         total_floor_area_double += floor_non_void_double;
-        floor_footprint_areas.push((floor.floor_index, floor_total_double));
+        max_floor_total_double = max_floor_total_double.max(floor_total_double);
     }
-
-    let building_area_double = floor_footprint_areas
-        .iter()
-        .find(|(idx, _)| *idx == 1)
-        .map(|(_, area)| *area)
-        .unwrap_or_else(|| {
-            floor_footprint_areas
-                .iter()
-                .map(|(_, a)| *a)
-                .max()
-                .unwrap_or(0)
-        });
 
     let site_report = validate_site_constraints(&SiteValidationInput {
         site: &doc.site,
         building_footprints: &footprints,
-        building_area_double_mm2: building_area_double,
+        building_area_double_mm2: max_floor_total_double,
         total_floor_area_double_mm2: total_floor_area_double,
         max_building_elevation: Some(doc.building.roof.ridge_elevation),
     });
@@ -159,7 +150,6 @@ fn validate_floor_rooms(
 }
 
 fn validate_floor_dimensions(floor: &hap_model::Floor, report: &mut ValidationReport) {
-    // DIM-001: 階高の正値性
     if floor.floor_height.0 <= 0 {
         report.diagnostics.push(Diagnostic {
             rule_id: "DIM-001".to_string(),
@@ -173,7 +163,6 @@ fn validate_floor_dimensions(floor: &hap_model::Floor, report: &mut ValidationRe
         });
     }
 
-    // DIM-002: 標準天井高と階高の整合
     if floor.default_ceiling_height.0 <= 0 || floor.default_ceiling_height > floor.floor_height {
         report.diagnostics.push(Diagnostic {
             rule_id: "DIM-002".to_string(),
@@ -244,7 +233,6 @@ fn validate_floor_dimensions(floor: &hap_model::Floor, report: &mut ValidationRe
             });
         }
 
-        // DIM-003: sill_height + Opening.height <= Wall.height
         if let Some(wall) = wall_map.get(&opening.wall_id) {
             let top = opening.sill_height.as_i128() + opening.height.as_i128();
             if top > wall.height.as_i128() {
@@ -266,14 +254,12 @@ fn validate_floor_dimensions(floor: &hap_model::Floor, report: &mut ValidationRe
 fn validate_floor_openings(floor: &hap_model::Floor, report: &mut ValidationReport) {
     let wall_map: HashMap<WallId, &Wall> = floor.walls.iter().map(|w| (w.id, w)).collect();
 
-    // 同一壁上の開口リスト（OPEN-003 用）
-    let mut openings_by_wall: HashMap<WallId, Vec<&hap_model::Opening>> = HashMap::new();
-    // ドア開閉軌跡一覧（OPEN-004 用）
+    // 決定論的順序のため BTreeMap を使用
+    let mut openings_by_wall: BTreeMap<WallId, Vec<&hap_model::Opening>> = BTreeMap::new();
     let mut sweeps: Vec<(&hap_model::Opening, &Wall, DoorSweepGeometry)> = Vec::new();
 
     for opening in &floor.openings {
         let Some(wall) = wall_map.get(&opening.wall_id) else {
-            // OPEN-001: 所属壁の存在整合
             report.diagnostics.push(Diagnostic {
                 rule_id: "OPEN-001".to_string(),
                 severity: Severity::Error,
@@ -287,7 +273,6 @@ fn validate_floor_openings(floor: &hap_model::Floor, report: &mut ValidationRepo
             continue;
         };
 
-        // OPEN-002: 壁端はみ出しチェック（i128 平方比較）
         let len_sq = distance_sq_i128(wall.start, wall.end);
         let end_pos = opening.offset_from_start.as_i128() + opening.width.as_i128();
         if opening.offset_from_start.0 < 0 || end_pos < 0 || end_pos * end_pos > len_sq {
@@ -306,7 +291,6 @@ fn validate_floor_openings(floor: &hap_model::Floor, report: &mut ValidationRepo
         openings_by_wall.entry(wall.id).or_default().push(opening);
 
         if let Some(sweep) = door_sweep_geometry(wall, opening) {
-            // OPEN-004: 他壁（所属壁を除く）との干渉
             for other_wall in &floor.walls {
                 if other_wall.id == wall.id {
                     continue;
@@ -325,7 +309,6 @@ fn validate_floor_openings(floor: &hap_model::Floor, report: &mut ValidationRepo
                 }
             }
 
-            // OPEN-004: 階段占有領域との干渉
             for stair in &floor.stairs {
                 if door_sweep_intersects_polygon(&sweep, &stair.footprint) {
                     report.diagnostics.push(Diagnostic {
@@ -345,16 +328,16 @@ fn validate_floor_openings(floor: &hap_model::Floor, report: &mut ValidationRepo
         }
     }
 
-    // OPEN-003: 同一壁上の建具重複
+    // OPEN-003: 同一壁上の建具重複（i128 で安全比較）
     for (wall_id, list) in openings_by_wall {
         for i in 0..list.len() {
             for j in (i + 1)..list.len() {
                 let a = list[i];
                 let b = list[j];
-                let a0 = a.offset_from_start.0;
-                let a1 = a0 + a.width.0;
-                let b0 = b.offset_from_start.0;
-                let b1 = b0 + b.width.0;
+                let a0 = a.offset_from_start.as_i128();
+                let a1 = a0 + a.width.as_i128();
+                let b0 = b.offset_from_start.as_i128();
+                let b1 = b0 + b.width.as_i128();
                 if a0.max(b0) < a1.min(b1) {
                     report.diagnostics.push(Diagnostic {
                         rule_id: "OPEN-003".to_string(),
@@ -403,21 +386,21 @@ fn validate_structure(
     let floor_by_id: HashMap<FloorId, &hap_model::Floor> =
         floors.iter().map(|f| (f.id, *f)).collect();
 
-    // STRUCT-001: 上下階壁位置ズレ（隣接下階との比較）
+    // STRUCT-001: 上下階壁位置ズレ（下階分割壁による区間和集合被覆も許容）
     for pair in floors.windows(2) {
         let lower = pair[0];
         let upper = pair[1];
+        let lower_segments: Vec<(Point2, Point2)> =
+            lower.walls.iter().map(|w| (w.start, w.end)).collect();
+
         for u_wall in &upper.walls {
-            let aligned = lower.walls.iter().any(|l_wall| {
-                wall_segments_aligned_within_tolerance(
-                    u_wall.start,
-                    u_wall.end,
-                    l_wall.start,
-                    l_wall.end,
-                    config.upper_wall_alignment_tolerance,
-                )
-            });
-            if !aligned {
+            let covered = wall_segments_covered_within_tolerance(
+                u_wall.start,
+                u_wall.end,
+                &lower_segments,
+                config.upper_wall_alignment_tolerance,
+            );
+            if !covered {
                 let severity = if u_wall.is_load_bearing {
                     Severity::Error
                 } else {
@@ -443,7 +426,7 @@ fn validate_structure(
         }
     }
 
-    // STRUCT-002: 通し柱の縦方向連続性
+    // STRUCT-002: 通し柱の縦方向連続性（隣接階でも ColumnKind::Through 必須）
     if floors.len() >= 2 {
         for idx in 0..floors.len() {
             let current = floors[idx];
@@ -453,10 +436,9 @@ fn validate_structure(
                 }
                 let check_neighbor =
                     |neighbor: &hap_model::Floor, report: &mut ValidationReport| {
-                        let exists = neighbor
-                            .columns
-                            .iter()
-                            .any(|nc| nc.position == col.position);
+                        let exists = neighbor.columns.iter().any(|nc| {
+                            nc.position == col.position && nc.kind == ColumnKind::Through
+                        });
                         if !exists {
                             report.diagnostics.push(Diagnostic {
                                 rule_id: "STRUCT-002".to_string(),
@@ -465,14 +447,14 @@ fn validate_structure(
                                 target_ids: vec![col.id.to_string()],
                                 location: Some(col.position),
                                 message: format!(
-                                    "通し柱が隣接階 '{}' に連続配置されていません",
+                                    "通し柱が隣接階 '{}' に通し柱として連続配置されていません",
                                     neighbor.name
                                 ),
                                 expected: Some(format!(
-                                    "column at ({}, {}) on {}",
+                                    "through column at ({}, {}) on {}",
                                     col.position.x.0, col.position.y.0, neighbor.name
                                 )),
-                                actual: Some("missing column".to_string()),
+                                actual: Some("missing through column".to_string()),
                             });
                         }
                     };
@@ -486,7 +468,7 @@ fn validate_structure(
         }
     }
 
-    // STRUCT-003: 階段の上下階接続整合
+    // STRUCT-003: 階段の上下階接続整合（到達階側の吹抜開口による完全被覆と居室床非衝突）
     for floor in &floors {
         for stair in &floor.stairs {
             let Some(_from_f) = floor_by_id.get(&stair.from_floor) else {
@@ -529,17 +511,19 @@ fn validate_structure(
                 continue;
             }
 
-            // 到達階側の対応平面位置に吹抜/階段開口があり、居室床と衝突していないこと
-            let has_void_opening = to_f.rooms.iter().any(|r| {
-                (r.is_void || r.kind == RoomKind::Void)
-                    && polygons_overlap_positive_area(&r.polygon, &stair.footprint)
-            });
+            let void_polys: Vec<&[Point2]> = to_f
+                .rooms
+                .iter()
+                .filter(|r| r.is_void || r.kind == RoomKind::Void)
+                .map(|r| r.polygon.as_slice())
+                .collect();
+            let covered_by_void = polygon_covered_by_union(&stair.footprint, &void_polys);
             let collides_with_habitable_room = to_f.rooms.iter().any(|r| {
                 !r.is_void
                     && r.kind != RoomKind::Void
                     && polygons_overlap_positive_area(&r.polygon, &stair.footprint)
             });
-            if !has_void_opening || collides_with_habitable_room {
+            if !covered_by_void || collides_with_habitable_room {
                 report.diagnostics.push(Diagnostic {
                     rule_id: "STRUCT-003".to_string(),
                     severity: Severity::Error,
@@ -547,22 +531,15 @@ fn validate_structure(
                     target_ids: vec![stair.id.to_string()],
                     location: stair.footprint.first().copied(),
                     message: format!(
-                        "階段の到達階 '{}' に適切な吹抜/開口がなく床と整合していません",
+                        "階段の到達階 '{}' に階段全体を覆う吹抜/開口がなく床と整合していません",
                         to_f.name
                     ),
-                    expected: Some(
-                        "void opening covering stair without room collision".to_string(),
-                    ),
+                    expected: Some("void opening covering full stair without room collision".to_string()),
                     actual: Some(format!(
-                        "has_void={has_void_opening}, collision={collides_with_habitable_room}"
+                        "covered_by_void={covered_by_void}, collision={collides_with_habitable_room}"
                     )),
                 });
             }
         }
     }
-}
-
-pub fn wall_length_point2_sq(w: &Wall) -> i128 {
-    let _ = Point2::new(0, 0);
-    distance_sq_i128(w.start, w.end)
 }
