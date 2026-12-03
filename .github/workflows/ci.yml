@@ -165,6 +165,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Install Linux Tauri system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libgtk-3-dev
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -183,6 +189,11 @@ jobs:
 
       - name: Run tests
         run: cargo test --workspace
+
+      - name: Check Tauri GUI feature build
+        run: |
+          mkdir -p frontend/dist
+          cargo clippy -p hap-tauri --features tauri-gui --all-targets -- -D warnings
 
   frontend:
     name: Frontend checks

@@ -1,7 +1,18 @@
-use hap_app_api::AppController;
-use hap_tauri::TauriShell;
+#![cfg_attr(
+    all(feature = "tauri-gui", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
 
+#[cfg(feature = "tauri-gui")]
 fn main() {
+    hap_tauri::gui::run();
+}
+
+#[cfg(not(feature = "tauri-gui"))]
+fn main() {
+    use hap_app_api::AppController;
+    use hap_tauri::TauriShell;
+
     let grid = serde_json::from_str(r#"{"kind":"shaku910"}"#)
         .expect("default shaku910 module grid json must be valid");
     let controller = AppController::new_empty("Untitled Project", grid, None);

@@ -1,0 +1,423 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createDefaultClient, type HapClient } from "./api/client";
+import type {
+  AiSettings,
+  CalculationKind,
+  Diagnostic,
+  LockTarget,
+  PatchBatch,
+  UiCommand,
+  ViewModel,
+} from "./api/types";
+import { FloorplanCanvas } from "./canvas/FloorplanCanvas";
+import { ActivityBar } from "./layout/ActivityBar";
+import { BottomPanel } from "./layout/BottomPanel";
+import { RightSidebar } from "./layout/RightSidebar";
+import { StatusBar } from "./layout/StatusBar";
+import { TopToolbar } from "./layout/TopToolbar";
+import { AiSettingsModal } from "./panels/AiSettingsModal";
+import { SiteConfigTab } from "./panels/SiteConfigTab";
+import { useUiStore } from "./store/uiStore";
+
+interface AppProps {
+  client?: HapClient;
+}
+
+export function App({ client: providedClient }: AppProps) {
+  const client = useMemo(
+    () => providedClient ?? createDefaultClient(),
+    [providedClient],
+  );
+  const [viewModel, setViewModel] = useState<ViewModel | null>(null);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [proposalBusy, setProposalBusy] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const vmSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  const activeMainTab = useUiStore((s) => s.activeMainTab);
+  const settingsOpen = useUiStore((s) => s.settingsOpen);
+  const setActiveMainTab = useUiStore((s) => s.setActiveMainTab);
+  const setSettingsOpen = useUiStore((s) => s.setSettingsOpen);
+  const panToMm = useUiStore((s) => s.panToMm);
+  const setHighlightedTargetId = useUiStore((s) => s.setHighlightedTargetId);
+  const setStatusMessage = useUiStore((s) => s.setStatusMessage);
+
+  const applyLatestViewModel = useCallback((vm: ViewModel, seq: number) => {
+    if (!mountedRef.current || seq < vmSeqRef.current) {
+      return;
+    }
+    vmSeqRef.current = seq;
+    setViewModel(vm);
+  }, []);
+
+  const refreshViewModel = useCallback(async () => {
+    const seq = ++vmSeqRef.current;
+    try {
+      const vm = await client.getViewModel();
+      applyLatestViewModel(vm, seq);
+    } catch (err) {
+      if (mountedRef.current) {
+        setStatusMessage(String(err));
+      }
+    }
+  }, [applyLatestViewModel, client, setStatusMessage]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    void refreshViewModel();
+    let unlisten: (() => void) | null = null;
+    void client
+      .listenDomainEvents((ev) => {
+        if (!mountedRef.current) return;
+        if (ev.event === "error_occurred") {
+          setStatusMessage(ev.message);
+        }
+        void refreshViewModel();
+      })
+      .then((fn) => {
+        if (mountedRef.current) {
+          unlisten = fn;
+        } else {
+          fn();
+        }
+      })
+      .catch((err) => {
+        if (mountedRef.current) {
+          setStatusMessage(String(err));
+        }
+      });
+    return () => {
+      mountedRef.current = false;
+      if (unlisten) unlisten();
+    };
+  }, [client, refreshViewModel, setStatusMessage]);
+
+  const sendCommand = useCallback(
+    async (command: UiCommand, rethrow = false) => {
+      const seq = ++vmSeqRef.current;
+      try {
+        const resp = await client.dispatchCommand(command);
+        applyLatestViewModel(resp.view_model, seq);
+        setStatusMessage(null);
+        return resp;
+      } catch (err) {
+        const msg = String(err);
+        if (mountedRef.current) {
+          setStatusMessage(msg);
+        }
+        if (rethrow) {
+          throw err;
+        }
+        return null;
+      }
+    },
+    [applyLatestViewModel, client, setStatusMessage],
+  );
+
+  const confirmDiscardIfDirty = useCallback(() => {
+    if (!viewModel?.properties.is_dirty) return true;
+    if (typeof window !== "undefined" && typeof window.confirm === "function") {
+      return window.confirm("未保存の変更があります。破棄して続行しますか？");
+    }
+    return true;
+  }, [viewModel?.properties.is_dirty]);
+
+  const handleNewProject = useCallback(async () => {
+    if (!confirmDiscardIfDirty()) return;
+    const grid = viewModel?.properties.module_grid ?? { kind: "shaku910" };
+    const resp = await sendCommand({
+      command: "new_project",
+      name: "Untitled Project",
+      grid,
+    });
+    if (resp) setAiError(null);
+  }, [confirmDiscardIfDirty, sendCommand, viewModel]);
+
+  const handleOpenProject = useCallback(async () => {
+    if (!confirmDiscardIfDirty()) return;
+    try {
+      const path = await client.pickOpenFile();
+      if (!path) return;
+      const resp = await sendCommand({ command: "open_project", path });
+      if (resp) setAiError(null);
+    } catch (err) {
+      setStatusMessage(String(err));
+    }
+  }, [client, confirmDiscardIfDirty, sendCommand, setStatusMessage]);
+
+  const handleSaveProject = useCallback(async () => {
+    try {
+      const existing = viewModel?.properties.current_file_path;
+      const targetPath =
+        existing ??
+        (await client.pickSaveFile(
+          `${viewModel?.properties.project_name ?? "project"}.hap-savefile`,
+        ));
+      if (!targetPath) return;
+      const resp = await sendCommand({ command: "save_project", path: targetPath });
+      if (resp) setStatusMessage(`保存しました: ${targetPath}`);
+    } catch (err) {
+      setStatusMessage(String(err));
+    }
+  }, [client, sendCommand, setStatusMessage, viewModel]);
+
+  const handleSubmitAiPrompt = useCallback(
+    async (prompt: string) => {
+      const seq = ++vmSeqRef.current;
+      setAiBusy(true);
+      setAiError(null);
+      try {
+        const resp = await client.submitAiPrompt(prompt);
+        applyLatestViewModel(resp.view_model, seq);
+      } catch (err) {
+        if (mountedRef.current) {
+          setAiError(String(err));
+        }
+      } finally {
+        if (mountedRef.current) {
+          setAiBusy(false);
+        }
+      }
+    },
+    [applyLatestViewModel, client],
+  );
+
+  const handleCancelAiPrompt = useCallback(async () => {
+    try {
+      await client.cancelAiPrompt();
+      await refreshViewModel();
+    } catch (err) {
+      setStatusMessage(String(err));
+    }
+  }, [client, refreshViewModel, setStatusMessage]);
+
+  const handleApproveProposal = useCallback(
+    async (
+      runId: string,
+      idempotencyKey: string,
+      expectedBaseRevision: number,
+    ) => {
+      if (proposalBusy) return;
+      setProposalBusy(true);
+      setAiError(null);
+      try {
+        await sendCommand(
+          {
+            command: "approve_ai_proposal",
+            run_id: runId,
+            idempotency_key: idempotencyKey,
+            expected_base_revision: expectedBaseRevision,
+          },
+          true,
+        );
+      } catch (err) {
+        const msg = String(err);
+        if (msg.toLowerCase().includes("revision conflict")) {
+          setAiError("モデルが更新されたため AI 提案を再生成してください");
+        } else {
+          setAiError(msg);
+        }
+      } finally {
+        if (mountedRef.current) {
+          setProposalBusy(false);
+        }
+      }
+    },
+    [proposalBusy, sendCommand],
+  );
+
+  const handleRejectProposal = useCallback(
+    async (runId: string) => {
+      if (proposalBusy) return;
+      setProposalBusy(true);
+      setAiError(null);
+      try {
+        await sendCommand({ command: "reject_ai_proposal", run_id: runId });
+      } finally {
+        if (mountedRef.current) {
+          setProposalBusy(false);
+        }
+      }
+    },
+    [proposalBusy, sendCommand],
+  );
+
+  const handleApplyHumanPatch = useCallback(
+    async (batch: PatchBatch) => {
+      await sendCommand({ command: "apply_human_patch", batch });
+    },
+    [sendCommand],
+  );
+
+  const handleSetLock = useCallback(
+    async (target: LockTarget, locked: boolean) => {
+      await sendCommand({ command: "set_lock", target, locked });
+    },
+    [sendCommand],
+  );
+
+  const handleJumpToDiagnostic = useCallback(
+    async (diag: Diagnostic) => {
+      setActiveMainTab("floorplan");
+      if (
+        diag.floor_id &&
+        diag.floor_id !== viewModel?.properties.active_floor_id
+      ) {
+        await sendCommand({
+          command: "set_active_floor",
+          floor_id: diag.floor_id,
+        });
+      }
+      if (diag.location) {
+        panToMm(diag.location);
+      }
+      setHighlightedTargetId(diag.target_ids[0] ?? null);
+    },
+    [
+      panToMm,
+      sendCommand,
+      setActiveMainTab,
+      setHighlightedTargetId,
+      viewModel?.properties.active_floor_id,
+    ],
+  );
+
+  const handleUpdateAiSettings = useCallback(
+    async (settings: AiSettings) => {
+      await client.updateAiSettings(settings);
+      await refreshViewModel();
+    },
+    [client, refreshViewModel],
+  );
+
+  const handleStoreApiKey = useCallback(
+    async (keyId: string, apiKey: string) => {
+      await client.storeApiKey(keyId, apiKey);
+      await refreshViewModel();
+    },
+    [client, refreshViewModel],
+  );
+
+  const handleDeleteApiKey = useCallback(
+    async (keyId: string) => {
+      await client.deleteApiKey(keyId);
+      await refreshViewModel();
+    },
+    [client, refreshViewModel],
+  );
+
+  const handleTriggerCalculation = useCallback(
+    async (kind: CalculationKind) => {
+      const resp = await sendCommand({
+        command: "trigger_heavy_calculation",
+        kind,
+      });
+      if (resp) {
+        setStatusMessage("重量計算ジョブをキューに追加しました (Milestone 3枠)");
+      }
+    },
+    [sendCommand, setStatusMessage],
+  );
+
+  if (!viewModel) {
+    return <div className="loading-shell">読み込み中...</div>;
+  }
+
+  return (
+    <div className="workbench-shell">
+      <TopToolbar
+        viewModel={viewModel}
+        onNewProject={() => void handleNewProject()}
+        onOpenProject={() => void handleOpenProject()}
+        onSaveProject={() => void handleSaveProject()}
+        onUndo={() => void sendCommand({ command: "undo" })}
+        onRedo={() => void sendCommand({ command: "redo" })}
+        onSelectFloor={(floorId) =>
+          void sendCommand({ command: "set_active_floor", floor_id: floorId })
+        }
+      />
+
+      <div className="workbench-main">
+        <ActivityBar
+          onTriggerCalculation={(k) => void handleTriggerCalculation(k)}
+        />
+
+        <div className="center-column">
+          <div className="editor-tabs" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeMainTab === "floorplan"}
+              className={`tab-btn ${activeMainTab === "floorplan" ? "active" : ""}`}
+              onClick={() => setActiveMainTab("floorplan")}
+            >
+              2D間取り図
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeMainTab === "site"}
+              className={`tab-btn ${activeMainTab === "site" ? "active" : ""}`}
+              onClick={() => setActiveMainTab("site")}
+            >
+              敷地・配置条件
+            </button>
+          </div>
+
+          <main className="editor-content">
+            {activeMainTab === "floorplan" ? (
+              <FloorplanCanvas
+                viewModel={viewModel}
+                onSelectElement={(target) =>
+                  void sendCommand({ command: "select_element", target })
+                }
+                onApplyHumanPatch={(b) => void handleApplyHumanPatch(b)}
+              />
+            ) : (
+              <SiteConfigTab
+                viewModel={viewModel}
+                onApplyHumanPatch={(b) => void handleApplyHumanPatch(b)}
+              />
+            )}
+          </main>
+
+          <BottomPanel
+            viewModel={viewModel}
+            onJumpToDiagnostic={(d) => void handleJumpToDiagnostic(d)}
+          />
+        </div>
+
+        <RightSidebar
+          viewModel={viewModel}
+          aiBusy={aiBusy}
+          proposalBusy={proposalBusy}
+          aiError={aiError}
+          onSubmitAiPrompt={(p) => void handleSubmitAiPrompt(p)}
+          onCancelAiPrompt={() => void handleCancelAiPrompt()}
+          onApproveProposal={(r, k, rev) =>
+            void handleApproveProposal(r, k, rev)
+          }
+          onRejectProposal={(r) => void handleRejectProposal(r)}
+          onApplyHumanPatch={(b) => void handleApplyHumanPatch(b)}
+          onSetLock={(t, l) => void handleSetLock(t, l)}
+          onOpenSettings={() => setSettingsOpen(true)}
+        />
+      </div>
+
+      <StatusBar viewModel={viewModel} />
+
+      <AiSettingsModal
+        open={settingsOpen}
+        aiSettings={viewModel.ai_settings}
+        configuredSecretKeys={viewModel.configured_secret_keys}
+        onClose={() => setSettingsOpen(false)}
+        onUpdateSettings={handleUpdateAiSettings}
+        onStoreApiKey={handleStoreApiKey}
+        onDeleteApiKey={handleDeleteApiKey}
+      />
+    </div>
+  );
+}
+
+export default App;

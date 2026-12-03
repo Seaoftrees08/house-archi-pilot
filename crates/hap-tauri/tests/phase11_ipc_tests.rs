@@ -1,0 +1,120 @@
+use std::fs;
+use std::path::Path;
+
+use hap_app_api::{
+    AiSettings, AppController, DomainEvent, ModuleGrid, ProviderKind, ProviderProfile, SecretRef,
+    SelectionTarget, UiCommand, ViewModel,
+};
+use hap_tauri::{AiSettingsViewDto, TauriDispatchResponse, TauriShell};
+
+#[test]
+fn t_t04_ipc_dtos_roundtrip_and_reject_unknown_fields() {
+    let controller = AppController::new_empty("IPC契約テスト", ModuleGrid::Shaku910 {}, None);
+    let shell = TauriShell::new(controller);
+
+    let vm = shell.command_get_view_model();
+    let vm_json = serde_json::to_string(&vm).unwrap();
+    let vm_roundtrip: ViewModel = serde_json::from_str(&vm_json).unwrap();
+    assert_eq!(vm, vm_roundtrip);
+
+    // ViewModel に未知フィールドが入ると拒否されること
+    let mut vm_val: serde_json::Value = serde_json::from_str(&vm_json).unwrap();
+    vm_val
+        .as_object_mut()
+        .unwrap()
+        .insert("unexpected_field".to_string(), serde_json::json!(true));
+    assert!(serde_json::from_value::<ViewModel>(vm_val).is_err());
+
+    // UiCommand (SelectElement) 往復 & 未知フィールド拒否
+    let sel_cmd = UiCommand::SelectElement {
+        target: SelectionTarget::Site,
+    };
+    let sel_json = serde_json::to_string(&sel_cmd).unwrap();
+    let resp_json = shell.command_dispatch_json(&sel_json).unwrap();
+    let resp: TauriDispatchResponse = serde_json::from_str(&resp_json).unwrap();
+    assert!(matches!(
+        resp.events[0],
+        DomainEvent::SelectionChanged {
+            target: SelectionTarget::Site
+        }
+    ));
+    assert!(
+        shell
+            .command_dispatch_json(
+                r#"{"command":"select_element","target":{"kind":"site"},"extra":1}"#
+            )
+            .is_err()
+    );
+
+    // AiSettingsViewDto 往復 & 未知フィールド拒否
+    let dto = AiSettingsViewDto {
+        settings: AiSettings {
+            active_profile_id: Some("p1".to_string()),
+            profiles: vec![ProviderProfile {
+                id: "p1".to_string(),
+                kind: ProviderKind::LocalLlm,
+                display_name: "Local".to_string(),
+                model_name: "llama3".to_string(),
+                endpoint_url: Some("http://localhost:11434/v1".to_string()),
+                cli_command: None,
+                cli_args: vec![],
+                secret_ref: Some(SecretRef {
+                    key_id: "local_k".to_string(),
+                }),
+                timeout_secs: 60,
+            }],
+            registered_secret_keys: vec!["local_k".to_string()],
+            max_retries: 2,
+        },
+        configured_secret_keys: vec!["local_k".to_string()],
+    };
+    let dto_json = serde_json::to_string(&dto).unwrap();
+    let dto_back: AiSettingsViewDto = serde_json::from_str(&dto_json).unwrap();
+    assert_eq!(dto, dto_back);
+
+    let mut dto_val: serde_json::Value = serde_json::from_str(&dto_json).unwrap();
+    dto_val
+        .as_object_mut()
+        .unwrap()
+        .insert("raw_api_key".to_string(), serde_json::json!("forbidden"));
+    assert!(serde_json::from_value::<AiSettingsViewDto>(dto_val).is_err());
+}
+
+#[test]
+fn t_t05_tauri_capabilities_and_csp_are_least_privilege() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let conf_raw = fs::read_to_string(manifest_dir.join("tauri.conf.json")).unwrap();
+    let conf: serde_json::Value = serde_json::from_str(&conf_raw).unwrap();
+
+    let csp = conf
+        .pointer("/app/security/csp")
+        .and_then(|v| v.as_str())
+        .expect("tauri.conf.json must define app.security.csp");
+    assert!(csp.contains("default-src 'self'"));
+    assert!(csp.contains("connect-src 'self' ipc: http://ipc.localhost"));
+    assert!(!csp.contains("https://*"));
+
+    let cap_raw = fs::read_to_string(manifest_dir.join("capabilities/default.json")).unwrap();
+    let cap: serde_json::Value = serde_json::from_str(&cap_raw).unwrap();
+    let perms: Vec<String> = cap
+        .get("permissions")
+        .and_then(|v| v.as_array())
+        .expect("permissions array")
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+
+    assert_eq!(
+        perms,
+        vec![
+            "core:default".to_string(),
+            "dialog:allow-open".to_string(),
+            "dialog:allow-save".to_string(),
+        ]
+    );
+    assert!(
+        !perms
+            .iter()
+            .any(|p| p.starts_with("fs:") || p.starts_with("shell:"))
+    );
+}

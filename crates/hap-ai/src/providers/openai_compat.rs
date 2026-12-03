@@ -1,0 +1,216 @@
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use serde_json::{Value, json};
+
+use crate::providers::{
+    build_http_client, format_user_payload, map_http_status_error, map_reqwest_error,
+    propose_layout_patch_parameters_schema, resolve_api_key, validate_local_endpoint,
+};
+use crate::{
+    AiProviderError, CredentialStore, LlmProvider, LlmRequest, LlmResponse, SecretRef, TokenUsage,
+};
+
+pub const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
+pub const DEFAULT_OPENROUTER_BASE_URL: &str = "https://openrouter.ai/api/v1";
+
+pub struct OpenAiCompatibleProvider {
+    provider_id: String,
+    base_url: String,
+    local: bool,
+    secret_ref: Option<SecretRef>,
+    credentials: Arc<dyn CredentialStore>,
+    client: reqwest::Client,
+}
+
+impl OpenAiCompatibleProvider {
+    pub fn openai(
+        provider_id: impl Into<String>,
+        endpoint_url: Option<String>,
+        secret_ref: Option<SecretRef>,
+        timeout_secs: u64,
+        credentials: Arc<dyn CredentialStore>,
+    ) -> Result<Self, AiProviderError> {
+        let base_url = endpoint_url
+            .unwrap_or_else(|| DEFAULT_OPENAI_BASE_URL.to_string())
+            .trim_end_matches('/')
+            .to_string();
+        let client = build_http_client(timeout_secs, false)?;
+        Ok(Self {
+            provider_id: provider_id.into(),
+            base_url,
+            local: false,
+            secret_ref,
+            credentials,
+            client,
+        })
+    }
+
+    pub fn openrouter(
+        provider_id: impl Into<String>,
+        endpoint_url: Option<String>,
+        secret_ref: Option<SecretRef>,
+        timeout_secs: u64,
+        credentials: Arc<dyn CredentialStore>,
+    ) -> Result<Self, AiProviderError> {
+        let base_url = endpoint_url
+            .unwrap_or_else(|| DEFAULT_OPENROUTER_BASE_URL.to_string())
+            .trim_end_matches('/')
+            .to_string();
+        let client = build_http_client(timeout_secs, false)?;
+        Ok(Self {
+            provider_id: provider_id.into(),
+            base_url,
+            local: false,
+            secret_ref,
+            credentials,
+            client,
+        })
+    }
+
+    pub fn local(
+        provider_id: impl Into<String>,
+        endpoint_url: String,
+        secret_ref: Option<SecretRef>,
+        timeout_secs: u64,
+        credentials: Arc<dyn CredentialStore>,
+    ) -> Result<Self, AiProviderError> {
+        let validated = validate_local_endpoint(&endpoint_url)?;
+        let base_url = validated.as_str().trim_end_matches('/').to_string();
+        let client = build_http_client(timeout_secs, true)?;
+        Ok(Self {
+            provider_id: provider_id.into(),
+            base_url,
+            local: true,
+            secret_ref,
+            credentials,
+            client,
+        })
+    }
+}
+
+#[async_trait]
+impl LlmProvider for OpenAiCompatibleProvider {
+    fn provider_id(&self) -> &str {
+        &self.provider_id
+    }
+
+    fn is_local(&self) -> bool {
+        self.local
+    }
+
+    async fn generate(&self, request: LlmRequest) -> Result<LlmResponse, AiProviderError> {
+        // 2段階検証: 送信直前にもローカル限定を強制
+        if self.local {
+            validate_local_endpoint(&self.base_url)?;
+        }
+
+        let mut secrets = self.credentials.all_secret_values();
+        let api_key = if self.local {
+            self.secret_ref
+                .as_ref()
+                .and_then(|sr| self.credentials.resolve_secret(sr))
+        } else {
+            Some(resolve_api_key(
+                self.credentials.as_ref(),
+                self.secret_ref.as_ref(),
+                &self.provider_id,
+            )?)
+        };
+        if let Some(ref key) = api_key
+            && !secrets.contains(key)
+        {
+            secrets.push(key.clone());
+        }
+
+        let url = format!("{}/chat/completions", self.base_url);
+        let payload = json!({
+            "model": request.model_name,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": request.system_instruction
+                },
+                {
+                    "role": "user",
+                    "content": format_user_payload(&request)
+                }
+            ],
+            "tools": [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "propose_layout_patch",
+                        "description": "Propose structured architectural layout patches.",
+                        "parameters": propose_layout_patch_parameters_schema()
+                    }
+                }
+            ],
+            "tool_choice": {
+                "type": "function",
+                "function": { "name": "propose_layout_patch" }
+            }
+        });
+
+        let mut req_builder = self.client.post(&url).json(&payload);
+        if let Some(key) = api_key {
+            req_builder = req_builder.bearer_auth(key);
+        }
+
+        let resp = req_builder
+            .send()
+            .await
+            .map_err(|e| map_reqwest_error(e, &secrets, self.local))?;
+
+        let status = resp.status();
+        if self.local && status.is_redirection() {
+            return Err(AiProviderError::NetworkBlockedForLocal);
+        }
+        let body_text = resp
+            .text()
+            .await
+            .map_err(|e| map_reqwest_error(e, &secrets, self.local))?;
+
+        if !status.is_success() {
+            return Err(map_http_status_error(status, &body_text, &secrets));
+        }
+
+        let parsed: Value = serde_json::from_str(&body_text)
+            .map_err(|e| AiProviderError::Other(format!("invalid OpenAI response JSON: {e}")))?;
+
+        let message = parsed
+            .pointer("/choices/0/message")
+            .ok_or_else(|| AiProviderError::Other("missing choices[0].message".to_string()))?;
+
+        let raw_tool_json = if let Some(args) = message.pointer("/tool_calls/0/function/arguments")
+        {
+            match args {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            }
+        } else if let Some(Value::String(content)) = message.get("content") {
+            content.clone()
+        } else {
+            return Err(AiProviderError::Other(
+                "OpenAI response contained neither tool_calls nor content".to_string(),
+            ));
+        };
+
+        let input_tokens = parsed
+            .pointer("/usage/prompt_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let output_tokens = parsed
+            .pointer("/usage/completion_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+
+        Ok(LlmResponse {
+            raw_tool_json,
+            token_usage: TokenUsage {
+                input_tokens,
+                output_tokens,
+            },
+        })
+    }
+}

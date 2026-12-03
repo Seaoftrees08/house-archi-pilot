@@ -30,7 +30,11 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 sha2 = "0.10"
 async-trait = "0.1"
 toml = "0.8"
-tokio = { version = "1", features = ["macros", "rt"] }
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "time", "process", "io-util"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+url = "2"
+keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service", "crypto-rust"] }
+wiremock = "0.6"
 
 hap-model = { path = "crates/hap-model" }
 hap-geometry = { path = "crates/hap-geometry" }

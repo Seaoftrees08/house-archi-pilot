@@ -1,0 +1,150 @@
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use serde_json::{Value, json};
+
+use crate::providers::{
+    build_http_client, format_user_payload, map_http_status_error, map_reqwest_error,
+    propose_layout_patch_parameters_schema, resolve_api_key,
+};
+use crate::{
+    AiProviderError, CredentialStore, LlmProvider, LlmRequest, LlmResponse, SecretRef, TokenUsage,
+};
+
+pub const DEFAULT_ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com/v1";
+pub const ANTHROPIC_VERSION: &str = "2023-06-01";
+
+pub struct AnthropicProvider {
+    provider_id: String,
+    base_url: String,
+    secret_ref: Option<SecretRef>,
+    credentials: Arc<dyn CredentialStore>,
+    client: reqwest::Client,
+}
+
+impl AnthropicProvider {
+    pub fn new(
+        provider_id: impl Into<String>,
+        endpoint_url: Option<String>,
+        secret_ref: Option<SecretRef>,
+        timeout_secs: u64,
+        credentials: Arc<dyn CredentialStore>,
+    ) -> Result<Self, AiProviderError> {
+        let base_url = endpoint_url
+            .unwrap_or_else(|| DEFAULT_ANTHROPIC_BASE_URL.to_string())
+            .trim_end_matches('/')
+            .to_string();
+        let client = build_http_client(timeout_secs, false)?;
+        Ok(Self {
+            provider_id: provider_id.into(),
+            base_url,
+            secret_ref,
+            credentials,
+            client,
+        })
+    }
+}
+
+#[async_trait]
+impl LlmProvider for AnthropicProvider {
+    fn provider_id(&self) -> &str {
+        &self.provider_id
+    }
+
+    async fn generate(&self, request: LlmRequest) -> Result<LlmResponse, AiProviderError> {
+        let mut secrets = self.credentials.all_secret_values();
+        let api_key = resolve_api_key(
+            self.credentials.as_ref(),
+            self.secret_ref.as_ref(),
+            &self.provider_id,
+        )?;
+        if !secrets.contains(&api_key) {
+            secrets.push(api_key.clone());
+        }
+
+        let url = format!("{}/messages", self.base_url);
+        let payload = json!({
+            "model": request.model_name,
+            "max_tokens": 4096,
+            "system": request.system_instruction,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": format_user_payload(&request)
+                }
+            ],
+            "tools": [
+                {
+                    "name": "propose_layout_patch",
+                    "description": "Propose structured architectural layout patches.",
+                    "input_schema": propose_layout_patch_parameters_schema()
+                }
+            ],
+            "tool_choice": {
+                "type": "tool",
+                "name": "propose_layout_patch"
+            }
+        });
+
+        let resp = self
+            .client
+            .post(&url)
+            .header("x-api-key", api_key)
+            .header("anthropic-version", ANTHROPIC_VERSION)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| map_reqwest_error(e, &secrets, false))?;
+
+        let status = resp.status();
+        let body_text = resp
+            .text()
+            .await
+            .map_err(|e| map_reqwest_error(e, &secrets, false))?;
+
+        if !status.is_success() {
+            return Err(map_http_status_error(status, &body_text, &secrets));
+        }
+
+        let parsed: Value = serde_json::from_str(&body_text)
+            .map_err(|e| AiProviderError::Other(format!("invalid Anthropic response JSON: {e}")))?;
+
+        let content = parsed
+            .get("content")
+            .and_then(Value::as_array)
+            .ok_or_else(|| AiProviderError::Other("missing Anthropic content array".to_string()))?;
+
+        let mut raw_tool_json = None;
+        for block in content {
+            if block.get("type").and_then(Value::as_str) == Some("tool_use")
+                && block.get("name").and_then(Value::as_str) == Some("propose_layout_patch")
+                && let Some(input) = block.get("input")
+            {
+                raw_tool_json = Some(input.to_string());
+                break;
+            }
+        }
+        let raw_tool_json = raw_tool_json.ok_or_else(|| {
+            AiProviderError::Other(
+                "Anthropic response missing propose_layout_patch tool_use".to_string(),
+            )
+        })?;
+
+        let input_tokens = parsed
+            .pointer("/usage/input_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let output_tokens = parsed
+            .pointer("/usage/output_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+
+        Ok(LlmResponse {
+            raw_tool_json,
+            token_usage: TokenUsage {
+                input_tokens,
+                output_tokens,
+            },
+        })
+    }
+}
