@@ -37,3 +37,6 @@ desktop.ini
 
 # Release package directory
 /release/
+
+# Tauri generated schemas (regenerated per OS by tauri-build)
+/crates/hap-tauri/gen/

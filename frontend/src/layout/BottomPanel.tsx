@@ -1,0 +1,66 @@
+import type { Diagnostic, ViewModel } from "../api/types";
+import { DiagnosticsPanel } from "../panels/DiagnosticsPanel";
+import { useUiStore } from "../store/uiStore";
+
+interface BottomPanelProps {
+  viewModel: ViewModel;
+  onJumpToDiagnostic: (diag: Diagnostic) => void;
+}
+
+export function BottomPanel({ viewModel, onJumpToDiagnostic }: BottomPanelProps) {
+  const bottomPanelTab = useUiStore((s) => s.bottomPanelTab);
+  const setBottomPanelTab = useUiStore((s) => s.setBottomPanelTab);
+
+  const diagCount = viewModel.diagnostics.report.diagnostics.length;
+  const trace = viewModel.last_ai_trace;
+
+  return (
+    <section className="bottom-panel" aria-label="診断とAIトレース">
+      <div className="tab-header" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={bottomPanelTab === "diagnostics"}
+          className={`tab-btn ${bottomPanelTab === "diagnostics" ? "active" : ""}`}
+          onClick={() => setBottomPanelTab("diagnostics")}
+        >
+          診断・警告一覧 ({diagCount}件)
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={bottomPanelTab === "ai_trace"}
+          className={`tab-btn ${bottomPanelTab === "ai_trace" ? "active" : ""}`}
+          onClick={() => setBottomPanelTab("ai_trace")}
+        >
+          AIトレース
+        </button>
+      </div>
+
+      <div className="bottom-body">
+        {bottomPanelTab === "diagnostics" ? (
+          <DiagnosticsPanel
+            diagnostics={viewModel.diagnostics.report.diagnostics}
+            onSelectDiagnostic={onJumpToDiagnostic}
+          />
+        ) : trace ? (
+          <div className="trace-view">
+            <div>
+              <strong>Run:</strong> {trace.run_id} | <strong>Provider:</strong>{" "}
+              {trace.provider_id} ({trace.model_name}) | <strong>Stop:</strong>{" "}
+              {trace.stop_reason} | <strong>Retries:</strong>{" "}
+              {trace.retry_count} | <strong>Latency:</strong> {trace.latency_ms}ms
+            </div>
+            <div>
+              <strong>Tokens:</strong> in={trace.token_usage.input_tokens}, out=
+              {trace.token_usage.output_tokens} | <strong>Tools:</strong>{" "}
+              {trace.tool_calls.join(" -> ")}
+            </div>
+          </div>
+        ) : (
+          <p className="muted-text">AI実行トレースはまだありません。</p>
+        )}
+      </div>
+    </section>
+  );
+}
