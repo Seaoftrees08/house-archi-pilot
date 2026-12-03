@@ -1,4 +1,4 @@
-#[cfg(feature = "tauri-gui")]
+#[cfg(feature = "tauri-gui-dev")]
 pub mod gui;
 
 use std::sync::Mutex;

@@ -118,3 +118,57 @@ fn t_t05_tauri_capabilities_and_csp_are_least_privilege() {
             .any(|p| p.starts_with("fs:") || p.starts_with("shell:"))
     );
 }
+
+#[test]
+fn t_t05_tauri_standalone_enables_custom_protocol() {
+    // スタンドアロン実行時に devUrl (localhost:5173) へ接続せず frontendDist を埋め込むこと
+    // 一方、dev 用 feature (tauri-gui-dev) および dependencies.tauri 本体では custom-protocol を固定しないこと
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let cargo_raw = fs::read_to_string(manifest_dir.join("Cargo.toml")).unwrap();
+    let cargo_toml: toml::Value = toml::from_str(&cargo_raw).unwrap();
+
+    let features = cargo_toml
+        .get("features")
+        .and_then(|v| v.as_table())
+        .expect("Cargo.toml must define [features]");
+
+    let tauri_gui_features: Vec<&str> = features
+        .get("tauri-gui")
+        .and_then(|v| v.as_array())
+        .expect("features.tauri-gui must be an array")
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(
+        tauri_gui_features.contains(&"tauri-gui-dev"),
+        "features.tauri-gui must include tauri-gui-dev"
+    );
+    assert!(
+        tauri_gui_features.contains(&"tauri/custom-protocol"),
+        "features.tauri-gui must enable tauri/custom-protocol for standalone release builds"
+    );
+
+    let tauri_gui_dev_features: Vec<&str> = features
+        .get("tauri-gui-dev")
+        .and_then(|v| v.as_array())
+        .expect("features.tauri-gui-dev must be an array")
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(
+        !tauri_gui_dev_features.contains(&"tauri/custom-protocol"),
+        "features.tauri-gui-dev must not enable tauri/custom-protocol so devUrl works"
+    );
+
+    let dep_tauri_features: Vec<&str> = cargo_toml
+        .get("dependencies")
+        .and_then(|v| v.get("tauri"))
+        .and_then(|v| v.get("features"))
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    assert!(
+        !dep_tauri_features.contains(&"custom-protocol"),
+        "dependencies.tauri must not hardcode custom-protocol"
+    );
+}

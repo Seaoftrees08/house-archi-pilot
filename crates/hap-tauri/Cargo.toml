@@ -9,7 +9,8 @@ workspace = true
 
 [features]
 default = []
-tauri-gui = ["dep:tauri", "dep:tauri-plugin-dialog", "dep:tokio"]
+tauri-gui-dev = ["dep:tauri", "dep:tauri-plugin-dialog", "dep:tokio"]
+tauri-gui = ["tauri-gui-dev", "tauri/custom-protocol"]
 
 [dependencies]
 hap-app-api.workspace = true
