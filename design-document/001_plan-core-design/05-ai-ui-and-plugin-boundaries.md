@@ -40,14 +40,15 @@ stateDiagram-v2
     Validating --> WAITING_FOR_APPROVAL : "ValidationPassed"
     Validating --> GeneratingPatch : "Violation && retry_count < 2"
     Validating --> Escalated : "Violation && retry_count >= 2"
-    WAITING_FOR_APPROVAL --> Applied : "HumanApprove(idempotency_key)"
+    WAITING_FOR_APPROVAL --> Applied : "HumanApprove(idempotency_key, base_revision == current)"
+    WAITING_FOR_APPROVAL --> Escalated : "RevisionConflict(base_revision != current)"
     WAITING_FOR_APPROVAL --> Rejected : "HumanReject"
     Applied --> Idle : "Reset"
     Rejected --> Idle : "Reset"
     Escalated --> Idle : "Reset"
 ```
 
-- **プロンプト待ち禁止**: `Validating` 通過後は必ずアプリ状態 `WAITING_FOR_APPROVAL` で強制停止し、`HumanApprove` コマンドを受けるまで `ProjectDocument` を 1 バイトも変更しない。
+- **プロンプト待ち禁止と楽観ロック保護**: `Validating` 通過後は提案生成時点の `base_revision: u64` を保持した状態で必ずアプリ状態 `WAITING_FOR_APPROVAL` で強制停止し、`HumanApprove` コマンドを受けるまで `ProjectDocument` を 1 バイトも変更しない。承認待ち中に人間が手動編集・ロック変更・Undo/Redo 等を行い `document.revision != base_revision` となった場合、`ApproveAiProposal` 実行時に `RevisionConflict` として適用を拒否（古いパッチの無条件反映を禁止し、最新状態での再検証・再提案を要求）する。
 - **有界リトライ**: 整合性違反（`hap-validator`）またはロック違反（`LOCK-001`）が発生した場合、生の `ValidationReport` を LLM へ返却して再生成を最大 **2 回**（計 3 試行まで、設定で上限変更可だが無制限禁止）試み、超過時は `Escalated` として人間に診断理由を提示して停止する。
 
 ### 1.4 実行トレース（`AiRunTrace`）
@@ -70,7 +71,7 @@ pub enum UiCommand {
     Redo,
     SetLock { target: LockTarget, locked: bool },
     SubmitAiPrompt { prompt: String },
-    ApproveAiProposal { run_id: String, idempotency_key: String },
+    ApproveAiProposal { run_id: String, idempotency_key: String, expected_base_revision: u64 },
     RejectAiProposal { run_id: String },
     TriggerHeavyCalculation { kind: CalculationKind }, // Milestone 3 向け拡張枠
 }
@@ -80,7 +81,7 @@ pub enum UiCommand {
   - `PropertiesViewModel`: 選択中要素の編集可能パラメータとロック状態
   - `DiagnosticsViewModel`: `ValidationReport`（クリックジャンプ先 `floor_id` / `location` 含む）
   - `EstimateViewModel`: `EstimateSummary`
-  - `PendingAiDiffViewModel`: `WAITING_FOR_APPROVAL` 中の追加・移動・削除プレビュー差分と変更理由
+  - `PendingAiDiffViewModel`: `WAITING_FOR_APPROVAL` 中の `base_revision`・追加・移動・削除プレビュー差分と変更理由
 - **`DomainEvent`**: `DocumentUpdated { revision }`, `AiStateChanged`, `Saved`, `LiveSceneSynced`, `ErrorOccurred`
 
 ### 2.2 `hap-tauri` の責務制約
@@ -115,5 +116,6 @@ pub enum UiCommand {
 | `T-A03` | Phase 7 | ループ打ち切り | 3回とも不正パッチを返すモックに対し、LLM 呼び出しが 3回（初回+リトライ2回）で停止し `Escalated` 遷移 |
 | `T-A04` | Phase 7 | ロック保護 | ロック部屋変更を提案するモックに対し `LOCK-001` で拒否され、ロック部屋が 100% 非改変であること |
 | `T-A05` | Phase 7 | セキュリティ | `Room.notes` 内のプロンプトインジェクション指示に対してロック要素不変、かつ `AiRunTrace` に API キー文字列が 0 件 |
+| `T-A06` | Phase 7 | 楽観ロック保護 | `WAITING_FOR_APPROVAL` 中に人間が手動編集またはロック追加で `revision` を進めた後、`ApproveAiProposal` を実行すると `RevisionConflict` で拒否されモデル無変更 |
 | `T-U01` | Phase 8 | プラグイン隔離 | プラグイン A による `plugin_extensions["plugin_a"]` 追記は成功し、`plugin_extensions["plugin_b"]` への書込要求は拒否 |
 | `T-U02` | Phase 8 | 境界 E2E | `AppController` 単体（Tauri 起動なし）で新規作成→編集→AI承認→概算→`.hap-savefile` 保存/復元→`live-scene.json` 出力が完走 |

@@ -15,7 +15,7 @@
 | **+Y** | 北方向（画面上） | `Mm(i64)` | 敷地ポリゴン・間取り平面座標 |
 | **+Z** | 鉛直上方向（高さ） | `Mm(i64)` | GL（地盤面）= `0mm` を基準とする絶対高さ・各階 FL |
 
-- 真北方向は `Site.north_azimuth_deg: f64`（`0.0 <= deg < 360.0`、Y+軸を 0° とした時計回り角度、または Y+ を真北とする敷地回転角）として明示保持し、日照シミュレーションや方位表示に用いる。
+- 真北方向は `Site.north_azimuth_deg: f64`（`0.0 <= deg < 360.0`、座標系の +Y 軸を 0° とした真北方向の時計回り角度）として明示保持し、日照シミュレーションや方位表示に用いる。
 - **中間演算のオーバーフロー防止**: 座標差や外積の乗算はすべて `i128` へ昇格して演算し、100m 規模の敷地（`100_000 mm`）でも安全に判定する。
 
 ### 1.2 基本型・モジュール補助
@@ -126,7 +126,7 @@ pub struct ProjectDocument {
 | `id` | `RoomId` | 一意識別子 |
 | `name` | `String` | 部屋名（例: `"LDK"`, `"主寝室"`） |
 | `kind` | `RoomKind` | `Living`, `Kitchen`, `Bedroom`, `Bathroom`, `Toilet`, `Washroom`, `Entrance`, `Hallway`, `Storage`, `Balcony`, `Void`, `Other` |
-| `polygon` | `Vec<Point2>` | 部屋境界ポリゴン（壁芯または内法基準、3点以上） |
+| `polygon` | `Vec<Point2>` | 部屋境界ポリゴン（**壁芯基準**で統一、内法は壁厚から派生算出、3点以上） |
 | `ceiling_height_override` | `Option<Mm>` | 折り上げ/折り下げ天井用の上書き高さ |
 | `is_void` | `bool` | 吹抜フラグ（延床面積除外・概算係数適用） |
 | `finish_ref_id` | `Option<MaterialRefId>` | Milestone 2 仕上表連携用参照 ID |

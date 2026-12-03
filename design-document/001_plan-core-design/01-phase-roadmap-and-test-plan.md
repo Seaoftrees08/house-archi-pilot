@@ -78,7 +78,7 @@ flowchart TD
 - **実装項目**:
   - Cargo ワークスペース定義（`resolver = "2"`、共通 lint 設定：`unsafe_code = "forbid"` 等）
   - 単位型 `Mm(i64)`・`Point2`・`Point3`・`ModuleGrid`（`910mm` / `1000mm` / `Custom(Mm)`）
-  - 型安全 ID（`ProjectId`, `FloorId`, `RoomId`, `WallId`, `ColumnId`, `OpeningId`, `StairId`, `PluginId`）
+  - 型安全 ID（`ProjectId`, `FloorId`, `RoomId`, `WallId`, `ColumnId`, `OpeningId`, `StairId`, `MaterialRefId`, `PluginId`）
   - 共通エラー型 `CoreError`（thiserror ベース、構造化コード付き）
 - **必須テスト項目**:
   - **正常系**: `Mm` 四則演算・メートル/坪換算、`Point2` 生成、`ID` の JSON シリアライズ/デシリアライズ往復
@@ -137,7 +137,7 @@ flowchart TD
 - **対象**: `hap-engine`
 - **実装項目**:
   - `PatchBatch` / `PatchOp`（要素の追加・移動・変更・削除、ロック変更）および `ChangeSource`（`Human` / `AiProposal`）
-  - ロック保護（`LOCK-001` / `LockedElementViolation`）：`AiProposal` はロック中要素・ロック中部屋内・ロック中階内の変更およびロック解除自体を機械的に拒否
+  - ロック保護（`LOCK-001` / `LockedElementViolation`）：`AiProposal` はロック中要素・ロック中部屋内・ロック中階内の変更およびロック変更（ON/OFF いずれも）を機械的に拒否
   - 原子的適用（ステージング複製に全 `PatchOp` 適用 → 参照整合・`hap-validator` 検査 → 成功時のみ確定）
   - `idempotency_key` による二重適用防止、Undo / Redo スタック（`revision` 管理）
 - **必須テスト項目**:
@@ -158,7 +158,7 @@ flowchart TD
 - **必須テスト項目**:
   - **正常系**: プロジェクト＋ダミーテクスチャアセットの `.hap-savefile` 保存・再読込で完全一致、拡張子検証、`live-scene.json` の出力と `revision` 更新
   - **境界値**: 日本語パス（Unicode ファイル名・部屋名）を含む保存/読込、0 バイトアセット不在状態、複数回連続上書き
-  - **異常系**: 改ざんされた `project.json`（SHA-256 不一致）の検知エラー、ZIP 破損ファイル読込時の安全失敗、未知 `schema_version` の明示エラー、保存先ディレクトリ権限/存在エラー時に既存 `.hap-savefile` が壊れないこと
+  - **異常系**: 改ざんされた `project.json`（SHA-256 不一致）の検知エラー、ZIP 破損ファイル読込時の安全失敗、未知 `schema_version` の明示エラー、上書き保存途中での失敗（不正アセット参照・書込エラー等）時に既存 `.hap-savefile` が壊れないこと
 - **完了ゲート**: `cargo test -p hap-storage`
 
 ---
@@ -166,7 +166,7 @@ flowchart TD
 ### Phase 6: 簡易リアルタイム概算エンジン
 - **対象**: `hap-estimator`
 - **実装項目**:
-  - 床面積集計（延床面積・吹抜除外面積・施工面積係数）および坪換算（`1坪 = 3.305785 m²` または標準 `3.305785124...` 定数明記）
+  - 床面積集計（延床面積・吹抜除外面積・施工面積係数）および坪換算（計量法基準 `SQM_PER_TSUBO = 400.0 / 121.0` m²/坪に統一）
   - グレード設定（ローコスト / スタンダード / ハイグレード、または任意単価上書き）に応じた概算本体価格算出
   - 部屋別・階別・工法係数の内訳構造体 `EstimateSummary`
 - **必須テスト項目**:
@@ -183,12 +183,12 @@ flowchart TD
   - `LlmProvider` 非同期トレイト（BYOK 設定・秘密情報参照ハンドル型 `SecretRef` による隔離）
   - Read 系ツール 3種（`get_site_constraints`, `get_floorplan_summary`, `get_locked_elements`）と Write 提案ツール 1種（`propose_layout_patch`）
   - 実行状態機械 `AiWorkflowState`（`Idle` → `CollectingContext` → `GeneratingPatch` → `Validating` → `WAITING_FOR_APPROVAL` → `Applied` / `Rejected` / `Escalated`）
-  - 有界自動修正ループ（最大 **2回**）：`hap-validator` / ロック検査エラーの生診断を LLM へ返却し再生成、3回目相当で打ち切り `Escalated`
+  - 有界自動修正ループ（自動修正リトライ最大 **2回**）：`hap-validator` / ロック検査エラーの生診断を LLM へ返却して再生成し、初回生成＋リトライ 2 回（計 3 回の LLM 呼び出し）で解消しない場合に打ち切り `Escalated`
   - `AiRunTrace` 記録と秘密情報（APIキー）のログ・プロンプト非漏洩サニタイズ
 - **必須テスト項目（`MockLlmProvider` 使用）**:
   - **正常系**: 1回目で有効パッチ生成 → `WAITING_FOR_APPROVAL` で停止し `ProjectDocument` 未更新 → 人間承認で適用 → `Applied`
   - **有界リトライ**: 1回目で部屋未閉合エラー → 生診断返却 → 2回目で修正成功し `WAITING_FOR_APPROVAL` 到達
-  - **ループ打ち切り**: 2回連続で整合性違反 → 3回目を呼ばず `Escalated` へ遷移（API 課金防止確認）
+  - **ループ打ち切り**: 初回＋リトライ 2 回（計 3 回）の LLM 呼び出しすべてで整合性違反 → 4 回目を呼ばず `Escalated` へ遷移（API 課金防止確認）
   - **ロック保護 E2E**: ロック要素変更を提案する悪性モック出力 → `LockedElementViolation` で拒否・再提案または打ち切り、ロック要素 100% 非改変
   - **セキュリティ/異常系**: 未知フィールド含む不正 JSON 出力の拒否、タイムアウト/レート制限エラーの安全ハンドリング、トレース文字列に秘密鍵ダミー文字列が一切含まれないこと、プロンプトインジェクション文字列（部屋の備考欄に指示埋め込み）でロック要素が書き換わらないこと
 - **完了ゲート**: `cargo test -p hap-ai`
