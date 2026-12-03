@@ -50,6 +50,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hap-engine"
+version = "0.1.0"
+dependencies = [
+ "hap-model",
+ "hap-validator",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "hap-geometry"
 version = "0.1.0"
 dependencies = [

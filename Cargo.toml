@@ -4,6 +4,7 @@ members = [
     "crates/hap-model",
     "crates/hap-geometry",
     "crates/hap-validator",
+    "crates/hap-engine",
 ]
 
 [workspace.package]
@@ -22,3 +23,4 @@ uuid = { version = "1", features = ["v4", "v7", "serde"] }
 
 hap-model = { path = "crates/hap-model" }
 hap-geometry = { path = "crates/hap-geometry" }
+hap-validator = { path = "crates/hap-validator" }
