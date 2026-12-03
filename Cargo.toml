@@ -8,6 +8,9 @@ members = [
     "crates/hap-storage",
     "crates/hap-estimator",
     "crates/hap-ai",
+    "crates/hap-plugin-api",
+    "crates/hap-app-api",
+    "crates/hap-tauri",
 ]
 
 [workspace.package]
@@ -26,9 +29,15 @@ uuid = { version = "1", features = ["v4", "v7", "serde"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 sha2 = "0.10"
 async-trait = "0.1"
+toml = "0.8"
 tokio = { version = "1", features = ["macros", "rt"] }
 
 hap-model = { path = "crates/hap-model" }
 hap-geometry = { path = "crates/hap-geometry" }
 hap-validator = { path = "crates/hap-validator" }
 hap-engine = { path = "crates/hap-engine" }
+hap-storage = { path = "crates/hap-storage" }
+hap-estimator = { path = "crates/hap-estimator" }
+hap-ai = { path = "crates/hap-ai" }
+hap-plugin-api = { path = "crates/hap-plugin-api" }
+hap-app-api = { path = "crates/hap-app-api" }
