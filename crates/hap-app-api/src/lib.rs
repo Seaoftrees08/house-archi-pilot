@@ -1,14 +1,24 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use hap_ai::{
-    AiOrchestrator, AiWorkflowError, AiWorkflowState, CredentialStore, InMemoryCredentialStore,
-    LlmProvider, SecretRef,
+use hap_ai::{AiOrchestrator, execute_detached_ai};
+pub use hap_ai::{
+    AiProviderError, AiRunTrace, AiSettings, AiSettingsError, AiWorkflowError, AiWorkflowState,
+    CredentialError, CredentialStore, DEFAULT_MAX_RETRIES, DEFAULT_PROVIDER_TIMEOUT_SECS,
+    DetachedAiInput, DetachedAiOutcome, InMemoryCredentialStore, LlmProvider,
+    ManagedCredentialStore, OsKeyringCredentialStore, ProviderFactory, ProviderKind,
+    ProviderProfile, SecretRef, load_ai_settings, save_ai_settings, validate_cli_command,
+    validate_local_endpoint,
 };
 use hap_engine::{ChangeSource, EngineError, PatchBatch, PatchEngine, PatchOp};
 use hap_estimator::{EstimateSummary, EstimatorError, estimate_project};
 use hap_model::fixtures::empty_project;
-use hap_model::{LockTarget, ModuleGrid, PluginId, Point2, ProjectDocument, WallRole};
+pub use hap_model::{
+    Column, ColumnId, ColumnKind, Floor, FloorId, LockTarget, Mm, ModuleGrid, Opening, OpeningId,
+    OpeningKind, PluginId, Point2, ProjectDocument, RoadEdge, Roof, RoofKind, Room, RoomId,
+    RoomKind, Site, SiteRegulations, Stair, StairId, StairKind, SwingDirection, SwingSide, Wall,
+    WallId, WallRole,
+};
 use hap_plugin_api::{PluginError, PluginExtensionPatch, PluginHost};
 use hap_storage::{
     AssetPayload, StorageError, load_project, save_project, write_live_scene_snapshot,
@@ -16,6 +26,7 @@ use hap_storage::{
 use hap_validator::{ValidationReport, validate_document};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use tokio::sync::watch;
 
 /// Milestone 3 向け重量計算種別（予約枠）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,6 +35,82 @@ pub enum CalculationKind {
     WallQuantityMilestone3,
     EnergyMilestone3,
     VentilationMilestone3,
+}
+
+/// UI 上の現在選択対象。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SelectionTarget {
+    #[default]
+    None,
+    Site,
+    Roof,
+    Floor {
+        id: FloorId,
+    },
+    Room {
+        id: RoomId,
+    },
+    Wall {
+        id: WallId,
+    },
+    Column {
+        id: ColumnId,
+    },
+    Opening {
+        id: OpeningId,
+    },
+    Stair {
+        id: StairId,
+    },
+}
+
+/// 選択中要素の現在パラメータと有効ロック状態（Properties パネル表示用）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SelectedElementProperties {
+    Site {
+        site: Site,
+        is_effectively_locked: bool,
+    },
+    Roof {
+        roof: Roof,
+        is_effectively_locked: bool,
+    },
+    Floor {
+        floor_id: FloorId,
+        floor_index: i32,
+        name: String,
+        fl_elevation_mm: i64,
+        floor_height_mm: i64,
+        default_ceiling_height_mm: i64,
+        is_effectively_locked: bool,
+    },
+    Room {
+        floor_id: FloorId,
+        room: Room,
+        is_effectively_locked: bool,
+    },
+    Wall {
+        floor_id: FloorId,
+        wall: Wall,
+        is_effectively_locked: bool,
+    },
+    Column {
+        floor_id: FloorId,
+        column: Column,
+        is_effectively_locked: bool,
+    },
+    Opening {
+        floor_id: FloorId,
+        opening: Opening,
+        is_effectively_locked: bool,
+    },
+    Stair {
+        floor_id: FloorId,
+        stair: Stair,
+        is_effectively_locked: bool,
+    },
 }
 
 /// 薄い UI 層から Core へ送信する単一コマンド列挙型。
@@ -49,6 +136,15 @@ pub enum UiCommand {
         target: LockTarget,
         locked: bool,
     },
+    SelectElement {
+        target: SelectionTarget,
+    },
+    SetActiveFloor {
+        floor_id: FloorId,
+    },
+    UpdateAiSettings {
+        settings: AiSettings,
+    },
     SubmitAiPrompt {
         prompt: String,
     },
@@ -63,6 +159,29 @@ pub enum UiCommand {
     TriggerHeavyCalculation {
         kind: CalculationKind,
     },
+}
+
+/// 座標点を指定された `ModuleGrid` の最近接グリッド座標へスナップする純粋関数。
+pub fn snap_point_to_grid(point: Point2, grid: ModuleGrid) -> Point2 {
+    let pitch = grid.pitch_mm().0;
+    if pitch <= 0 {
+        return point;
+    }
+    Point2 {
+        x: Mm(snap_scalar_to_pitch(point.x.0, pitch)),
+        y: Mm(snap_scalar_to_pitch(point.y.0, pitch)),
+    }
+}
+
+fn snap_scalar_to_pitch(value: i64, pitch: i64) -> i64 {
+    let v = value as i128;
+    let p = pitch as i128;
+    let snapped = if v >= 0 {
+        ((v + p / 2) / p) * p
+    } else {
+        ((v - p / 2) / p) * p
+    };
+    snapped as i64
 }
 
 /// 描画用の部屋 DTO（Read-Only）。
@@ -89,6 +208,74 @@ pub struct WallViewDto {
     pub is_locked: bool,
 }
 
+/// 描画用の柱 DTO（Read-Only）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ColumnViewDto {
+    pub id: String,
+    pub position: Point2,
+    pub width_mm: i64,
+    pub depth_mm: i64,
+    pub kind: ColumnKind,
+    pub is_locked: bool,
+}
+
+/// 描画用の建具 DTO（Read-Only、壁上の開始/終了座標を解決済み）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpeningViewDto {
+    pub id: String,
+    pub wall_id: String,
+    pub kind: OpeningKind,
+    pub offset_from_start_mm: i64,
+    pub width_mm: i64,
+    pub height_mm: i64,
+    pub sill_height_mm: i64,
+    pub swing_side: SwingSide,
+    pub swing_direction: SwingDirection,
+    pub start: Point2,
+    pub end: Point2,
+    pub is_locked: bool,
+}
+
+/// 描画用の階段 DTO（Read-Only）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StairViewDto {
+    pub id: String,
+    pub kind: StairKind,
+    pub footprint: Vec<Point2>,
+    pub width_mm: i64,
+    pub step_count: u16,
+    pub riser_height_mm: i64,
+    pub tread_depth_mm: i64,
+    pub from_floor: String,
+    pub to_floor: String,
+    pub is_locked: bool,
+}
+
+/// 描画用の敷地 DTO（Read-Only）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteViewDto {
+    pub boundary: Vec<Point2>,
+    pub north_azimuth_deg: f64,
+    pub road_edges: Vec<RoadEdge>,
+    pub regulations: SiteRegulations,
+    pub is_locked: bool,
+}
+
+/// 描画用の屋根 DTO（Read-Only）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoofViewDto {
+    pub kind: RoofKind,
+    pub pitch_ratio_tenths: u32,
+    pub eaves_overhang_mm: i64,
+    pub ridge_elevation_mm: i64,
+    pub is_locked: bool,
+}
+
 /// 描画用の階 DTO（Read-Only）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -96,8 +283,13 @@ pub struct FloorViewDto {
     pub id: String,
     pub floor_index: i32,
     pub name: String,
+    pub fl_elevation_mm: i64,
+    pub floor_height_mm: i64,
     pub rooms: Vec<RoomViewDto>,
     pub walls: Vec<WallViewDto>,
+    pub columns: Vec<ColumnViewDto>,
+    pub openings: Vec<OpeningViewDto>,
+    pub stairs: Vec<StairViewDto>,
     pub is_locked: bool,
 }
 
@@ -105,6 +297,9 @@ pub struct FloorViewDto {
 #[serde(deny_unknown_fields)]
 pub struct FloorplanViewModel {
     pub floors: Vec<FloorViewDto>,
+    pub site: SiteViewDto,
+    pub roof: RoofViewDto,
+    pub building_footprint_offset: Point2,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -115,6 +310,13 @@ pub struct PropertiesViewModel {
     pub module_grid: ModuleGrid,
     pub site_locked: bool,
     pub roof_locked: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub is_dirty: bool,
+    pub current_file_path: Option<String>,
+    pub active_floor_id: Option<FloorId>,
+    pub selection: SelectionTarget,
+    pub selected_properties: Option<SelectedElementProperties>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,6 +351,9 @@ pub struct ViewModel {
     pub estimate: EstimateViewModel,
     pub pending_ai_diff: Option<PendingAiDiffViewModel>,
     pub ai_state: AiWorkflowState,
+    pub ai_settings: AiSettings,
+    pub configured_secret_keys: Vec<String>,
+    pub last_ai_trace: Option<AiRunTrace>,
 }
 
 /// Core からの通知イベント。
@@ -159,6 +364,8 @@ pub enum DomainEvent {
     AiStateChanged { state_name: String },
     Saved { path: String },
     LiveSceneSynced { path: String, revision: u64 },
+    SelectionChanged { target: SelectionTarget },
+    AiSettingsUpdated,
     HeavyCalculationQueued { kind: CalculationKind },
     ErrorOccurred { message: String },
 }
@@ -177,23 +384,72 @@ pub enum AppError {
     #[error("ai workflow error: {0}")]
     Ai(#[from] AiWorkflowError),
 
+    #[error("ai provider error: {0}")]
+    AiProvider(#[from] AiProviderError),
+
+    #[error("ai settings error: {0}")]
+    AiSettings(#[from] AiSettingsError),
+
+    #[error("credential store error: {0}")]
+    Credential(#[from] CredentialError),
+
     #[error("plugin error: {0}")]
     Plugin(#[from] PluginError),
 
+    #[error("element not found: {0}")]
+    NotFound(String),
+
+    #[error("ai request is already running")]
+    AiBusy,
+
+    #[error("no active AI provider profile is configured")]
+    NoActiveAiProfile,
+
+    #[error("managed credential store is not configured")]
+    CredentialStoreNotManaged,
+
     #[error("command '{0}' requires async dispatch")]
     RequiresAsyncDispatch(String),
+}
+
+/// 実行中 AI リクエストのキャンセルハンドル（ロック保持不要）。
+#[derive(Clone)]
+pub struct AiCancelHandle {
+    tx: watch::Sender<bool>,
+}
+
+impl AiCancelHandle {
+    pub fn cancel(&self) -> bool {
+        self.tx.send(true).is_ok()
+    }
+}
+
+/// ロック外で非同期実行するための準備済みコンテキスト。
+pub struct PreparedAiExecution {
+    input: DetachedAiInput,
+    provider: Arc<dyn LlmProvider>,
+    cancel_rx: watch::Receiver<bool>,
 }
 
 /// 単一 `ProjectDocument` を保持し、全 Core クレートを調停する薄い UI 向けファサード。
 pub struct AppController {
     engine: PatchEngine,
     ai: AiOrchestrator,
+    credential_store: Arc<dyn CredentialStore>,
+    managed_store: Option<Arc<dyn ManagedCredentialStore>>,
+    ai_settings: AiSettings,
+    ai_settings_path: Option<PathBuf>,
     plugin_host: PluginHost,
     live_scene_dir: Option<PathBuf>,
     assets: Vec<AssetPayload>,
     last_report: ValidationReport,
     last_estimate: Option<EstimateSummary>,
     lock_op_seq: u64,
+    saved_revision: Option<u64>,
+    plugin_dirty: bool,
+    current_file_path: Option<String>,
+    active_floor_id: Option<FloorId>,
+    selection: SelectionTarget,
 }
 
 impl AppController {
@@ -202,36 +458,143 @@ impl AppController {
         live_scene_dir: Option<PathBuf>,
         credential_store: Arc<dyn CredentialStore>,
     ) -> Self {
-        let engine = PatchEngine::new(doc);
-        let ai = AiOrchestrator::new(credential_store);
-        let mut controller = Self {
-            engine,
-            ai,
-            plugin_host: PluginHost::new(),
+        Self::build_internal(doc, live_scene_dir, credential_store, None, None)
+    }
+
+    pub fn with_managed_store(
+        doc: ProjectDocument,
+        live_scene_dir: Option<PathBuf>,
+        managed_store: Arc<dyn ManagedCredentialStore>,
+        ai_settings_path: Option<PathBuf>,
+    ) -> Self {
+        let cred: Arc<dyn CredentialStore> = managed_store.clone();
+        Self::build_internal(
+            doc,
             live_scene_dir,
-            assets: Vec::new(),
-            last_report: ValidationReport::default(),
-            last_estimate: None,
-            lock_op_seq: 0,
-        };
-        controller.recompute_derived();
-        controller
+            cred,
+            Some(managed_store),
+            ai_settings_path,
+        )
     }
 
     pub fn with_default_store(doc: ProjectDocument, live_scene_dir: Option<PathBuf>) -> Self {
-        Self::new(
-            doc,
-            live_scene_dir,
-            Arc::new(InMemoryCredentialStore::default()),
-        )
+        let mem = Arc::new(InMemoryCredentialStore::default());
+        Self::with_managed_store(doc, live_scene_dir, mem, None)
     }
 
     pub fn new_empty(name: &str, grid: ModuleGrid, live_scene_dir: Option<PathBuf>) -> Self {
         Self::with_default_store(empty_project(name, grid), live_scene_dir)
     }
 
+    fn build_internal(
+        doc: ProjectDocument,
+        live_scene_dir: Option<PathBuf>,
+        credential_store: Arc<dyn CredentialStore>,
+        managed_store: Option<Arc<dyn ManagedCredentialStore>>,
+        ai_settings_path: Option<PathBuf>,
+    ) -> Self {
+        let initial_rev = doc.revision;
+        let initial_floor_id = doc.building.floors.first().map(|f| f.id);
+        let engine = PatchEngine::new(doc);
+        let ai = AiOrchestrator::new(credential_store.clone());
+        let mut controller = Self {
+            engine,
+            ai,
+            credential_store,
+            managed_store,
+            ai_settings: AiSettings::default(),
+            ai_settings_path,
+            plugin_host: PluginHost::new(),
+            live_scene_dir,
+            assets: Vec::new(),
+            last_report: ValidationReport::default(),
+            last_estimate: None,
+            lock_op_seq: 0,
+            saved_revision: Some(initial_rev),
+            plugin_dirty: false,
+            current_file_path: None,
+            active_floor_id: initial_floor_id,
+            selection: SelectionTarget::None,
+        };
+        controller.recompute_derived();
+        controller
+    }
+
     pub fn document(&self) -> &ProjectDocument {
         self.engine.document()
+    }
+
+    pub fn ai_settings(&self) -> &AiSettings {
+        &self.ai_settings
+    }
+
+    pub fn configured_secret_keys(&self) -> Vec<String> {
+        if let Some(store) = &self.managed_store {
+            store.list_known_key_ids()
+        } else {
+            self.ai_settings.registered_secret_keys.clone()
+        }
+    }
+
+    /// 起動時初期化：`ai-settings.json` 読込と OS 資格情報ストア `known_key_ids` の復元を行う。
+    pub fn hydrate_credentials(&mut self) -> Result<(), AppError> {
+        if let Some(path) = &self.ai_settings_path
+            && path.exists()
+        {
+            let loaded = load_ai_settings(path)?;
+            self.ai.set_max_retries(loaded.max_retries)?;
+            self.ai_settings = loaded;
+        }
+        if let Some(store) = &self.managed_store {
+            let candidates = self.ai_settings.collect_all_secret_key_ids();
+            store.hydrate_known_key_ids(&candidates);
+        }
+        Ok(())
+    }
+
+    pub fn store_api_key(&mut self, key_id: &str, api_key: &str) -> Result<SecretRef, AppError> {
+        let store = self
+            .managed_store
+            .as_ref()
+            .ok_or(AppError::CredentialStoreNotManaged)?;
+        let secret_ref = store.store_secret(key_id, api_key)?;
+        self.ai_settings.register_secret_key(key_id);
+        if let Some(path) = &self.ai_settings_path {
+            save_ai_settings(path, &self.ai_settings)?;
+        }
+        Ok(secret_ref)
+    }
+
+    pub fn delete_api_key(&mut self, key_id: &str) -> Result<(), AppError> {
+        let store = self
+            .managed_store
+            .as_ref()
+            .ok_or(AppError::CredentialStoreNotManaged)?;
+        store.delete_secret(&SecretRef {
+            key_id: key_id.to_string(),
+        })?;
+        self.ai_settings.unregister_secret_key(key_id);
+        if let Some(path) = &self.ai_settings_path {
+            save_ai_settings(path, &self.ai_settings)?;
+        }
+        Ok(())
+    }
+
+    pub fn update_ai_settings(
+        &mut self,
+        settings: AiSettings,
+    ) -> Result<Vec<DomainEvent>, AppError> {
+        settings.validate()?;
+        self.ai.set_max_retries(settings.max_retries)?;
+        if let Some(path) = &self.ai_settings_path {
+            save_ai_settings(path, &settings)?;
+        }
+        self.ai_settings = settings;
+        if let Some(store) = &self.managed_store {
+            let candidates = self.ai_settings.collect_all_secret_key_ids();
+            store.hydrate_known_key_ids(&candidates);
+        }
+        Ok(vec![DomainEvent::AiSettingsUpdated])
     }
 
     pub fn plugin_host_mut(&mut self) -> &mut PluginHost {
@@ -246,10 +609,11 @@ impl AppController {
         self.plugin_host.authorize_extension_patch(actor, &patch)?;
         self.engine
             .update_plugin_extension(patch.target_namespace, patch.payload);
+        self.plugin_dirty = true;
         Ok(())
     }
 
-    /// 同期コマンド（編集・Undo/Redo・保存/読込・ロック切替・承認/却下・重量計算枠）を処理する。
+    /// 同期コマンド（編集・Undo/Redo・保存/読込・ロック切替・選択・設定・承認/却下・重量計算枠）を処理する。
     pub fn dispatch_sync(&mut self, cmd: UiCommand) -> Result<Vec<DomainEvent>, AppError> {
         let mut events = Vec::new();
         match cmd {
@@ -258,6 +622,11 @@ impl AppController {
                 self.engine.replace_document(doc);
                 self.assets.clear();
                 self.ai.reset();
+                self.saved_revision = Some(self.engine.document().revision);
+                self.plugin_dirty = false;
+                self.current_file_path = None;
+                self.selection = SelectionTarget::None;
+                self.normalize_active_floor_and_selection();
                 self.recompute_derived();
                 events.push(DomainEvent::DocumentUpdated {
                     revision: self.engine.document().revision,
@@ -269,6 +638,11 @@ impl AppController {
                 self.engine.replace_document(loaded.document);
                 self.assets = loaded.assets;
                 self.ai.reset();
+                self.saved_revision = Some(self.engine.document().revision);
+                self.plugin_dirty = false;
+                self.current_file_path = Some(path.to_string_lossy().into_owned());
+                self.selection = SelectionTarget::None;
+                self.normalize_active_floor_and_selection();
                 self.recompute_derived();
                 events.push(DomainEvent::DocumentUpdated {
                     revision: self.engine.document().revision,
@@ -277,15 +651,18 @@ impl AppController {
             }
             UiCommand::SaveProject { path } => {
                 save_project(&path, self.engine.document(), &self.assets)?;
-                events.push(DomainEvent::Saved {
-                    path: path.to_string_lossy().into_owned(),
-                });
+                self.saved_revision = Some(self.engine.document().revision);
+                self.plugin_dirty = false;
+                let path_str = path.to_string_lossy().into_owned();
+                self.current_file_path = Some(path_str.clone());
+                events.push(DomainEvent::Saved { path: path_str });
             }
             UiCommand::ApplyHumanPatch { mut batch } => {
                 batch.source = ChangeSource::Human;
                 let res = self.engine.apply(&batch)?;
                 self.last_report = res.report;
                 self.last_estimate = estimate_project(self.engine.document()).ok();
+                self.normalize_active_floor_and_selection();
                 events.push(DomainEvent::DocumentUpdated {
                     revision: res.revision,
                 });
@@ -293,6 +670,7 @@ impl AppController {
             }
             UiCommand::Undo => {
                 self.engine.undo()?;
+                self.normalize_active_floor_and_selection();
                 self.recompute_derived();
                 events.push(DomainEvent::DocumentUpdated {
                     revision: self.engine.document().revision,
@@ -301,6 +679,7 @@ impl AppController {
             }
             UiCommand::Redo => {
                 self.engine.redo()?;
+                self.normalize_active_floor_and_selection();
                 self.recompute_derived();
                 events.push(DomainEvent::DocumentUpdated {
                     revision: self.engine.document().revision,
@@ -321,6 +700,30 @@ impl AppController {
                     revision: res.revision,
                 });
             }
+            UiCommand::SelectElement { target } => {
+                self.selection = target.clone();
+                events.push(DomainEvent::SelectionChanged { target });
+            }
+            UiCommand::SetActiveFloor { floor_id } => {
+                if !self
+                    .engine
+                    .document()
+                    .building
+                    .floors
+                    .iter()
+                    .any(|f| f.id == floor_id)
+                {
+                    return Err(AppError::NotFound(format!("floor {floor_id}")));
+                }
+                self.active_floor_id = Some(floor_id);
+                events.push(DomainEvent::DocumentUpdated {
+                    revision: self.engine.document().revision,
+                });
+            }
+            UiCommand::UpdateAiSettings { settings } => {
+                let mut evs = self.update_ai_settings(settings)?;
+                events.append(&mut evs);
+            }
             UiCommand::ApproveAiProposal {
                 run_id,
                 idempotency_key,
@@ -334,6 +737,7 @@ impl AppController {
                 )?;
                 self.last_report = res.report;
                 self.last_estimate = estimate_project(self.engine.document()).ok();
+                self.normalize_active_floor_and_selection();
                 events.push(DomainEvent::AiStateChanged {
                     state_name: "applied".to_string(),
                 });
@@ -361,7 +765,73 @@ impl AppController {
         Ok(events)
     }
 
-    /// AI プロンプト送信を含む非同期コマンドを処理する。
+    /// 3 段階ロック分離の Stage 1: 短時間ロック内でアクティブ設定からプロバイダを構築し実行コンテキストを準備する。
+    pub fn begin_ai_prompt(
+        &mut self,
+        prompt: String,
+    ) -> Result<(PreparedAiExecution, AiCancelHandle), AppError> {
+        let profile = self
+            .ai_settings
+            .active_profile()
+            .ok_or(AppError::NoActiveAiProfile)?
+            .clone();
+        let provider = ProviderFactory::build(&profile, self.credential_store.clone())?;
+        self.begin_ai_prompt_with_provider(prompt, provider, profile.model_name)
+    }
+
+    /// テストおよび明示プロバイダ指定用の Stage 1 準備メソッド。
+    pub fn begin_ai_prompt_with_provider(
+        &mut self,
+        prompt: String,
+        provider: Arc<dyn LlmProvider>,
+        model_name: String,
+    ) -> Result<(PreparedAiExecution, AiCancelHandle), AppError> {
+        if matches!(
+            self.ai.state(),
+            AiWorkflowState::CollectingContext
+                | AiWorkflowState::GeneratingPatch
+                | AiWorkflowState::Validating
+        ) {
+            return Err(AppError::AiBusy);
+        }
+        let input = self
+            .ai
+            .prepare_detached_run(&self.engine, model_name, &prompt);
+        let (tx, cancel_rx) = watch::channel(false);
+        Ok((
+            PreparedAiExecution {
+                input,
+                provider,
+                cancel_rx,
+            },
+            AiCancelHandle { tx },
+        ))
+    }
+
+    /// 3 段階ロック分離の Stage 2: ロックを一切保持せず非同期通信と検証リトライを実行する。
+    pub async fn execute_ai_prompt_detached(prepared: PreparedAiExecution) -> DetachedAiOutcome {
+        execute_detached_ai(
+            &prepared.input,
+            prepared.provider.as_ref(),
+            prepared.cancel_rx,
+        )
+        .await
+    }
+
+    /// 3 段階ロック分離の Stage 3: 短時間ロック内で AI 実行結果を反映し、イベントを返す。
+    pub fn finish_ai_prompt(
+        &mut self,
+        outcome: DetachedAiOutcome,
+    ) -> Result<Vec<DomainEvent>, AppError> {
+        let state = self
+            .ai
+            .finish_detached_run(self.engine.document().revision, outcome);
+        Ok(vec![DomainEvent::AiStateChanged {
+            state_name: ai_state_label(state).to_string(),
+        }])
+    }
+
+    /// AI プロンプト送信を含む非同期コマンドを単一呼び出しで処理する（Headless/テスト向け互換 API）。
     pub async fn dispatch_ai_prompt(
         &mut self,
         provider: &dyn LlmProvider,
@@ -373,13 +843,8 @@ impl AppController {
             .ai
             .submit_prompt(&self.engine, provider, model_name, secret_ref, prompt)
             .await;
-        let state_name = match state {
-            AiWorkflowState::WaitingForApproval(_) => "waiting_for_approval",
-            AiWorkflowState::Escalated { .. } => "escalated",
-            _ => "other",
-        };
         vec![DomainEvent::AiStateChanged {
-            state_name: state_name.to_string(),
+            state_name: ai_state_label(state).to_string(),
         }]
     }
 
@@ -390,43 +855,121 @@ impl AppController {
             .building
             .floors
             .iter()
-            .map(|f| FloorViewDto {
-                id: f.id.to_string(),
-                floor_index: f.floor_index,
-                name: f.name.clone(),
-                is_locked: doc
-                    .locks
-                    .is_effectively_locked(doc, &LockTarget::Floor(f.id)),
-                rooms: f
-                    .rooms
+            .map(|f| {
+                let openings = f
+                    .openings
                     .iter()
-                    .map(|r| RoomViewDto {
-                        id: r.id.to_string(),
-                        name: r.name.clone(),
-                        polygon: r.polygon.clone(),
-                        is_void: r.is_void,
+                    .map(|o| {
+                        let (start, end) = resolve_opening_endpoints(f, o);
+                        OpeningViewDto {
+                            id: o.id.to_string(),
+                            wall_id: o.wall_id.to_string(),
+                            kind: o.kind,
+                            offset_from_start_mm: o.offset_from_start.0,
+                            width_mm: o.width.0,
+                            height_mm: o.height.0,
+                            sill_height_mm: o.sill_height.0,
+                            swing_side: o.swing_side,
+                            swing_direction: o.swing_direction,
+                            start,
+                            end,
+                            is_locked: doc
+                                .locks
+                                .is_effectively_locked(doc, &LockTarget::Opening(o.id)),
+                        }
+                    })
+                    .collect();
+                let columns = f
+                    .columns
+                    .iter()
+                    .map(|c| ColumnViewDto {
+                        id: c.id.to_string(),
+                        position: c.position,
+                        width_mm: c.width.0,
+                        depth_mm: c.depth.0,
+                        kind: c.kind,
                         is_locked: doc
                             .locks
-                            .is_effectively_locked(doc, &LockTarget::Room(r.id)),
+                            .is_effectively_locked(doc, &LockTarget::Column(c.id)),
                     })
-                    .collect(),
-                walls: f
-                    .walls
+                    .collect();
+                let stairs = f
+                    .stairs
                     .iter()
-                    .map(|w| WallViewDto {
-                        id: w.id.to_string(),
-                        start: w.start,
-                        end: w.end,
-                        thickness_mm: w.thickness.0,
-                        role: w.role,
-                        is_load_bearing: w.is_load_bearing,
+                    .map(|s| StairViewDto {
+                        id: s.id.to_string(),
+                        kind: s.kind,
+                        footprint: s.footprint.clone(),
+                        width_mm: s.width.0,
+                        step_count: s.step_count,
+                        riser_height_mm: s.riser_height.0,
+                        tread_depth_mm: s.tread_depth.0,
+                        from_floor: s.from_floor.to_string(),
+                        to_floor: s.to_floor.to_string(),
                         is_locked: doc
                             .locks
-                            .is_effectively_locked(doc, &LockTarget::Wall(w.id)),
+                            .is_effectively_locked(doc, &LockTarget::Stair(s.id)),
                     })
-                    .collect(),
+                    .collect();
+
+                FloorViewDto {
+                    id: f.id.to_string(),
+                    floor_index: f.floor_index,
+                    name: f.name.clone(),
+                    fl_elevation_mm: f.fl_elevation.0,
+                    floor_height_mm: f.floor_height.0,
+                    is_locked: doc
+                        .locks
+                        .is_effectively_locked(doc, &LockTarget::Floor(f.id)),
+                    rooms: f
+                        .rooms
+                        .iter()
+                        .map(|r| RoomViewDto {
+                            id: r.id.to_string(),
+                            name: r.name.clone(),
+                            polygon: r.polygon.clone(),
+                            is_void: r.is_void,
+                            is_locked: doc
+                                .locks
+                                .is_effectively_locked(doc, &LockTarget::Room(r.id)),
+                        })
+                        .collect(),
+                    walls: f
+                        .walls
+                        .iter()
+                        .map(|w| WallViewDto {
+                            id: w.id.to_string(),
+                            start: w.start,
+                            end: w.end,
+                            thickness_mm: w.thickness.0,
+                            role: w.role,
+                            is_load_bearing: w.is_load_bearing,
+                            is_locked: doc
+                                .locks
+                                .is_effectively_locked(doc, &LockTarget::Wall(w.id)),
+                        })
+                        .collect(),
+                    columns,
+                    openings,
+                    stairs,
+                }
             })
             .collect();
+
+        let site = SiteViewDto {
+            boundary: doc.site.boundary.clone(),
+            north_azimuth_deg: doc.site.north_azimuth_deg,
+            road_edges: doc.site.road_edges.clone(),
+            regulations: doc.site.regulations.clone(),
+            is_locked: doc.locks.is_effectively_locked(doc, &LockTarget::Site),
+        };
+        let roof = RoofViewDto {
+            kind: doc.building.roof.kind,
+            pitch_ratio_tenths: doc.building.roof.pitch_ratio_tenths,
+            eaves_overhang_mm: doc.building.roof.eaves_overhang.0,
+            ridge_elevation_mm: doc.building.roof.ridge_elevation.0,
+            is_locked: doc.locks.is_effectively_locked(doc, &LockTarget::Roof),
+        };
 
         let pending_ai_diff = match self.ai.state() {
             AiWorkflowState::WaitingForApproval(p) => Some(PendingAiDiffViewModel {
@@ -439,14 +982,29 @@ impl AppController {
             _ => None,
         };
 
+        let is_dirty = self.plugin_dirty || self.saved_revision != Some(doc.revision);
+        let selected_properties = self.resolve_selected_properties(doc);
+
         ViewModel {
-            floorplan: FloorplanViewModel { floors },
+            floorplan: FloorplanViewModel {
+                floors,
+                site,
+                roof,
+                building_footprint_offset: doc.building.building_footprint_offset,
+            },
             properties: PropertiesViewModel {
                 project_name: doc.metadata.name.clone(),
                 revision: doc.revision,
                 module_grid: doc.building.module_grid,
                 site_locked: doc.locks.site_locked,
                 roof_locked: doc.locks.roof_locked,
+                can_undo: self.engine.can_undo(),
+                can_redo: self.engine.can_redo(),
+                is_dirty,
+                current_file_path: self.current_file_path.clone(),
+                active_floor_id: self.active_floor_id,
+                selection: self.selection.clone(),
+                selected_properties,
             },
             diagnostics: DiagnosticsViewModel {
                 report: self.last_report.clone(),
@@ -456,6 +1014,113 @@ impl AppController {
             },
             pending_ai_diff,
             ai_state: self.ai.state().clone(),
+            ai_settings: self.ai_settings.clone(),
+            configured_secret_keys: self.configured_secret_keys(),
+            last_ai_trace: self.ai.last_trace().cloned(),
+        }
+    }
+
+    fn resolve_selected_properties(
+        &self,
+        doc: &ProjectDocument,
+    ) -> Option<SelectedElementProperties> {
+        match &self.selection {
+            SelectionTarget::None => None,
+            SelectionTarget::Site => Some(SelectedElementProperties::Site {
+                site: doc.site.clone(),
+                is_effectively_locked: doc.locks.is_effectively_locked(doc, &LockTarget::Site),
+            }),
+            SelectionTarget::Roof => Some(SelectedElementProperties::Roof {
+                roof: doc.building.roof.clone(),
+                is_effectively_locked: doc.locks.is_effectively_locked(doc, &LockTarget::Roof),
+            }),
+            SelectionTarget::Floor { id } => {
+                doc.building.floors.iter().find(|f| f.id == *id).map(|f| {
+                    SelectedElementProperties::Floor {
+                        floor_id: f.id,
+                        floor_index: f.floor_index,
+                        name: f.name.clone(),
+                        fl_elevation_mm: f.fl_elevation.0,
+                        floor_height_mm: f.floor_height.0,
+                        default_ceiling_height_mm: f.default_ceiling_height.0,
+                        is_effectively_locked: doc
+                            .locks
+                            .is_effectively_locked(doc, &LockTarget::Floor(f.id)),
+                    }
+                })
+            }
+            SelectionTarget::Room { id } => doc.building.floors.iter().find_map(|f| {
+                f.rooms
+                    .iter()
+                    .find(|r| r.id == *id)
+                    .map(|r| SelectedElementProperties::Room {
+                        floor_id: f.id,
+                        room: r.clone(),
+                        is_effectively_locked: doc
+                            .locks
+                            .is_effectively_locked(doc, &LockTarget::Room(r.id)),
+                    })
+            }),
+            SelectionTarget::Wall { id } => doc.building.floors.iter().find_map(|f| {
+                f.walls
+                    .iter()
+                    .find(|w| w.id == *id)
+                    .map(|w| SelectedElementProperties::Wall {
+                        floor_id: f.id,
+                        wall: w.clone(),
+                        is_effectively_locked: doc
+                            .locks
+                            .is_effectively_locked(doc, &LockTarget::Wall(w.id)),
+                    })
+            }),
+            SelectionTarget::Column { id } => doc.building.floors.iter().find_map(|f| {
+                f.columns
+                    .iter()
+                    .find(|c| c.id == *id)
+                    .map(|c| SelectedElementProperties::Column {
+                        floor_id: f.id,
+                        column: c.clone(),
+                        is_effectively_locked: doc
+                            .locks
+                            .is_effectively_locked(doc, &LockTarget::Column(c.id)),
+                    })
+            }),
+            SelectionTarget::Opening { id } => doc.building.floors.iter().find_map(|f| {
+                f.openings.iter().find(|o| o.id == *id).map(|o| {
+                    SelectedElementProperties::Opening {
+                        floor_id: f.id,
+                        opening: o.clone(),
+                        is_effectively_locked: doc
+                            .locks
+                            .is_effectively_locked(doc, &LockTarget::Opening(o.id)),
+                    }
+                })
+            }),
+            SelectionTarget::Stair { id } => doc.building.floors.iter().find_map(|f| {
+                f.stairs
+                    .iter()
+                    .find(|s| s.id == *id)
+                    .map(|s| SelectedElementProperties::Stair {
+                        floor_id: f.id,
+                        stair: s.clone(),
+                        is_effectively_locked: doc
+                            .locks
+                            .is_effectively_locked(doc, &LockTarget::Stair(s.id)),
+                    })
+            }),
+        }
+    }
+
+    fn normalize_active_floor_and_selection(&mut self) {
+        let doc = self.engine.document();
+        let active_valid = self
+            .active_floor_id
+            .is_some_and(|fid| doc.building.floors.iter().any(|f| f.id == fid));
+        if !active_valid {
+            self.active_floor_id = doc.building.floors.first().map(|f| f.id);
+        }
+        if self.resolve_selected_properties(doc).is_none() {
+            self.selection = SelectionTarget::None;
         }
     }
 
@@ -476,4 +1141,42 @@ impl AppController {
         }
         Ok(())
     }
+}
+
+fn ai_state_label(state: &AiWorkflowState) -> &'static str {
+    match state {
+        AiWorkflowState::Idle => "idle",
+        AiWorkflowState::CollectingContext => "collecting_context",
+        AiWorkflowState::GeneratingPatch => "generating_patch",
+        AiWorkflowState::Validating => "validating",
+        AiWorkflowState::WaitingForApproval(_) => "waiting_for_approval",
+        AiWorkflowState::Applied { .. } => "applied",
+        AiWorkflowState::Rejected { .. } => "rejected",
+        AiWorkflowState::Escalated { .. } => "escalated",
+    }
+}
+
+fn resolve_opening_endpoints(floor: &Floor, opening: &Opening) -> (Point2, Point2) {
+    let Some(wall) = floor.walls.iter().find(|w| w.id == opening.wall_id) else {
+        return (Point2::new(0, 0), Point2::new(0, 0));
+    };
+    let dx = (wall.end.x.0 - wall.start.x.0) as f64;
+    let dy = (wall.end.y.0 - wall.start.y.0) as f64;
+    let len = dx.hypot(dy);
+    if len <= f64::EPSILON {
+        return (wall.start, wall.start);
+    }
+    let ux = dx / len;
+    let uy = dy / len;
+    let off0 = opening.offset_from_start.0 as f64;
+    let off1 = (opening.offset_from_start.0 + opening.width.0) as f64;
+    let p0 = Point2::new(
+        wall.start.x.0 + (ux * off0).round() as i64,
+        wall.start.y.0 + (uy * off0).round() as i64,
+    );
+    let p1 = Point2::new(
+        wall.start.x.0 + (ux * off1).round() as i64,
+        wall.start.y.0 + (uy * off1).round() as i64,
+    );
+    (p0, p1)
 }
