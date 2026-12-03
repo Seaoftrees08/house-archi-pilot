@@ -1,6 +1,9 @@
+#[cfg(feature = "tauri-gui")]
+pub mod gui;
+
 use std::sync::Mutex;
 
-use hap_app_api::{AppController, AppError, DomainEvent, UiCommand, ViewModel};
+use hap_app_api::{AiSettings, AppController, AppError, DomainEvent, UiCommand, ViewModel};
 use serde::{Deserialize, Serialize};
 
 /// 薄い Tauri コマンドバインディング境界（業務ロジック保持禁止、将来 GPUI 置換対象）。
@@ -14,6 +17,14 @@ pub struct TauriShell {
 pub struct TauriDispatchResponse {
     pub events: Vec<DomainEvent>,
     pub view_model: ViewModel,
+}
+
+/// 非機密 AI 設定と登録済みキー ID 一覧 DTO（平文キーは絶対に含めない）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AiSettingsViewDto {
+    pub settings: AiSettings,
+    pub configured_secret_keys: Vec<String>,
 }
 
 impl TauriShell {
@@ -43,5 +54,13 @@ impl TauriShell {
             serde_json::from_str(command_json).map_err(|e| format!("invalid command json: {e}"))?;
         let resp = self.command_dispatch_sync(cmd).map_err(|e| e.to_string())?;
         serde_json::to_string(&resp).map_err(|e| format!("serialize response failed: {e}"))
+    }
+
+    pub fn command_get_ai_settings(&self) -> AiSettingsViewDto {
+        let guard = self.controller.lock().expect("controller lock");
+        AiSettingsViewDto {
+            settings: guard.ai_settings().clone(),
+            configured_secret_keys: guard.configured_secret_keys(),
+        }
     }
 }
