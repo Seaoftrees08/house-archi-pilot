@@ -14,7 +14,7 @@
 
 ## 2. トークン節約・探索制限ルール
 
-- **読み込み除外対象**: `target/`、`node_modules/`、`dist/`、`build/`、`.godot/`、ロックファイル（`Cargo.lock` / `package-lock.json` 等）、バイナリ・画像・3Dアセットは検索・閲覧しない。
+- **読み込み除外対象**: `target/`、`node_modules/`、`dist/`、`build/`、`.godot/`、`.worktree/`、ロックファイル（`Cargo.lock` / `package-lock.json` 等）、バイナリ・画像・3Dアセットは検索・閲覧しない。
 - **部分読み込み・段階的開示**:
   - ファイル全体や無関係な文書を読まず、必要な関数・行範囲と最も近いテストのみ確認する。
   - 詳細手順・ゲート基準・レビュー基準は [docs/agent-harness.md](./docs/agent-harness.md) や `.agents/skills/` をオンデマンドで読む。
@@ -47,6 +47,6 @@
 ## 5. 開発フロー・Git / PR・文字コード運用
 
 - **2段階ブランチ**: 設計は `plan/<topic>`、実装は `app/<topic>` で行う。
-- **worktree / PR**: `../house-archi-pilot-wt/<dir>` に worktree を作り、フェーズごとに細かく commit、完了後に push・PR 作成。PR マージ後は `MERGED` 確認＋**人間承認後**に worktree・ブランチを削除（手順: `git-worktree-pr`）。
+- **worktree / PR**: `.worktree/<dir>` に worktree を作り、フェーズごとに細かく commit、完了後に push・PR 作成・CI 確認まで進めて停止する。**PR マージは人間が行う作業**とし、AI はマージを実行しない（事前計画の承認はマージ承認を含まない）。PR マージ後は `MERGED` 確認＋**人間承認後**に worktree・ブランチを削除（手順: `git-worktree-pr`）。
 - **PR レビュー / 修正**: レビューは該当行コメント（1か所は Suggestions、複数か所は修正方針）。修正時は読込→修正→返信→Resolved（手順: `pr-review-workflow`）。
 - **文字化け防止**: ファイルは UTF-8（BOMなし）。日本語を含む commit・PR・コメントは CLI 直書き禁止、必ず UTF-8（BOMなし）ファイル経由（`-F` / `--body-file` / `--input`）で渡す。
