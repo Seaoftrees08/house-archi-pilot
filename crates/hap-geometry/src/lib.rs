@@ -294,7 +294,7 @@ pub fn triangulate_ear_clipping(polygon: &[Point2]) -> Vec<[Point2; 3]> {
     let mut tris = Vec::with_capacity(n - 2);
     let mut guard = 0;
 
-    while verts.len() > 3 && guard < verts.len() * verts.len() + 10 {
+    while verts.len() > 3 && guard < n {
         guard += 1;
         let m = verts.len();
         let mut clipped = false;
@@ -412,47 +412,135 @@ pub fn polygon_contains_polygon(outer: &[Point2], inner: &[Point2]) -> bool {
     true
 }
 
+fn convex_area_f64(poly: &[(f64, f64)]) -> f64 {
+    if poly.len() < 3 {
+        return 0.0;
+    }
+    let mut sum = 0.0_f64;
+    for i in 0..poly.len() {
+        let a = poly[i];
+        let b = poly[(i + 1) % poly.len()];
+        sum += a.0 * b.1 - b.0 * a.1;
+    }
+    0.5 * sum.abs()
+}
+
+fn clip_convex_by_halfplane(
+    poly: &[(f64, f64)],
+    a: (f64, f64),
+    b: (f64, f64),
+    keep_left: bool,
+) -> Vec<(f64, f64)> {
+    if poly.len() < 3 {
+        return Vec::new();
+    }
+    let side = |p: (f64, f64)| -> f64 { (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0) };
+    let is_in = |s: f64| -> bool { if keep_left { s >= -1e-9 } else { s <= 1e-9 } };
+
+    let mut out = Vec::with_capacity(poly.len() + 1);
+    for i in 0..poly.len() {
+        let p1 = poly[i];
+        let p2 = poly[(i + 1) % poly.len()];
+        let s1 = side(p1);
+        let s2 = side(p2);
+        let in1 = is_in(s1);
+        let in2 = is_in(s2);
+
+        if in1 && in2 {
+            out.push(p2);
+        } else if in1 && !in2 {
+            let denom = s1 - s2;
+            if denom.abs() > 1e-12 {
+                let t = (s1 / denom).clamp(0.0, 1.0);
+                out.push((p1.0 + t * (p2.0 - p1.0), p1.1 + t * (p2.1 - p1.1)));
+            }
+        } else if !in1 && in2 {
+            let denom = s1 - s2;
+            if denom.abs() > 1e-12 {
+                let t = (s1 / denom).clamp(0.0, 1.0);
+                out.push((p1.0 + t * (p2.0 - p1.0), p1.1 + t * (p2.1 - p1.1)));
+            }
+            out.push(p2);
+        }
+    }
+
+    if convex_area_f64(&out) <= 1e-3 {
+        Vec::new()
+    } else {
+        out
+    }
+}
+
+/// 凸多角形 `poly` から CCW 三角形 `tri` を減算し、残余の凸多角形群を返す。
+fn subtract_ccw_triangle(poly: Vec<(f64, f64)>, tri: [(f64, f64); 3]) -> Vec<Vec<(f64, f64)>> {
+    let mut remnants = Vec::new();
+    let mut current = poly;
+    for i in 0..3 {
+        if current.is_empty() {
+            break;
+        }
+        let a = tri[i];
+        let b = tri[(i + 1) % 3];
+        let outside = clip_convex_by_halfplane(&current, a, b, false);
+        if !outside.is_empty() {
+            remnants.push(outside);
+        }
+        current = clip_convex_by_halfplane(&current, a, b, true);
+    }
+    remnants
+}
+
 /// 対象ポリゴン `target` が複数ポリゴンの和集合 `covers` に完全に被覆されているか判定する。
 pub fn polygon_covered_by_union(target: &[Point2], covers: &[&[Point2]]) -> bool {
-    if !is_valid_simple_polygon(target) || covers.is_empty() {
+    if !is_valid_simple_polygon(target) {
         return false;
     }
-    if covers.iter().any(|c| polygon_contains_polygon(c, target)) {
+    let valid_covers: Vec<&[Point2]> = covers
+        .iter()
+        .copied()
+        .filter(|c| is_valid_simple_polygon(c))
+        .collect();
+    if valid_covers.is_empty() {
+        return false;
+    }
+    if valid_covers
+        .iter()
+        .any(|c| polygon_contains_polygon(c, target))
+    {
         return true;
     }
 
-    let all_cover_pts: Vec<Point2> = covers.iter().flat_map(|c| c.iter().copied()).collect();
-    let in_any_cover_scaled = |px: i128, py: i128, scale: i128| -> bool {
-        covers
-            .iter()
-            .any(|c| point_in_polygon_inclusive_scaled(px, py, c, scale))
-    };
+    let mut remaining: Vec<Vec<(f64, f64)>> = triangulate_ear_clipping(target)
+        .into_iter()
+        .map(|[t0, t1, t2]| {
+            vec![
+                (t0.x.0 as f64, t0.y.0 as f64),
+                (t1.x.0 as f64, t1.y.0 as f64),
+                (t2.x.0 as f64, t2.y.0 as f64),
+            ]
+        })
+        .collect();
 
-    for i in 0..target.len() {
-        let a1 = target[i];
-        let a2 = target[(i + 1) % target.len()];
-        if !in_any_cover_scaled(a1.x.as_i128(), a1.y.as_i128(), 1) {
-            return false;
-        }
-        let sub = subdivide_edge_by_points(a1, a2, &all_cover_pts);
-        for seg in sub.windows(2) {
-            let mx2 = seg[0].x.as_i128() + seg[1].x.as_i128();
-            let my2 = seg[0].y.as_i128() + seg[1].y.as_i128();
-            if !in_any_cover_scaled(mx2, my2, 2) {
-                return false;
+    for cover in valid_covers {
+        for [c0, c1, c2] in triangulate_ear_clipping(cover) {
+            let tri = [
+                (c0.x.0 as f64, c0.y.0 as f64),
+                (c1.x.0 as f64, c1.y.0 as f64),
+                (c2.x.0 as f64, c2.y.0 as f64),
+            ];
+            let mut next_remaining = Vec::with_capacity(remaining.len());
+            for piece in remaining {
+                next_remaining.extend(subtract_ccw_triangle(piece, tri));
+            }
+            remaining = next_remaining;
+            if remaining.is_empty() {
+                return true;
             }
         }
     }
 
-    for [t0, t1, t2] in triangulate_ear_clipping(target) {
-        let gx3 = t0.x.as_i128() + t1.x.as_i128() + t2.x.as_i128();
-        let gy3 = t0.y.as_i128() + t1.y.as_i128() + t2.y.as_i128();
-        if !in_any_cover_scaled(gx3, gy3, 3) {
-            return false;
-        }
-    }
-
-    true
+    let uncovered_area: f64 = remaining.iter().map(|p| convex_area_f64(p)).sum();
+    uncovered_area <= 1e-3
 }
 
 /// 2 つの単純ポリゴンが辺共有・点接触のみを除いて正の共通面積で重複しているか判定する。
@@ -811,7 +899,7 @@ fn segment_intersects_sector(
     let p_v = px * v.0 + py * v.1;
     let effective_r = (radius - EPS).max(0.0);
 
-    p_u >= EPS && p_v >= EPS && (px * px + py * py) < effective_r * effective_r
+    p_u >= 0.5 * EPS && p_v >= 0.5 * EPS && (px * px + py * py) < effective_r * effective_r
 }
 
 /// 矩形 `rect = [p0, p1, p2, p3]` の開矩形内部と線分 `(seg_a, seg_b)` が交差するか Liang-Barsky 法で厳密判定する。

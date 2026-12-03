@@ -70,4 +70,8 @@ fn site_rejects_invalid_north_slant_and_out_of_range_road_edge() {
     let mut s3 = sample_site(0.0);
     s3.road_edges[0].edge_index = 4; // boundary.len() == 4
     assert!(s3.validate_scalars().is_err());
+
+    let mut s4 = sample_site(0.0);
+    s4.boundary.clear();
+    assert!(s4.validate_scalars().is_err());
 }

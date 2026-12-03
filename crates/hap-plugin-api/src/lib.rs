@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fmt;
 use std::fs;
 use std::path::Path;
 
@@ -39,10 +40,22 @@ pub struct PluginManifest {
 }
 
 /// プラグインへ公開する単一モデルへの読取専用ビュー（他プラグインの `plugin_extensions` を完全に隔離）。
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct ReadOnlyModelView<'a> {
     owner_plugin_id: &'a PluginId,
     document: &'a ProjectDocument,
+}
+
+impl fmt::Debug for ReadOnlyModelView<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReadOnlyModelView")
+            .field("owner_plugin_id", &self.owner_plugin_id)
+            .field("schema_version", &self.document.schema_version)
+            .field("revision", &self.document.revision)
+            .field("id", &self.document.id)
+            .field("own_extension", &self.own_extension())
+            .finish()
+    }
 }
 
 impl<'a> ReadOnlyModelView<'a> {

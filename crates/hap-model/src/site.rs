@@ -105,7 +105,7 @@ impl Site {
                     message: format!("road width must be positive, got {}mm", road.width.0),
                 });
             }
-            if !self.boundary.is_empty() && road.edge_index >= self.boundary.len() {
+            if road.edge_index >= self.boundary.len() {
                 return Err(CoreError::InvariantViolation {
                     code: "HAP-SITE-008",
                     message: format!(

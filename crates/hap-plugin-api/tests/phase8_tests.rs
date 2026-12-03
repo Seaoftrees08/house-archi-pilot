@@ -75,6 +75,9 @@ fn t_u01_plugin_isolation_allows_own_namespace_and_denies_other() {
         Some(&serde_json::json!({"finish_table": ["oak", "hinoki"]}))
     );
     assert_eq!(view_a.revision(), doc.revision);
+    let view_debug = format!("{view_a:?}");
+    assert!(!view_debug.contains("secret_b"));
+    assert!(!view_debug.contains(&plugin_b.to_string()));
 
     // 同一 PluginId の重複登録はエラー
     let dup = host.register(PluginManifest {

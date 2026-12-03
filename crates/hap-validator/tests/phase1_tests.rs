@@ -154,4 +154,41 @@ fn t_g04_height_limit_and_north_slant() {
         max_building_elevation: Some(Mm(10_001)),
     });
     assert!(slant_only_fail.has_rule("SITE-005"));
+
+    // レビュー反例: 南側敷地境界 (y=0) に接する建物で北側離隔が 0mm と誤判定されず 4000mm としてパスすること
+    let south_touching_fp = vec![
+        Point2::new(0, 0),
+        Point2::new(6_000, 0),
+        Point2::new(6_000, 6_000),
+        Point2::new(0, 6_000),
+    ];
+    let south_touch_pass = validate_site_constraints(&SiteValidationInput {
+        site: &site,
+        building_footprints: std::slice::from_ref(&south_touching_fp),
+        building_area_double_mm2: abs_double_area(&south_touching_fp),
+        total_floor_area_double_mm2: abs_double_area(&south_touching_fp),
+        max_building_elevation: Some(Mm(10_000)),
+    });
+    assert!(!south_touch_pass.has_rule("SITE-005"));
+
+    // 副次問題テスト: 北側に南へ突き出た頂点 (x=3000, y=7000) がある凹敷地で建物北辺中間への近接 (1000mm) が SITE-005 検知されること
+    let mut notched_site = site.clone();
+    notched_site.boundary = vec![
+        Point2::new(0, 0),
+        Point2::new(10_000, 0),
+        Point2::new(10_000, 10_000),
+        Point2::new(4_000, 10_000),
+        Point2::new(3_000, 7_000),
+        Point2::new(2_000, 10_000),
+        Point2::new(0, 10_000),
+    ];
+    // 建物北辺 y=6000 から北側凸頂点 (3000, 7000) までの離隔 = 1000mm -> 上限 5000 + 1000 * 1.25 = 6250mm
+    let concave_slant_fail = validate_site_constraints(&SiteValidationInput {
+        site: &notched_site,
+        building_footprints: &[south_touching_fp],
+        building_area_double_mm2: 36_000_000 * 2,
+        total_floor_area_double_mm2: 36_000_000 * 2,
+        max_building_elevation: Some(Mm(7_000)),
+    });
+    assert!(concave_slant_fail.has_rule("SITE-005"));
 }

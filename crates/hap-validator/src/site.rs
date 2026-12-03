@@ -1,4 +1,6 @@
-use hap_geometry::{abs_double_area, is_valid_simple_polygon, polygon_contains_polygon};
+use hap_geometry::{
+    abs_double_area, is_valid_simple_polygon, polygon_contains_polygon, signed_double_area,
+};
 use hap_model::{Mm, Point2, Site};
 
 use crate::diagnostic::{Diagnostic, Severity, ValidationReport};
@@ -28,17 +30,28 @@ fn exceeds_percent_limit(subject_double: i128, site_double: i128, limit_percent:
     subject_double.saturating_mul(100 * SCALE) > site_double.saturating_mul(scaled_limit)
 }
 
-/// 建物頂点から真北単位ベクトル `north_dir` 方向へレイを伸ばしたとき、敷地境界と最初に交わる（離れる）距離を算出する。
+/// 建物頂点から真北方向（敷地外向き辺のみ対象）および敷地凹頂点から真南方向（建物外向き北辺のみ対象）の
+/// レイ交差により、建物〜敷地境界間の最小北側離隔距離を算出する。
 fn min_north_setback_distance(
     site_boundary: &[Point2],
     footprints: &[Vec<Point2>],
     north_azimuth_deg: f64,
 ) -> Option<f64> {
+    if site_boundary.len() < 3 || footprints.is_empty() {
+        return None;
+    }
     let rad = north_azimuth_deg.to_radians();
     let dx = rad.sin();
     let dy = rad.cos();
+    let site_orient_sign = if signed_double_area(site_boundary) >= 0 {
+        1.0
+    } else {
+        -1.0
+    };
 
     let mut min_dist: Option<f64> = None;
+
+    // 1. 建物各頂点から +north_dir 方向へレイを飛ばし、敷地内部から外へ抜ける北側辺（outward_dot > 0）との交点を探索
     for fp in footprints {
         for &p in fp {
             let px = p.x.0 as f64;
@@ -53,9 +66,9 @@ fn min_north_setback_distance(
                 let sx = (b.x.0 - a.x.0) as f64;
                 let sy = (b.y.0 - a.y.0) as f64;
 
-                // p + t * d = a + u * s  =>  [dx, -sx; dy, -sy] [t; u] = [ax - px; ay - py]
                 let det = dx * (-sy) - dy * (-sx);
-                if det.abs() < 1e-12 {
+                let outward_dot = -det * site_orient_sign;
+                if outward_dot <= 1e-12 {
                     continue;
                 }
                 let rhs_x = ax - px;
@@ -80,6 +93,50 @@ fn min_north_setback_distance(
             }
         }
     }
+
+    // 2. 凹敷地の北側突き出し頂点から -north_dir 方向へレイを飛ばし、建物外向き北辺との交点を探索
+    for fp in footprints {
+        if fp.len() < 3 {
+            continue;
+        }
+        let fp_orient_sign = if signed_double_area(fp) >= 0 {
+            1.0
+        } else {
+            -1.0
+        };
+        for &sv in site_boundary {
+            let vx = sv.x.0 as f64;
+            let vy = sv.y.0 as f64;
+
+            for i in 0..fp.len() {
+                let a = fp[i];
+                let b = fp[(i + 1) % fp.len()];
+                let ax = a.x.0 as f64;
+                let ay = a.y.0 as f64;
+                let sx = (b.x.0 - a.x.0) as f64;
+                let sy = (b.y.0 - a.y.0) as f64;
+
+                let det = (-dx) * (-sy) - (-dy) * (-sx);
+                let outward_north_dot = det * fp_orient_sign;
+                if outward_north_dot <= 1e-12 {
+                    continue;
+                }
+                let rhs_x = ax - vx;
+                let rhs_y = ay - vy;
+                let t = (rhs_x * (-sy) - rhs_y * (-sx)) / det;
+                let u = ((-dx) * rhs_y - (-dy) * rhs_x) / det;
+
+                if t >= -1e-6 && (-1e-6..=1.0 + 1e-6).contains(&u) {
+                    let t_clamped = t.max(0.0);
+                    min_dist = Some(match min_dist {
+                        Some(prev) => prev.min(t_clamped),
+                        None => t_clamped,
+                    });
+                }
+            }
+        }
+    }
+
     min_dist
 }
 

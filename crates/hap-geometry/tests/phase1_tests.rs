@@ -1,8 +1,9 @@
 use hap_geometry::{
     abs_double_area, checked_abs_double_area, door_sweep_geometry, door_sweep_intersects_segment,
     door_sweeps_interfere, is_valid_simple_polygon, point_in_polygon_inclusive,
-    point_in_polygon_strict, polygon_area_m2, polygon_contains_polygon,
+    point_in_polygon_strict, polygon_area_m2, polygon_contains_polygon, polygon_covered_by_union,
     polygons_overlap_positive_area, rotate_90_cw, segments_intersect_proper, translate_polygon,
+    triangulate_ear_clipping,
 };
 use hap_model::{
     Mm, Opening, OpeningId, OpeningKind, Point2, SwingDirection, SwingSide, Wall, WallId, WallRole,
@@ -286,4 +287,77 @@ fn door_sweep_edge_cases_slide_band_and_analytic_circle_intersection() {
     w_right_overlap.end.x = Mm(1_799);
     let s2_overlap = door_sweep_geometry(&w_right_overlap, &d2).unwrap();
     assert!(door_sweeps_interfere(&s1, &s2_overlap));
+
+    // レビュー反例: 扇形境界での丸め誤差による偽陰性が起きないこと
+    let origin_wall = Wall {
+        id: WallId::new_v4(),
+        start: Point2::new(0, 0),
+        end: Point2::new(900, 0),
+        thickness: Mm(120),
+        height: Mm(2_900),
+        role: WallRole::InteriorPartition,
+        is_load_bearing: false,
+        material_ref_id: None,
+    };
+    let origin_door = Opening {
+        id: OpeningId::new_v4(),
+        wall_id: origin_wall.id,
+        kind: OpeningKind::HingedDoor,
+        offset_from_start: Mm(0),
+        width: Mm(900),
+        height: Mm(2_000),
+        sill_height: Mm(0),
+        swing_side: SwingSide::Left,
+        swing_direction: SwingDirection::Pull,
+    };
+    let origin_sweep = door_sweep_geometry(&origin_wall, &origin_door).unwrap();
+    assert!(door_sweep_intersects_segment(
+        &origin_sweep,
+        Point2::new(-100, 100),
+        Point2::new(100, 100)
+    ));
+}
+
+#[test]
+fn triangulate_large_polygon_and_union_cover_gap_detection() {
+    // 頂点数 32 の単純凸多角形が 30 三角形へ完全分割されること
+    let poly32: Vec<Point2> = (0..32)
+        .map(|i| {
+            let angle = (i as f64) * std::f64::consts::TAU / 32.0;
+            Point2::new(
+                (10_000.0 * angle.cos()).round() as i64,
+                (10_000.0 * angle.sin()).round() as i64,
+            )
+        })
+        .collect();
+    assert_eq!(triangulate_ear_clipping(&poly32).len(), 30);
+
+    // レビュー反例: 500mm 隙間がある 2 矩形カバーは false、隙間なく連結する 2 矩形は true
+    let target = vec![
+        Point2::new(0, 0),
+        Point2::new(4_000, 0),
+        Point2::new(4_000, 4_000),
+        Point2::new(0, 4_000),
+    ];
+    let cover1 = vec![
+        Point2::new(-1_000, -1_000),
+        Point2::new(500, -1_000),
+        Point2::new(500, 5_000),
+        Point2::new(-1_000, 5_000),
+    ];
+    let cover2_gap = vec![
+        Point2::new(1_000, -1_000),
+        Point2::new(5_000, -1_000),
+        Point2::new(5_000, 5_000),
+        Point2::new(1_000, 5_000),
+    ];
+    assert!(!polygon_covered_by_union(&target, &[&cover1, &cover2_gap]));
+
+    let cover2_touch = vec![
+        Point2::new(500, -1_000),
+        Point2::new(5_000, -1_000),
+        Point2::new(5_000, 5_000),
+        Point2::new(500, 5_000),
+    ];
+    assert!(polygon_covered_by_union(&target, &[&cover1, &cover2_touch]));
 }
