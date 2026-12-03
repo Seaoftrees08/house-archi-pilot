@@ -7,6 +7,7 @@ members = [
     "crates/hap-engine",
     "crates/hap-storage",
     "crates/hap-estimator",
+    "crates/hap-ai",
 ]
 
 [workspace.package]
@@ -24,7 +25,10 @@ thiserror = "2"
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 sha2 = "0.10"
+async-trait = "0.1"
+tokio = { version = "1", features = ["macros", "rt"] }
 
 hap-model = { path = "crates/hap-model" }
 hap-geometry = { path = "crates/hap-geometry" }
 hap-validator = { path = "crates/hap-validator" }
+hap-engine = { path = "crates/hap-engine" }
