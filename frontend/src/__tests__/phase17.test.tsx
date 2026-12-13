@@ -240,7 +240,7 @@ describe("Phase 17: AIチャットUI・Layer 8建具/複数階プレビュー", 
     const singleBtn = await screen.findByRole("button", { name: /2階建て/ });
     await user.click(singleBtn);
     await waitFor(() =>
-      expect(submitSpy).toHaveBeenCalledWith("建物の階数: 2階建て"),
+      expect(submitSpy).toHaveBeenCalledWith("建物の階数: 2階建て", "medium"),
     );
 
     // 複数質問は 1/2 のみが表示され、未回答がある間は送信ボタンが disabled
@@ -266,6 +266,7 @@ describe("Phase 17: AIチャットUI・Layer 8建具/複数階プレビュー", 
     await waitFor(() =>
       expect(submitSpy).toHaveBeenCalledWith(
         "- LDKのスタイル: 一体型\n- ベランダ階: 1階ウッドデッキ",
+        "medium",
       ),
     );
   });
@@ -310,5 +311,37 @@ describe("Phase 17: AIチャットUI・Layer 8建具/複数階プレビュー", 
     ).toBeInTheDocument();
     await user.click(stopBtn);
     await waitFor(() => expect(cancelSpy).toHaveBeenCalledTimes(1));
+  });
+
+  it("思考の深さ（Low/Medium/High/Extra High）を選択して送信できる", async () => {
+    const user = userEvent.setup();
+    const inner = createInMemoryMockClient();
+    const submitSpy = vi.fn(inner.submitAiPrompt);
+    const client: HapClient = {
+      ...inner,
+      submitAiPrompt: submitSpy,
+    };
+
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+
+    render(<App client={client} />);
+    const select = await screen.findByLabelText("思考の深さ");
+    expect(select).toHaveValue("medium");
+    await user.selectOptions(select, "high");
+    expect(select).toHaveValue("high");
+
+    const textarea = screen.getByLabelText("AIへの設計指示");
+    await user.type(textarea, "2階建てを提案して");
+    await user.keyboard("{Enter}");
+
+    await waitFor(() =>
+      expect(submitSpy).toHaveBeenCalledWith("2階建てを提案して", "high"),
+    );
   });
 });

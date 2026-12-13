@@ -7,8 +7,8 @@ pub use hap_ai::{
     AiWorkflowState, ChatTurn, CredentialError, CredentialStore, DEFAULT_MAX_RETRIES,
     DEFAULT_PROVIDER_TIMEOUT_SECS, DetachedAiInput, DetachedAiOutcome, InMemoryCredentialStore,
     LlmProvider, ManagedCredentialStore, OsKeyringCredentialStore, ProviderFactory, ProviderKind,
-    ProviderProfile, SecretRef, load_ai_settings, save_ai_settings, validate_cli_command,
-    validate_local_endpoint,
+    ProviderProfile, SecretRef, ThinkingEffort, load_ai_settings, save_ai_settings,
+    validate_cli_command, validate_local_endpoint,
 };
 use hap_engine::{ChangeSource, EngineError, PatchBatch, PatchEngine, PatchOp};
 use hap_estimator::{EstimateSummary, EstimatorError, estimate_project};
@@ -830,13 +830,26 @@ impl AppController {
         &mut self,
         prompt: String,
     ) -> Result<(PreparedAiExecution, AiCancelHandle), AppError> {
+        self.begin_ai_prompt_with_effort(prompt, ThinkingEffort::Medium)
+    }
+
+    pub fn begin_ai_prompt_with_effort(
+        &mut self,
+        prompt: String,
+        thinking_effort: ThinkingEffort,
+    ) -> Result<(PreparedAiExecution, AiCancelHandle), AppError> {
         let profile = self
             .ai_settings
             .active_profile()
             .ok_or(AppError::NoActiveAiProfile)?
             .clone();
         let provider = ProviderFactory::build(&profile, self.credential_store.clone())?;
-        self.begin_ai_prompt_with_provider(prompt, provider, profile.model_name)
+        self.begin_ai_prompt_with_provider_and_effort(
+            prompt,
+            provider,
+            profile.model_name,
+            thinking_effort,
+        )
     }
 
     /// テストおよび明示プロバイダ指定用の Stage 1 準備メソッド。
@@ -845,6 +858,22 @@ impl AppController {
         prompt: String,
         provider: Arc<dyn LlmProvider>,
         model_name: String,
+    ) -> Result<(PreparedAiExecution, AiCancelHandle), AppError> {
+        self.begin_ai_prompt_with_provider_and_effort(
+            prompt,
+            provider,
+            model_name,
+            ThinkingEffort::Medium,
+        )
+    }
+
+    /// テストおよび明示プロバイダ指定・思考深度指定用の Stage 1 準備メソッド。
+    pub fn begin_ai_prompt_with_provider_and_effort(
+        &mut self,
+        prompt: String,
+        provider: Arc<dyn LlmProvider>,
+        model_name: String,
+        thinking_effort: ThinkingEffort,
     ) -> Result<(PreparedAiExecution, AiCancelHandle), AppError> {
         if matches!(
             self.ai.state(),
@@ -862,9 +891,13 @@ impl AppController {
                 content: m.text.clone(),
             })
             .collect();
-        let input =
-            self.ai
-                .prepare_detached_run_with_history(&self.engine, model_name, &prompt, history);
+        let input = self.ai.prepare_detached_run_with_history_and_effort(
+            &self.engine,
+            model_name,
+            &prompt,
+            history,
+            thinking_effort,
+        );
         self.ai_chat_history.push(AiChatMessageRecord {
             id: FloorId::new_v4().to_string(),
             role: "user".to_string(),

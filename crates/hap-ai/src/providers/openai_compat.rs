@@ -9,7 +9,8 @@ use crate::providers::{
     propose_layout_patch_parameters_schema, resolve_api_key, validate_local_endpoint,
 };
 use crate::{
-    AiProviderError, CredentialStore, LlmProvider, LlmRequest, LlmResponse, SecretRef, TokenUsage,
+    AiProviderError, CredentialStore, LlmProvider, LlmRequest, LlmResponse, SecretRef,
+    ThinkingEffort, TokenUsage,
 };
 
 pub const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
@@ -140,7 +141,7 @@ impl LlmProvider for OpenAiCompatibleProvider {
             "content": format_user_payload(&request)
         }));
 
-        let payload = json!({
+        let mut payload = json!({
             "model": request.model_name,
             "messages": messages,
             "tools": [
@@ -171,9 +172,19 @@ impl LlmProvider for OpenAiCompatibleProvider {
             ],
             "tool_choice": "auto"
         });
+        if !self.local
+            && let Some(obj) = payload.as_object_mut()
+        {
+            let effort_str = match request.thinking_effort {
+                ThinkingEffort::Low => "low",
+                ThinkingEffort::Medium => "medium",
+                ThinkingEffort::High | ThinkingEffort::ExtraHigh => "high",
+            };
+            obj.insert("reasoning_effort".to_string(), json!(effort_str));
+        }
 
         let mut req_builder = self.client.post(&url).json(&payload);
-        if let Some(key) = api_key {
+        if let Some(ref key) = api_key {
             req_builder = req_builder.bearer_auth(key);
         }
 
@@ -182,14 +193,34 @@ impl LlmProvider for OpenAiCompatibleProvider {
             .await
             .map_err(|e| map_reqwest_error(e, &secrets, self.local))?;
 
-        let status = resp.status();
+        let mut status = resp.status();
         if self.local && status.is_redirection() {
             return Err(AiProviderError::NetworkBlockedForLocal);
         }
-        let body_text = resp
+        let mut body_text = resp
             .text()
             .await
             .map_err(|e| map_reqwest_error(e, &secrets, self.local))?;
+
+        if status.as_u16() == 400
+            && body_text.contains("reasoning_effort")
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.remove("reasoning_effort");
+            let mut retry_builder = self.client.post(&url).json(&payload);
+            if let Some(ref key) = api_key {
+                retry_builder = retry_builder.bearer_auth(key);
+            }
+            let retry_resp = retry_builder
+                .send()
+                .await
+                .map_err(|e| map_reqwest_error(e, &secrets, self.local))?;
+            status = retry_resp.status();
+            body_text = retry_resp
+                .text()
+                .await
+                .map_err(|e| map_reqwest_error(e, &secrets, self.local))?;
+        }
 
         if !status.is_success() {
             return Err(map_http_status_error(status, &body_text, &secrets));

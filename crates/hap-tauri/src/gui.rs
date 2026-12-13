@@ -98,6 +98,7 @@ pub async fn submit_ai_prompt(
     app: tauri::AppHandle,
     state: tauri::State<'_, GuiAppState>,
     prompt: String,
+    thinking_effort: Option<hap_app_api::ThinkingEffort>,
 ) -> Result<TauriDispatchResponse, String> {
     // Stage 1: active_cancel ロック確認のうえ短時間ロックで実行コンテキストを準備し即ロック解放
     let prepared = {
@@ -109,7 +110,9 @@ pub async fn submit_ai_prompt(
             .controller
             .lock()
             .map_err(|_| "controller lock poisoned".to_string())?;
-        let (prepared, cancel_handle) = guard.begin_ai_prompt(prompt).map_err(|e| e.to_string())?;
+        let (prepared, cancel_handle) = guard
+            .begin_ai_prompt_with_effort(prompt, thinking_effort.unwrap_or_default())
+            .map_err(|e| e.to_string())?;
         let run_id = prepared.run_id().to_string();
         *cancel_guard = Some((run_id, cancel_handle));
         prepared

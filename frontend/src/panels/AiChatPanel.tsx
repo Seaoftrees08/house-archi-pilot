@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from "react";
-import type { QuestionCard, ViewModel } from "../api/types";
+import type { QuestionCard, ThinkingEffort, ViewModel } from "../api/types";
 import { useUiStore } from "../store/uiStore";
 import { AiDiffPreviewCard } from "./AiDiffPreviewCard";
 
@@ -25,6 +25,8 @@ interface AiChatPanelProps {
   ) => void;
   onRejectProposal: (runId: string) => void;
   onOpenSettings: () => void;
+  thinkingEffort?: ThinkingEffort;
+  onChangeThinkingEffort?: (effort: ThinkingEffort) => void;
 }
 
 const QUICK_PROMPTS = [
@@ -103,6 +105,8 @@ export function AiChatPanel({
   onApproveProposal,
   onRejectProposal,
   onOpenSettings,
+  thinkingEffort = "medium",
+  onChangeThinkingEffort,
 }: AiChatPanelProps) {
   const [prompt, setPrompt] = useState("");
   const [selectedAnswers, setSelectedAnswers] = useState<
@@ -404,19 +408,37 @@ export function AiChatPanel({
             }
           }}
         />
-        {aiBusy ? (
-          <button
-            type="button"
-            className="ai-stop-btn"
-            onClick={onCancelPrompt}
-          >
-            ■ 生成を停止
-          </button>
-        ) : (
-          <button type="submit" disabled={prompt.trim().length === 0}>
-            AI提案を生成
-          </button>
-        )}
+        <div className="ai-prompt-footer">
+          <div className="ai-effort-wrap">
+            <select
+              aria-label="思考の深さ"
+              className="ai-effort-select"
+              value={thinkingEffort}
+              disabled={aiBusy}
+              onChange={(e) =>
+                onChangeThinkingEffort?.(e.target.value as ThinkingEffort)
+              }
+            >
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+              <option value="extra_high">Extra High</option>
+            </select>
+          </div>
+          {aiBusy ? (
+            <button
+              type="button"
+              className="ai-stop-btn"
+              onClick={onCancelPrompt}
+            >
+              ■ 生成を停止
+            </button>
+          ) : (
+            <button type="submit" disabled={prompt.trim().length === 0}>
+              AI提案を生成
+            </button>
+          )}
+        </div>
       </form>
     </div>
   );

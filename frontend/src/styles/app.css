@@ -726,6 +726,33 @@ dialog.modal-dialog::backdrop {
   font-size: 13.5px;
 }
 
+.ai-prompt-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ai-effort-wrap {
+  display: flex;
+  align-items: center;
+}
+
+.ai-effort-select {
+  background: #252526;
+  color: #cccccc;
+  border: 1px solid #3c3c3c;
+  border-radius: 4px;
+  padding: 4px 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ai-effort-select:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .site-table-wrap {
   overflow-x: auto;
   max-width: 100%;

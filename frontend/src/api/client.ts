@@ -7,6 +7,7 @@ import type {
   ModuleGrid,
   SecretRef,
   TauriDispatchResponse,
+  ThinkingEffort,
   UiCommand,
   ViewModel,
 } from "./types";
@@ -14,7 +15,10 @@ import type {
 export interface HapClient {
   getViewModel(): Promise<ViewModel>;
   dispatchCommand(command: UiCommand): Promise<TauriDispatchResponse>;
-  submitAiPrompt(prompt: string): Promise<TauriDispatchResponse>;
+  submitAiPrompt(
+    prompt: string,
+    thinkingEffort?: ThinkingEffort,
+  ): Promise<TauriDispatchResponse>;
   cancelAiPrompt(): Promise<boolean>;
   getAiSettings(): Promise<AiSettingsViewDto>;
   updateAiSettings(settings: AiSettings): Promise<AiSettingsViewDto>;
@@ -37,8 +41,11 @@ export function createTauriClient(): HapClient {
     getViewModel: () => invoke<ViewModel>("get_view_model"),
     dispatchCommand: (command) =>
       invoke<TauriDispatchResponse>("dispatch_command", { command }),
-    submitAiPrompt: (prompt) =>
-      invoke<TauriDispatchResponse>("submit_ai_prompt", { prompt }),
+    submitAiPrompt: (prompt, thinkingEffort) =>
+      invoke<TauriDispatchResponse>("submit_ai_prompt", {
+        prompt,
+        thinking_effort: thinkingEffort ?? "medium",
+      }),
     cancelAiPrompt: () => invoke<boolean>("cancel_ai_prompt"),
     getAiSettings: () => invoke<AiSettingsViewDto>("get_ai_settings"),
     updateAiSettings: (settings) =>

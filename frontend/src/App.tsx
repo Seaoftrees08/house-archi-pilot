@@ -37,6 +37,8 @@ export function App({ client: providedClient }: AppProps) {
   const [aiBusy, setAiBusy] = useState(false);
   const [proposalBusy, setProposalBusy] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [thinkingEffort, setThinkingEffort] =
+    useState<import("./api/types").ThinkingEffort>("medium");
   const vmSeqRef = useRef(0);
   const mountedRef = useRef(true);
 
@@ -189,7 +191,7 @@ export function App({ client: providedClient }: AppProps) {
       setAiBusy(true);
       setAiError(null);
       try {
-        const resp = await client.submitAiPrompt(prompt);
+        const resp = await client.submitAiPrompt(prompt, thinkingEffort);
         applyLatestViewModel(resp.view_model, seq);
       } catch (err) {
         if (mountedRef.current) {
@@ -202,7 +204,7 @@ export function App({ client: providedClient }: AppProps) {
         }
       }
     },
-    [applyLatestViewModel, clearAiProgressSteps, client],
+    [applyLatestViewModel, clearAiProgressSteps, client, thinkingEffort],
   );
 
   const handleCancelAiPrompt = useCallback(async () => {
@@ -604,6 +606,8 @@ export function App({ client: providedClient }: AppProps) {
                 onApplyHumanPatch={(b) => void handleApplyHumanPatch(b)}
                 onSetLock={(t, l) => void handleSetLock(t, l)}
                 onOpenSettings={() => setSettingsOpen(true)}
+                thinkingEffort={thinkingEffort}
+                onChangeThinkingEffort={setThinkingEffort}
               />
             </div>
           </>

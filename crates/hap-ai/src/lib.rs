@@ -334,6 +334,17 @@ pub struct ChatTurn {
     pub content: String,
 }
 
+/// AIモデルの思考の深さ（Reasoning / Thinking effort）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThinkingEffort {
+    Low,
+    #[default]
+    Medium,
+    High,
+    ExtraHigh,
+}
+
 /// LLM リクエストペイロード（秘密情報は一切含めない）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -346,6 +357,8 @@ pub struct LlmRequest {
     pub attempt: u8,
     #[serde(default)]
     pub conversation_history: Vec<ChatTurn>,
+    #[serde(default)]
+    pub thinking_effort: ThinkingEffort,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -597,6 +610,24 @@ impl AiOrchestrator {
         user_prompt: &str,
         conversation_history: Vec<ChatTurn>,
     ) -> DetachedAiInput {
+        self.prepare_detached_run_with_history_and_effort(
+            engine,
+            model_name,
+            user_prompt,
+            conversation_history,
+            ThinkingEffort::Medium,
+        )
+    }
+
+    /// 会話履歴と思考深度付きでロック外非同期 AI 実行を準備する（直近最大 10 ターンに制限）。
+    pub fn prepare_detached_run_with_history_and_effort(
+        &mut self,
+        engine: &PatchEngine,
+        model_name: impl Into<String>,
+        user_prompt: &str,
+        conversation_history: Vec<ChatTurn>,
+        thinking_effort: ThinkingEffort,
+    ) -> DetachedAiInput {
         let run_id = Uuid::new_v4().to_string();
         let secrets = self.credential_store.all_secret_values();
         let (context_str, safe_prompt) =
@@ -622,6 +653,7 @@ impl AiOrchestrator {
             secrets,
             max_retries: self.max_retries,
             conversation_history: trimmed_history,
+            thinking_effort,
         }
     }
 
@@ -807,6 +839,7 @@ pub struct DetachedAiInput {
     pub secrets: Vec<String>,
     pub max_retries: u8,
     pub conversation_history: Vec<ChatTurn>,
+    pub thinking_effort: ThinkingEffort,
 }
 
 /// ロック外で実行された AI ループのリアルタイム進捗イベント。
@@ -964,6 +997,8 @@ fn core_v2_system_instruction() -> &'static str {
         "  * Avoid duplicate walls on identical endpoints.\n",
         "  * Ensure opening.wall_id references an existing/added wall.\n",
         "  * Rooms on the same floor MUST NOT overlap (ROOM-001).\n",
+        "  * Doors (OPEN-004): hinged_door/double_door have a 90-deg swing arc of radius=width starting at offset_from_start; NEVER place them at wall corners (keep >=150mm from intersecting walls at start/end), NEVER swing into perpendicular walls or stair.footprint (flip swing_side left/right or swing_direction push/pull to swing into open room space). sliding_door sweeps [offset+width..offset+2*width] (or [offset-width..offset] for slide_negative), so keep that slide pocket clear of intersecting walls/stairs. window/fixed_window have no swing arc.\n",
+        "  * Alignment (STRUCT-001): On 2F, align exterior/load-bearing walls directly above 1F walls when possible.\n",
         "  * Stairs (STRUCT-003): stair.from_floor != stair.to_floor. You MUST add a void room (is_void: true, kind: \"void\") on stair.to_floor whose polygon covers the ENTIRE stair.footprint, AND ensure NO non-void room (is_void: false) on stair.to_floor overlaps that stair/void polygon (collision=true fails STRUCT-003)."
     )
 }
@@ -1094,6 +1129,7 @@ async fn execute_ai_attempts(
             feedback_diagnostics: feedback.clone(),
             attempt,
             conversation_history: input.conversation_history.clone(),
+            thinking_effort: input.thinking_effort,
         };
 
         let resp_res = match cancel_rx.as_mut() {
@@ -1452,11 +1488,7 @@ async fn execute_ai_attempts(
                             input.max_retries + 1
                         ),
                     );
-                    let mut hint = safe_diag;
-                    if hint.contains("STRUCT-003") {
-                        hint.push_str(" Hint: On stair.to_floor, ensure a void room (is_void:true, kind:\"void\") covers the entire stair.footprint AND no non-void room overlaps it.");
-                    }
-                    feedback = Some(hint);
+                    feedback = Some(append_validation_retry_hints(safe_diag));
                     continue;
                 }
                 return DetachedAiOutcome {
@@ -1491,6 +1523,20 @@ async fn execute_ai_attempts(
     }
 
     make_cancelled(tool_calls, retries_used, validation_reports, total_usage)
+}
+
+fn append_validation_retry_hints(mut hint: String) -> String {
+    if hint.contains("STRUCT-003") {
+        hint.push_str(
+            " Hint(STRUCT-003): On stair.to_floor, ensure a void room (is_void:true, kind:\"void\") covers the entire stair.footprint AND no non-void room overlaps it.",
+        );
+    }
+    if hint.contains("OPEN-004") {
+        hint.push_str(
+            " Hint(OPEN-004): Door sweep interferes with a wall/stair/door. Move offset_from_start >=150mm away from wall ends/corners, flip swing_side (left<->right) or swing_direction (push<->pull) away from stairs/perpendicular walls, or use sliding_door with clear pocket space along the wall.",
+        );
+    }
+    hint
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1630,6 +1676,7 @@ async fn execute_orchestrated_plan(
                 feedback_diagnostics: step_feedback.clone(),
                 attempt: step_attempt,
                 conversation_history: input.conversation_history.clone(),
+                thinking_effort: input.thinking_effort,
             };
 
             let resp_res = match cancel_rx.as_mut() {
@@ -1759,11 +1806,7 @@ async fn execute_orchestrated_plan(
                                 input.max_retries + 1
                             ),
                         );
-                        let mut hint = safe_diag;
-                        if hint.contains("STRUCT-003") {
-                            hint.push_str(" Hint: On stair.to_floor, ensure a void room (is_void:true, kind:\"void\") covers the entire stair.footprint AND no non-void room overlaps it.");
-                        }
-                        step_feedback = Some(hint);
+                        step_feedback = Some(append_validation_retry_hints(safe_diag));
                         continue;
                     }
                     return make_escalated(

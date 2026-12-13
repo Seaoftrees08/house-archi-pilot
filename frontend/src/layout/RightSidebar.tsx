@@ -1,4 +1,9 @@
-import type { LockTarget, PatchBatch, ViewModel } from "../api/types";
+import type {
+  LockTarget,
+  PatchBatch,
+  ThinkingEffort,
+  ViewModel,
+} from "../api/types";
 import { AiChatPanel } from "../panels/AiChatPanel";
 import { PropertiesPanel } from "../panels/PropertiesPanel";
 import { useUiStore } from "../store/uiStore";
@@ -19,6 +24,8 @@ interface RightSidebarProps {
   onApplyHumanPatch: (batch: PatchBatch) => void;
   onSetLock: (target: LockTarget, locked: boolean) => void;
   onOpenSettings: () => void;
+  thinkingEffort?: ThinkingEffort;
+  onChangeThinkingEffort?: (effort: ThinkingEffort) => void;
 }
 
 export function RightSidebar({
@@ -33,6 +40,8 @@ export function RightSidebar({
   onApplyHumanPatch,
   onSetLock,
   onOpenSettings,
+  thinkingEffort,
+  onChangeThinkingEffort,
 }: RightSidebarProps) {
   const rightSidebarTab = useUiStore((s) => s.rightSidebarTab);
   const setRightSidebarTab = useUiStore((s) => s.setRightSidebarTab);
@@ -83,6 +92,8 @@ export function RightSidebar({
             onApproveProposal={onApproveProposal}
             onRejectProposal={onRejectProposal}
             onOpenSettings={onOpenSettings}
+            thinkingEffort={thinkingEffort}
+            onChangeThinkingEffort={onChangeThinkingEffort}
           />
         ) : (
           <PropertiesPanel

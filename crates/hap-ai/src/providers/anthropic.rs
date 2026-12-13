@@ -9,7 +9,8 @@ use crate::providers::{
     plan_layout_steps_parameters_schema, propose_layout_patch_parameters_schema, resolve_api_key,
 };
 use crate::{
-    AiProviderError, CredentialStore, LlmProvider, LlmRequest, LlmResponse, SecretRef, TokenUsage,
+    AiProviderError, CredentialStore, LlmProvider, LlmRequest, LlmResponse, SecretRef,
+    ThinkingEffort, TokenUsage,
 };
 
 pub const DEFAULT_ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com/v1";
@@ -75,9 +76,19 @@ impl LlmProvider for AnthropicProvider {
                 })
                 .collect();
 
-        let payload = json!({
+        let budget_tokens: u64 = match request.thinking_effort {
+            ThinkingEffort::Low => 1024,
+            ThinkingEffort::Medium => 4096,
+            ThinkingEffort::High => 10240,
+            ThinkingEffort::ExtraHigh => 20480,
+        };
+        let mut payload = json!({
             "model": request.model_name,
-            "max_tokens": 4096,
+            "max_tokens": budget_tokens + 4096,
+            "thinking": {
+                "type": "enabled",
+                "budget_tokens": budget_tokens
+            },
             "system": request.system_instruction,
             "messages": messages,
             "tools": [
@@ -105,18 +116,40 @@ impl LlmProvider for AnthropicProvider {
         let resp = self
             .client
             .post(&url)
-            .header("x-api-key", api_key)
+            .header("x-api-key", &api_key)
             .header("anthropic-version", ANTHROPIC_VERSION)
             .json(&payload)
             .send()
             .await
             .map_err(|e| map_reqwest_error(e, &secrets, false))?;
 
-        let status = resp.status();
-        let body_text = resp
+        let mut status = resp.status();
+        let mut body_text = resp
             .text()
             .await
             .map_err(|e| map_reqwest_error(e, &secrets, false))?;
+
+        if status.as_u16() == 400
+            && body_text.contains("thinking")
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.remove("thinking");
+            obj.insert("max_tokens".to_string(), json!(4096));
+            let retry_resp = self
+                .client
+                .post(&url)
+                .header("x-api-key", &api_key)
+                .header("anthropic-version", ANTHROPIC_VERSION)
+                .json(&payload)
+                .send()
+                .await
+                .map_err(|e| map_reqwest_error(e, &secrets, false))?;
+            status = retry_resp.status();
+            body_text = retry_resp
+                .text()
+                .await
+                .map_err(|e| map_reqwest_error(e, &secrets, false))?;
+        }
 
         if !status.is_success() {
             return Err(map_http_status_error(status, &body_text, &secrets));

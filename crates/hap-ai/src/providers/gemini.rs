@@ -9,7 +9,8 @@ use crate::providers::{
     plan_layout_steps_parameters_schema, propose_layout_patch_parameters_schema, resolve_api_key,
 };
 use crate::{
-    AiProviderError, CredentialStore, LlmProvider, LlmRequest, LlmResponse, SecretRef, TokenUsage,
+    AiProviderError, CredentialStore, LlmProvider, LlmRequest, LlmResponse, SecretRef,
+    ThinkingEffort, TokenUsage,
 };
 
 pub const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com";
@@ -96,13 +97,24 @@ impl LlmProvider for GeminiProvider {
                 })
                 .collect();
 
-        let payload = json!({
+        let thinking_budget: u64 = match request.thinking_effort {
+            ThinkingEffort::Low => 1024,
+            ThinkingEffort::Medium => 4096,
+            ThinkingEffort::High => 12288,
+            ThinkingEffort::ExtraHigh => 24576,
+        };
+        let mut payload = json!({
             "systemInstruction": {
                 "parts": [
                     { "text": request.system_instruction }
                 ]
             },
             "contents": contents,
+            "generationConfig": {
+                "thinkingConfig": {
+                    "thinkingBudget": thinking_budget
+                }
+            },
             "tools": [
                 {
                     "functionDeclarations": [
@@ -134,17 +146,37 @@ impl LlmProvider for GeminiProvider {
         let resp = self
             .client
             .post(&url)
-            .header("x-goog-api-key", api_key)
+            .header("x-goog-api-key", &api_key)
             .json(&payload)
             .send()
             .await
             .map_err(|e| map_reqwest_error(e, &secrets, false))?;
 
-        let status = resp.status();
-        let body_text = resp
+        let mut status = resp.status();
+        let mut body_text = resp
             .text()
             .await
             .map_err(|e| map_reqwest_error(e, &secrets, false))?;
+
+        if status.as_u16() == 400
+            && (body_text.contains("thinkingConfig") || body_text.contains("thinkingBudget"))
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.remove("generationConfig");
+            let retry_resp = self
+                .client
+                .post(&url)
+                .header("x-goog-api-key", &api_key)
+                .json(&payload)
+                .send()
+                .await
+                .map_err(|e| map_reqwest_error(e, &secrets, false))?;
+            status = retry_resp.status();
+            body_text = retry_resp
+                .text()
+                .await
+                .map_err(|e| map_reqwest_error(e, &secrets, false))?;
+        }
 
         if !status.is_success() {
             return Err(map_http_status_error(status, &body_text, &secrets));

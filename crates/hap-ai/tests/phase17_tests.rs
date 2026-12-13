@@ -419,3 +419,13 @@ async fn plan_layout_steps_orchestrates_steps_sequentially_and_aggregates_pendin
     }
     assert!(stages.iter().any(|s| s == "planning_step"));
 }
+
+#[test]
+fn thinking_effort_defaults_to_medium_and_roundtrips() {
+    let effort = hap_ai::ThinkingEffort::default();
+    assert_eq!(effort, hap_ai::ThinkingEffort::Medium);
+    let json = serde_json::to_string(&hap_ai::ThinkingEffort::ExtraHigh).unwrap();
+    assert_eq!(json, "\"extra_high\"");
+    let decoded: hap_ai::ThinkingEffort = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded, hap_ai::ThinkingEffort::ExtraHigh);
+}

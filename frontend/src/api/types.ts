@@ -262,6 +262,8 @@ export interface ProviderProfile {
   timeout_secs: number;
 }
 
+export type ThinkingEffort = "low" | "medium" | "high" | "extra_high";
+
 export interface AiSettings {
   active_profile_id: string | null;
   profiles: ProviderProfile[];
