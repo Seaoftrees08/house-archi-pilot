@@ -169,7 +169,7 @@ fn point2_schema() -> Value {
 fn room_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["id", "name", "kind", "polygon", "ceiling_height_override", "is_void", "finish_ref_id", "notes"],
+        "required": ["id", "name", "kind", "polygon", "is_void", "notes"],
         "properties": {
             "id": { "type": "string", "description": "Room UUID v4" },
             "name": { "type": "string" },
@@ -182,9 +182,9 @@ fn room_schema() -> Value {
                 "description": "CCW vertices in mm",
                 "items": point2_schema()
             },
-            "ceiling_height_override": { "type": "integer", "description": "Optional integer mm or null" },
+            "ceiling_height_override": { "type": "integer", "description": "Optional integer mm (omit when unset)" },
             "is_void": { "type": "boolean" },
-            "finish_ref_id": { "type": "string", "description": "Optional UUID or null" },
+            "finish_ref_id": { "type": "string", "description": "Optional UUID (omit when unset)" },
             "notes": { "type": "string" }
         }
     })
@@ -193,7 +193,7 @@ fn room_schema() -> Value {
 fn wall_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["id", "start", "end", "thickness", "height", "role", "is_load_bearing", "material_ref_id"],
+        "required": ["id", "start", "end", "thickness", "height", "role", "is_load_bearing"],
         "properties": {
             "id": { "type": "string", "description": "Wall UUID v4" },
             "start": point2_schema(),
@@ -202,7 +202,7 @@ fn wall_schema() -> Value {
             "height": { "type": "integer", "description": "Wall height in mm (e.g. 2900)" },
             "role": { "type": "string", "enum": ["exterior", "interior_partition"] },
             "is_load_bearing": { "type": "boolean" },
-            "material_ref_id": { "type": "string", "description": "Optional UUID or null" }
+            "material_ref_id": { "type": "string", "description": "Optional UUID (omit when unset)" }
         }
     })
 }
@@ -302,14 +302,14 @@ fn site_schema() -> Value {
             },
             "regulations": {
                 "type": "object",
-                "required": ["building_coverage_limit_percent", "floor_area_ratio_limit_percent", "max_height", "north_slant"],
+                "required": ["building_coverage_limit_percent", "floor_area_ratio_limit_percent"],
                 "properties": {
                     "building_coverage_limit_percent": { "type": "number" },
                     "floor_area_ratio_limit_percent": { "type": "number" },
-                    "max_height": { "type": "integer", "description": "Optional integer mm or null" },
+                    "max_height": { "type": "integer", "description": "Optional integer mm (omit when unset)" },
                     "north_slant": {
                         "type": "object",
-                        "description": "Optional SlantLimit or null",
+                        "description": "Optional SlantLimit (omit when unset)",
                         "required": ["setback_height", "slope_ratio"],
                         "properties": {
                             "setback_height": { "type": "integer" },
@@ -325,13 +325,13 @@ fn site_schema() -> Value {
 fn roof_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["kind", "pitch_ratio_tenths", "eaves_overhang", "ridge_elevation", "material_ref_id"],
+        "required": ["kind", "pitch_ratio_tenths", "eaves_overhang", "ridge_elevation"],
         "properties": {
             "kind": { "type": "string", "enum": ["gable", "hip", "shed", "flat"] },
             "pitch_ratio_tenths": { "type": "integer" },
             "eaves_overhang": { "type": "integer" },
             "ridge_elevation": { "type": "integer" },
-            "material_ref_id": { "type": "string", "description": "Optional UUID or null" }
+            "material_ref_id": { "type": "string", "description": "Optional UUID (omit when unset)" }
         }
     })
 }

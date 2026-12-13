@@ -179,3 +179,79 @@ fn review_fix_schema_has_no_empty_object_and_history_alternates() {
     assert_eq!(normalized[2].role, "user");
     assert_eq!(normalized[2].content, "u3_failed\n\nu4_current");
 }
+
+#[test]
+fn review_fix_optional_fields_not_required_and_deserialize_when_omitted() {
+    let schema = hap_ai::providers::propose_layout_patch_parameters_schema();
+    let op_props = schema
+        .pointer("/properties/patches/items/properties")
+        .unwrap();
+
+    for (path, forbidden) in [
+        (
+            "/room/required",
+            &["ceiling_height_override", "finish_ref_id"][..],
+        ),
+        ("/wall/required", &["material_ref_id"][..]),
+        ("/roof/required", &["material_ref_id"][..]),
+        (
+            "/site/properties/regulations/required",
+            &["max_height", "north_slant"][..],
+        ),
+    ] {
+        let req = op_props
+            .pointer(path)
+            .and_then(|v| v.as_array())
+            .expect("required array");
+        for field in forbidden {
+            assert!(
+                !req.iter().any(|r| r.as_str() == Some(*field)),
+                "optional field {field} must not be in {path}"
+            );
+        }
+    }
+
+    let raw = r#"{
+        "patches": [
+            {
+                "op": "add_room",
+                "floor_id": "00000000-0000-4000-8000-000000000001",
+                "room": {
+                    "id": "00000000-0000-4000-8000-000000000010",
+                    "name": "LDK",
+                    "kind": "living",
+                    "polygon": [{"x":0,"y":0},{"x":3640,"y":0},{"x":3640,"y":3640},{"x":0,"y":3640}],
+                    "is_void": false,
+                    "notes": ""
+                }
+            },
+            {
+                "op": "add_wall",
+                "floor_id": "00000000-0000-4000-8000-000000000001",
+                "wall": {
+                    "id": "00000000-0000-4000-8000-000000000020",
+                    "start": {"x":0,"y":0},
+                    "end": {"x":3640,"y":0},
+                    "thickness": 120,
+                    "height": 2900,
+                    "role": "exterior",
+                    "is_load_bearing": true
+                }
+            },
+            {
+                "op": "update_roof",
+                "roof": {
+                    "kind": "gable",
+                    "pitch_ratio_tenths": 35,
+                    "eaves_overhang": 600,
+                    "ridge_elevation": 7500
+                }
+            }
+        ],
+        "idempotency_key": "omit-opt-test",
+        "rationale": "optional fields omitted"
+    }"#;
+    let parsed: hap_ai::ProposeLayoutPatchArgs =
+        serde_json::from_str(raw).expect("deserialize with omitted Option<T> fields");
+    assert_eq!(parsed.patches.len(), 3);
+}
