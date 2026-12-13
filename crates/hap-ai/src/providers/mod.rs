@@ -45,7 +45,7 @@ pub(crate) fn build_http_client(
     local_only: bool,
 ) -> Result<reqwest::Client, AiProviderError> {
     let mut builder =
-        reqwest::Client::builder().timeout(Duration::from_secs(timeout_secs.clamp(1, 300)));
+        reqwest::Client::builder().timeout(Duration::from_secs(timeout_secs.clamp(1, 600)));
     if local_only {
         builder = builder
             .redirect(reqwest::redirect::Policy::none())
@@ -494,19 +494,24 @@ impl ProviderFactory {
         profile: &ProviderProfile,
         credentials: Arc<dyn CredentialStore>,
     ) -> Result<Arc<dyn LlmProvider>, AiProviderError> {
+        let effective_timeout_secs = if profile.timeout_secs == 60 {
+            crate::DEFAULT_PROVIDER_TIMEOUT_SECS
+        } else {
+            profile.timeout_secs
+        };
         match profile.kind {
             ProviderKind::OpenAi => Ok(Arc::new(OpenAiCompatibleProvider::openai(
                 profile.id.clone(),
                 profile.endpoint_url.clone(),
                 profile.secret_ref.clone(),
-                profile.timeout_secs,
+                effective_timeout_secs,
                 credentials,
             )?)),
             ProviderKind::OpenRouter => Ok(Arc::new(OpenAiCompatibleProvider::openrouter(
                 profile.id.clone(),
                 profile.endpoint_url.clone(),
                 profile.secret_ref.clone(),
-                profile.timeout_secs,
+                effective_timeout_secs,
                 credentials,
             )?)),
             ProviderKind::LocalLlm => {
@@ -517,7 +522,7 @@ impl ProviderFactory {
                     profile.id.clone(),
                     endpoint,
                     profile.secret_ref.clone(),
-                    profile.timeout_secs,
+                    effective_timeout_secs,
                     credentials,
                 )?))
             }
@@ -525,14 +530,14 @@ impl ProviderFactory {
                 profile.id.clone(),
                 profile.endpoint_url.clone(),
                 profile.secret_ref.clone(),
-                profile.timeout_secs,
+                effective_timeout_secs,
                 credentials,
             )?)),
             ProviderKind::Gemini => Ok(Arc::new(GeminiProvider::new(
                 profile.id.clone(),
                 profile.endpoint_url.clone(),
                 profile.secret_ref.clone(),
-                profile.timeout_secs,
+                effective_timeout_secs,
                 credentials,
             )?)),
             ProviderKind::Cli => {
@@ -543,7 +548,7 @@ impl ProviderFactory {
                     profile.id.clone(),
                     cmd,
                     profile.cli_args.clone(),
-                    profile.timeout_secs,
+                    effective_timeout_secs,
                     credentials,
                 )?))
             }

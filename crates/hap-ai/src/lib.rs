@@ -1212,6 +1212,21 @@ async fn execute_ai_attempts(
             Ok(r) => r,
             Err(err) => {
                 let msg = sanitize_secrets(&err.to_string(), &input.secrets);
+                if matches!(err, AiProviderError::Timeout) && attempt < input.max_retries {
+                    retries_used += 1;
+                    emit_progress(
+                        attempt,
+                        "retrying",
+                        format!(
+                            "試行 {}/{}: 応答がタイムアウトしたため再試行中 ({}/{})...",
+                            attempt + 1,
+                            input.max_retries + 1,
+                            attempt + 2,
+                            input.max_retries + 1
+                        ),
+                    );
+                    continue;
+                }
                 return DetachedAiOutcome {
                     run_id: input.run_id.clone(),
                     base_revision: input.base_revision,
@@ -2051,6 +2066,25 @@ async fn execute_orchestrated_plan(
                 Ok(r) => r,
                 Err(err) => {
                     let msg = sanitize_secrets(&err.to_string(), &input.secrets);
+                    if matches!(err, AiProviderError::Timeout)
+                        && zero_progress_failures < input.max_retries
+                        && turn < max_total_turns
+                    {
+                        zero_progress_failures += 1;
+                        retries_used += 1;
+                        emit_progress(
+                            zero_progress_failures - 1,
+                            "retrying",
+                            format!(
+                                "ステップ {}/{} (試行 {}/{}): 応答タイムアウトのため再試行中...",
+                                idx + 1,
+                                total_steps,
+                                zero_progress_failures,
+                                input.max_retries + 1
+                            ),
+                        );
+                        continue;
+                    }
                     return make_escalated(
                         input,
                         provider,

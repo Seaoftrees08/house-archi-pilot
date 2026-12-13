@@ -37,7 +37,7 @@ impl CliSubprocessProvider {
             provider_id: provider_id.into(),
             cli_command,
             cli_args,
-            timeout_secs: timeout_secs.clamp(1, 300),
+            timeout_secs: timeout_secs.clamp(1, 600),
             credentials,
         })
     }
