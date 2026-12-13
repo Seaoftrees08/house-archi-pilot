@@ -341,9 +341,19 @@ export function AiChatPanel({
             }
           }}
         />
-        <button type="submit" disabled={aiBusy || prompt.trim().length === 0}>
-          {aiBusy ? "生成中..." : "AI提案を生成"}
-        </button>
+        {aiBusy ? (
+          <button
+            type="button"
+            className="ai-stop-btn"
+            onClick={onCancelPrompt}
+          >
+            ■ 生成を停止
+          </button>
+        ) : (
+          <button type="submit" disabled={prompt.trim().length === 0}>
+            AI提案を生成
+          </button>
+        )}
       </form>
     </div>
   );
@@ -384,6 +394,16 @@ function QuestionCardsWidget({
   const optionsWithFallback = q.options.some((o) => o.label.includes("おまかせ"))
     ? q.options
     : [...q.options, { label: "おまかせ", description: null }];
+
+  const unansweredIndices = questions
+    .map((item, idx) =>
+      (selections[item.id]?.length ?? 0) > 0 ||
+      (customInputs[item.id] ?? "").trim().length > 0
+        ? -1
+        : idx,
+    )
+    .filter((idx) => idx >= 0);
+  const allAnswered = unansweredIndices.length === 0;
 
   return (
     <div className="question-cards" aria-label="AIからの選択質問">
@@ -457,8 +477,10 @@ function QuestionCardsWidget({
               e.preventDefault();
               if (safePage + 1 < questions.length) {
                 onPageChange(safePage + 1);
-              } else {
+              } else if (allAnswered) {
                 onSubmitAll();
+              } else if (unansweredIndices.length > 0) {
+                onPageChange(unansweredIndices[0]);
               }
             }
           }}
@@ -467,13 +489,24 @@ function QuestionCardsWidget({
 
       {(!isSingleInstant || customVal.trim().length > 0) && (
         <div className="question-card-footer">
+          {!allAnswered && unansweredIndices.length > 0 && (
+            <button
+              type="button"
+              className="question-jump-btn"
+              onClick={() => onPageChange(unansweredIndices[0])}
+            >
+              未回答へ ({unansweredIndices[0] + 1}/{questions.length})
+            </button>
+          )}
           <button
             type="button"
             className="question-submit-btn"
-            disabled={disabled}
+            disabled={disabled || !allAnswered}
             onClick={onSubmitAll}
           >
-            選択した回答を送信
+            {allAnswered
+              ? "選択した回答を送信"
+              : `選択した回答を送信 (残り${unansweredIndices.length}問)`}
           </button>
         </div>
       )}

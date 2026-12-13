@@ -243,11 +243,21 @@ describe("Phase 17: AIチャットUI・Layer 8建具/複数階プレビュー", 
       expect(submitSpy).toHaveBeenCalledWith("建物の階数: 2階建て"),
     );
 
-    // 複数質問は 1/2 のみが表示され、「一体型」をクリックすると自動で 2/2 へページ送りされる
+    // 複数質問は 1/2 のみが表示され、未回答がある間は送信ボタンが disabled
     expect(screen.getByText("1 / 2")).toBeInTheDocument();
+    const incompleteSubmit = screen.getByRole("button", {
+      name: /選択した回答を送信 \(残り2問\)/,
+    });
+    expect(incompleteSubmit).toBeDisabled();
+
+    // 「一体型」をクリックすると自動で 2/2 へページ送りされる（まだ残り1問なので disabled）
     await user.click(screen.getByRole("button", { name: /一体型/ }));
     expect(screen.getByText("2 / 2")).toBeInTheDocument();
-    // 2問目では自由入力を使ってみる
+    expect(
+      screen.getByRole("button", { name: /選択した回答を送信 \(残り1問\)/ }),
+    ).toBeDisabled();
+
+    // 2問目では自由入力を使ってみると全問回答済みになり送信できる
     const customInput = screen.getByLabelText("ベランダ階の自由入力");
     await user.type(customInput, "1階ウッドデッキ");
     await user.click(
@@ -258,5 +268,43 @@ describe("Phase 17: AIチャットUI・Layer 8建具/複数階プレビュー", 
         "- LDKのスタイル: 一体型\n- ベランダ階: 1階ウッドデッキ",
       ),
     );
+  });
+
+  it("生成中は送信ボタンが [■ 生成を停止] に切り替わり cancelAiPrompt を呼べる", async () => {
+    const user = userEvent.setup();
+    const inner = createInMemoryMockClient();
+    let resolvePrompt!: () => void;
+    const pendingPromise = new Promise<void>((r) => {
+      resolvePrompt = r;
+    });
+    const cancelSpy = vi.fn(async () => {
+      resolvePrompt();
+      return true;
+    });
+    const client: HapClient = {
+      ...inner,
+      async submitAiPrompt() {
+        await pendingPromise;
+        return inner.submitAiPrompt("ok");
+      },
+      cancelAiPrompt: cancelSpy,
+    };
+
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+
+    render(<App client={client} />);
+    const textarea = await screen.findByLabelText("AIへの設計指示");
+    await user.type(textarea, "間取りを提案して");
+    await user.keyboard("{Enter}");
+
+    const stopBtn = await screen.findByRole("button", { name: "■ 生成を停止" });
+    await user.click(stopBtn);
+    await waitFor(() => expect(cancelSpy).toHaveBeenCalledTimes(1));
   });
 });
