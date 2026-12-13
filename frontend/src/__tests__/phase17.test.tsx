@@ -237,20 +237,25 @@ describe("Phase 17: AIチャットUI・Layer 8建具/複数階プレビュー", 
     );
 
     render(<App client={client} />);
-    const singleBtn = await screen.findByRole("button", { name: "2階建て" });
+    const singleBtn = await screen.findByRole("button", { name: /2階建て/ });
     await user.click(singleBtn);
     await waitFor(() =>
       expect(submitSpy).toHaveBeenCalledWith("建物の階数: 2階建て"),
     );
 
-    await user.click(screen.getByRole("button", { name: "一体型" }));
-    await user.click(screen.getByRole("button", { name: "2階" }));
+    // 複数質問は 1/2 のみが表示され、「一体型」をクリックすると自動で 2/2 へページ送りされる
+    expect(screen.getByText("1 / 2")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /一体型/ }));
+    expect(screen.getByText("2 / 2")).toBeInTheDocument();
+    // 2問目では自由入力を使ってみる
+    const customInput = screen.getByLabelText("ベランダ階の自由入力");
+    await user.type(customInput, "1階ウッドデッキ");
     await user.click(
       screen.getByRole("button", { name: "選択した回答を送信" }),
     );
     await waitFor(() =>
       expect(submitSpy).toHaveBeenCalledWith(
-        "- LDKのスタイル: 一体型\n- ベランダ階: 2階",
+        "- LDKのスタイル: 一体型\n- ベランダ階: 1階ウッドデッキ",
       ),
     );
   });

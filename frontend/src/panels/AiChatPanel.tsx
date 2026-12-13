@@ -99,6 +99,10 @@ export function AiChatPanel({
   const [selectedAnswers, setSelectedAnswers] = useState<
     Record<string, Record<string, string[]>>
   >({});
+  const [customAnswers, setCustomAnswers] = useState<
+    Record<string, Record<string, string>>
+  >({});
+  const [questionPages, setQuestionPages] = useState<Record<string, number>>({});
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const { ai_state, pending_ai_diff, ai_settings, ai_chat_history } = viewModel;
 
@@ -188,7 +192,21 @@ export function AiChatPanel({
                   msgId={msg.id}
                   questions={msg.questions}
                   disabled={aiBusy}
+                  currentPage={questionPages[msg.id] ?? 0}
+                  onPageChange={(page) =>
+                    setQuestionPages((prev) => ({ ...prev, [msg.id]: page }))
+                  }
                   selections={selectedAnswers[msg.id] ?? {}}
+                  customInputs={customAnswers[msg.id] ?? {}}
+                  onChangeCustomInput={(qId, text) => {
+                    setCustomAnswers((prev) => ({
+                      ...prev,
+                      [msg.id]: {
+                        ...(prev[msg.id] ?? {}),
+                        [qId]: text,
+                      },
+                    }));
+                  }}
                   onToggleOption={(q: QuestionCard, label: string) => {
                     if (aiBusy) return;
                     if (msg.questions?.length === 1 && !q.multi_select) {
@@ -211,16 +229,45 @@ export function AiChatPanel({
                         },
                       };
                     });
+                    if (!q.multi_select && msg.questions) {
+                      const curPage = questionPages[msg.id] ?? 0;
+                      if (curPage + 1 < msg.questions.length) {
+                        setQuestionPages((prev) => ({
+                          ...prev,
+                          [msg.id]: curPage + 1,
+                        }));
+                      }
+                    }
                   }}
                   onSubmitAll={() => {
                     if (aiBusy || !msg.questions) return;
                     const msgMap = selectedAnswers[msg.id] ?? {};
-                    const lines = msg.questions.map((q) => {
-                      const picked = msgMap[q.id];
-                      const ans =
-                        picked && picked.length > 0
+                    const customMap = customAnswers[msg.id] ?? {};
+                    if (msg.questions.length === 1) {
+                      const q = msg.questions[0];
+                      const custom = (customMap[q.id] ?? "").trim();
+                      const picked = msgMap[q.id] ?? [];
+                      const ans = custom
+                        ? custom
+                        : picked.length > 0
                           ? picked.join(", ")
                           : "おまかせ";
+                      onSubmitPrompt(`${q.question}: ${ans}`);
+                      return;
+                    }
+                    const lines = msg.questions.map((q) => {
+                      const custom = (customMap[q.id] ?? "").trim();
+                      const picked = msgMap[q.id] ?? [];
+                      const parts = [...picked];
+                      if (custom) {
+                        if (q.multi_select) {
+                          parts.push(custom);
+                        } else {
+                          return `- ${q.question}: ${custom}`;
+                        }
+                      }
+                      const ans =
+                        parts.length > 0 ? parts.join(", ") : "おまかせ";
                       return `- ${q.question}: ${ans}`;
                     });
                     onSubmitPrompt(lines.join("\n"));
@@ -306,7 +353,11 @@ interface QuestionCardsWidgetProps {
   msgId: string;
   questions: QuestionCard[];
   disabled: boolean;
+  currentPage: number;
+  onPageChange: (page: number) => void;
   selections: Record<string, string[]>;
+  customInputs: Record<string, string>;
+  onChangeCustomInput: (qId: string, text: string) => void;
   onToggleOption: (q: QuestionCard, label: string) => void;
   onSubmitAll: () => void;
 }
@@ -315,53 +366,116 @@ function QuestionCardsWidget({
   msgId,
   questions,
   disabled,
+  currentPage,
+  onPageChange,
   selections,
+  customInputs,
+  onChangeCustomInput,
   onToggleOption,
   onSubmitAll,
 }: QuestionCardsWidgetProps) {
-  const isSingleInstant = questions.length === 1 && !questions[0].multi_select;
+  const safePage = Math.max(0, Math.min(currentPage, questions.length - 1));
+  const q = questions[safePage];
+  if (!q) return null;
+
+  const picked = selections[q.id] ?? [];
+  const customVal = customInputs[q.id] ?? "";
+  const isSingleInstant = questions.length === 1 && !q.multi_select;
+  const optionsWithFallback = q.options.some((o) => o.label.includes("おまかせ"))
+    ? q.options
+    : [...q.options, { label: "おまかせ", description: null }];
+
   return (
     <div className="question-cards" aria-label="AIからの選択質問">
-      {questions.map((q) => {
-        const picked = selections[q.id] ?? [];
-        const optionsWithFallback = q.options.some((o) =>
-          o.label.includes("おまかせ"),
-        )
-          ? q.options
-          : [...q.options, { label: "おまかせ", description: null }];
-        return (
-          <div key={`${msgId}-${q.id}`} className="question-card">
-            <div className="question-card-title">{q.question}</div>
-            <div className="question-options">
-              {optionsWithFallback.map((opt) => {
-                const active = picked.includes(opt.label);
-                return (
-                  <button
-                    key={opt.label}
-                    type="button"
-                    disabled={disabled}
-                    aria-pressed={active}
-                    className={`question-option-btn ${active ? "selected" : ""}`}
-                    title={opt.description ?? undefined}
-                    onClick={() => onToggleOption(q, opt.label)}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
+      <div className="question-card">
+        <div className="question-card-header">
+          <span className="question-card-title">{q.question}</span>
+          {questions.length > 1 && (
+            <div className="question-pagination">
+              <button
+                type="button"
+                className="question-page-btn"
+                aria-label="前の質問"
+                disabled={safePage === 0}
+                onClick={() => onPageChange(safePage - 1)}
+              >
+                ‹
+              </button>
+              <span className="question-page-indicator">
+                {safePage + 1} / {questions.length}
+              </span>
+              <button
+                type="button"
+                className="question-page-btn"
+                aria-label="次の質問"
+                disabled={safePage >= questions.length - 1}
+                onClick={() => onPageChange(safePage + 1)}
+              >
+                ›
+              </button>
             </div>
-          </div>
-        );
-      })}
-      {!isSingleInstant && (
-        <button
-          type="button"
-          className="question-submit-btn"
+          )}
+        </div>
+
+        <div className="question-options-list">
+          {optionsWithFallback.map((opt, idx) => {
+            const active =
+              (q.multi_select || customVal.trim() === "") &&
+              picked.includes(opt.label);
+            return (
+              <button
+                key={`${msgId}-${q.id}-${opt.label}`}
+                type="button"
+                disabled={disabled}
+                aria-pressed={active}
+                className={`question-option-row ${active ? "selected" : ""}`}
+                title={opt.description ?? undefined}
+                onClick={() => onToggleOption(q, opt.label)}
+              >
+                <span className="question-option-num">{idx + 1}</span>
+                <span className="question-option-label">{opt.label}</span>
+                {active && <span className="question-option-check">✓</span>}
+              </button>
+            );
+          })}
+        </div>
+
+        <input
+          type="text"
+          className="question-custom-input"
+          aria-label={`${q.question}の自由入力`}
+          placeholder="自由入力（その他の回答を入力...）"
+          value={customVal}
           disabled={disabled}
-          onClick={onSubmitAll}
-        >
-          選択した回答を送信
-        </button>
+          onChange={(e) => onChangeCustomInput(q.id, e.target.value)}
+          onKeyDown={(e) => {
+            if (
+              e.key === "Enter" &&
+              !e.nativeEvent.isComposing &&
+              e.keyCode !== 229
+            ) {
+              e.preventDefault();
+              if (safePage + 1 < questions.length) {
+                onPageChange(safePage + 1);
+              } else {
+                onSubmitAll();
+              }
+            }
+          }}
+        />
+      </div>
+
+      {(!isSingleInstant || customVal.trim().length > 0) && (
+        <div className="question-card-footer">
+          <button
+            type="button"
+            className="question-submit-btn"
+            disabled={disabled}
+            onClick={onSubmitAll}
+          >
+            選択した回答を送信
+          </button>
+        </div>
       )}
     </div>
   );
