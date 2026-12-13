@@ -24,8 +24,10 @@ export function TopToolbar({
 }: TopToolbarProps) {
   const gridSnapEnabled = useUiStore((s) => s.gridSnapEnabled);
   const setGridSnapEnabled = useUiStore((s) => s.setGridSnapEnabled);
-  const activeTool = useUiStore((s) => s.activeTool);
-  const setActiveTool = useUiStore((s) => s.setActiveTool);
+  const rightSidebarOpen = useUiStore((s) => s.rightSidebarOpen);
+  const setRightSidebarOpen = useUiStore((s) => s.setRightSidebarOpen);
+  const bottomPanelOpen = useUiStore((s) => s.bottomPanelOpen);
+  const setBottomPanelOpen = useUiStore((s) => s.setBottomPanelOpen);
 
   const { properties, floorplan } = viewModel;
 
@@ -97,26 +99,25 @@ export function TopToolbar({
         </button>
       </div>
 
-      <div className="toolbar-group" role="group" aria-label="作図ツール">
-        {(
-          [
-            ["select", "選択"],
-            ["draw_room", "部屋"],
-            ["draw_wall", "壁"],
-            ["place_opening", "建具"],
-            ["place_column", "柱"],
-          ] as const
-        ).map(([toolId, label]) => (
+      <div className="toolbar-group">
+        {!bottomPanelOpen && (
           <button
-            key={toolId}
             type="button"
-            className={activeTool === toolId ? "toggle-on" : ""}
-            aria-pressed={activeTool === toolId}
-            onClick={() => setActiveTool(toolId)}
+            onClick={() => setBottomPanelOpen(true)}
+            title="診断・トレースパネルを表示"
           >
-            {label}
+            下部パネル
           </button>
-        ))}
+        )}
+        {!rightSidebarOpen && (
+          <button
+            type="button"
+            onClick={() => setRightSidebarOpen(true)}
+            title="AI・プロパティパネルを表示"
+          >
+            右パネル
+          </button>
+        )}
       </div>
     </header>
   );

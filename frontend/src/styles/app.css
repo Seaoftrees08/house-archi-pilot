@@ -60,15 +60,51 @@ body,
 }
 
 .workbench-main {
-  display: grid;
-  grid-template-columns: 56px 1fr 330px;
+  display: flex;
   min-height: 0;
+  overflow: hidden;
+}
+
+.pane-slot {
+  flex-shrink: 0;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+}
+
+.pane-slot > aside {
+  width: 100%;
+  height: 100%;
+}
+
+.resizer-v {
+  width: 4px;
+  cursor: col-resize;
+  background: transparent;
+  flex-shrink: 0;
+}
+
+.resizer-v:hover {
+  background: var(--accent);
+}
+
+.resizer-h {
+  height: 4px;
+  cursor: row-resize;
+  background: transparent;
+  flex-shrink: 0;
+}
+
+.resizer-h:hover {
+  background: var(--accent);
 }
 
 .activity-bar {
   display: flex;
   flex-direction: column;
   align-items: center;
+  width: 48px;
+  flex-shrink: 0;
   padding: 8px 4px;
   gap: 6px;
   background: #18181b;
@@ -80,9 +116,11 @@ body,
 }
 
 .activity-btn {
-  width: 48px;
-  padding: 8px 2px;
-  font-size: 11px;
+  width: 38px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  padding: 0;
   background: transparent;
   color: var(--text-muted);
   border: 1px solid transparent;
@@ -97,10 +135,49 @@ body,
 }
 
 .center-column {
-  display: grid;
-  grid-template-rows: 34px 1fr 160px;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   min-height: 0;
+}
+
+.bottom-slot {
+  flex-shrink: 0;
+  min-height: 0;
+  display: flex;
+}
+
+.bottom-slot > .bottom-panel {
+  width: 100%;
+  height: 100%;
+}
+
+.left-sidebar {
+  display: grid;
+  grid-template-rows: 34px 1fr;
+  background: var(--bg-surface);
+  border-right: 1px solid var(--border-color);
+  min-height: 0;
+}
+
+.tab-header-spacer {
+  flex: 1;
+}
+
+.pane-close-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 2px 6px;
+  font-size: 14px;
+  border-radius: 4px;
+}
+
+.pane-close-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-elevated);
 }
 
 .editor-tabs,
@@ -128,6 +205,8 @@ body,
 }
 
 .editor-content {
+  flex: 1;
+  min-height: 0;
   position: relative;
   overflow: auto;
   background: var(--bg-canvas);
@@ -415,4 +494,118 @@ dialog.modal-dialog::backdrop {
   min-width: 52px;
   text-align: center;
   color: #cccccc;
+}
+
+.outline-tree,
+.parts-palette {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+}
+
+.outline-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.tree-section-title,
+.palette-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  margin-top: 4px;
+}
+
+.tree-floor-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tree-floor-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tree-item {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-primary);
+  padding: 4px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.tree-item.child {
+  padding-left: 16px;
+  color: var(--text-muted);
+}
+
+.tree-item.active-floor {
+  font-weight: 600;
+}
+
+.tree-item.selected {
+  background: var(--bg-elevated);
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.tree-children {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tree-delete-btn {
+  padding: 2px 6px;
+  font-size: 11px;
+}
+
+.palette-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.palette-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.palette-btn {
+  padding: 5px 6px;
+  font-size: 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+  border-radius: 4px;
+  cursor: pointer;
+  text-align: center;
+}
+
+.palette-btn.active {
+  border-color: var(--accent);
+  background: rgba(59, 130, 246, 0.2);
+}
+
+.palette-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+  cursor: pointer;
 }

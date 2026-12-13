@@ -16,6 +16,7 @@ import {
 } from "./canvas/patchBuilder";
 import { ActivityBar } from "./layout/ActivityBar";
 import { BottomPanel } from "./layout/BottomPanel";
+import { LeftSidebar } from "./layout/LeftSidebar";
 import { RightSidebar } from "./layout/RightSidebar";
 import { StatusBar } from "./layout/StatusBar";
 import { TopToolbar } from "./layout/TopToolbar";
@@ -40,8 +41,17 @@ export function App({ client: providedClient }: AppProps) {
   const mountedRef = useRef(true);
 
   const activeMainTab = useUiStore((s) => s.activeMainTab);
+  const leftSidebarOpen = useUiStore((s) => s.leftSidebarOpen);
+  const leftSidebarWidthPx = useUiStore((s) => s.leftSidebarWidthPx);
+  const rightSidebarOpen = useUiStore((s) => s.rightSidebarOpen);
+  const rightSidebarWidthPx = useUiStore((s) => s.rightSidebarWidthPx);
+  const bottomPanelOpen = useUiStore((s) => s.bottomPanelOpen);
+  const bottomPanelHeightPx = useUiStore((s) => s.bottomPanelHeightPx);
   const settingsOpen = useUiStore((s) => s.settingsOpen);
   const setActiveMainTab = useUiStore((s) => s.setActiveMainTab);
+  const setLeftSidebarWidthPx = useUiStore((s) => s.setLeftSidebarWidthPx);
+  const setRightSidebarWidthPx = useUiStore((s) => s.setRightSidebarWidthPx);
+  const setBottomPanelHeightPx = useUiStore((s) => s.setBottomPanelHeightPx);
   const setSettingsOpen = useUiStore((s) => s.setSettingsOpen);
   const panToMm = useUiStore((s) => s.panToMm);
   const setHighlightedTargetId = useUiStore((s) => s.setHighlightedTargetId);
@@ -403,6 +413,46 @@ export function App({ client: providedClient }: AppProps) {
     [sendCommand, setStatusMessage],
   );
 
+  const startPaneResize = useCallback(
+    (
+      kind: "left" | "right" | "bottom",
+      e: React.PointerEvent<HTMLDivElement>,
+    ) => {
+      e.preventDefault();
+      const startPos = kind === "bottom" ? e.clientY : e.clientX;
+      const initial =
+        kind === "left"
+          ? leftSidebarWidthPx
+          : kind === "right"
+            ? rightSidebarWidthPx
+            : bottomPanelHeightPx;
+
+      const onMove = (ev: PointerEvent) => {
+        if (kind === "left") {
+          setLeftSidebarWidthPx(initial + (ev.clientX - startPos));
+        } else if (kind === "right") {
+          setRightSidebarWidthPx(initial - (ev.clientX - startPos));
+        } else {
+          setBottomPanelHeightPx(initial - (ev.clientY - startPos));
+        }
+      };
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    },
+    [
+      bottomPanelHeightPx,
+      leftSidebarWidthPx,
+      rightSidebarWidthPx,
+      setBottomPanelHeightPx,
+      setLeftSidebarWidthPx,
+      setRightSidebarWidthPx,
+    ],
+  );
+
   if (!viewModel) {
     return <div className="loading-shell">読み込み中...</div>;
   }
@@ -426,6 +476,37 @@ export function App({ client: providedClient }: AppProps) {
         <ActivityBar
           onTriggerCalculation={(k) => void handleTriggerCalculation(k)}
         />
+
+        {leftSidebarOpen && (
+          <>
+            <div
+              className="pane-slot"
+              style={{ width: `${leftSidebarWidthPx}px` }}
+            >
+              <LeftSidebar
+                viewModel={viewModel}
+                onSelectElement={(target) =>
+                  void sendCommand({ command: "select_element", target })
+                }
+                onSelectFloor={(floorId) =>
+                  void sendCommand({
+                    command: "set_active_floor",
+                    floor_id: floorId,
+                  })
+                }
+                onAddFloor={() => void handleAddFloor()}
+                onApplyHumanPatch={(b) => void handleApplyHumanPatch(b)}
+              />
+            </div>
+            <div
+              className="resizer-v"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="左サイドバーリサイズ"
+              onPointerDown={(e) => startPaneResize("left", e)}
+            />
+          </>
+        )}
 
         <div className="center-column">
           <div className="editor-tabs" role="tablist">
@@ -466,27 +547,59 @@ export function App({ client: providedClient }: AppProps) {
             )}
           </main>
 
-          <BottomPanel
-            viewModel={viewModel}
-            onJumpToDiagnostic={(d) => void handleJumpToDiagnostic(d)}
-          />
+          {bottomPanelOpen && (
+            <>
+              <div
+                className="resizer-h"
+                role="separator"
+                aria-orientation="horizontal"
+                aria-label="下部パネルリサイズ"
+                onPointerDown={(e) => startPaneResize("bottom", e)}
+              />
+              <div
+                className="bottom-slot"
+                style={{ height: `${bottomPanelHeightPx}px` }}
+              >
+                <BottomPanel
+                  viewModel={viewModel}
+                  onJumpToDiagnostic={(d) => void handleJumpToDiagnostic(d)}
+                />
+              </div>
+            </>
+          )}
         </div>
 
-        <RightSidebar
-          viewModel={viewModel}
-          aiBusy={aiBusy}
-          proposalBusy={proposalBusy}
-          aiError={aiError}
-          onSubmitAiPrompt={(p) => void handleSubmitAiPrompt(p)}
-          onCancelAiPrompt={() => void handleCancelAiPrompt()}
-          onApproveProposal={(r, k, rev) =>
-            void handleApproveProposal(r, k, rev)
-          }
-          onRejectProposal={(r) => void handleRejectProposal(r)}
-          onApplyHumanPatch={(b) => void handleApplyHumanPatch(b)}
-          onSetLock={(t, l) => void handleSetLock(t, l)}
-          onOpenSettings={() => setSettingsOpen(true)}
-        />
+        {rightSidebarOpen && (
+          <>
+            <div
+              className="resizer-v"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="右サイドバーリサイズ"
+              onPointerDown={(e) => startPaneResize("right", e)}
+            />
+            <div
+              className="pane-slot"
+              style={{ width: `${rightSidebarWidthPx}px` }}
+            >
+              <RightSidebar
+                viewModel={viewModel}
+                aiBusy={aiBusy}
+                proposalBusy={proposalBusy}
+                aiError={aiError}
+                onSubmitAiPrompt={(p) => void handleSubmitAiPrompt(p)}
+                onCancelAiPrompt={() => void handleCancelAiPrompt()}
+                onApproveProposal={(r, k, rev) =>
+                  void handleApproveProposal(r, k, rev)
+                }
+                onRejectProposal={(r) => void handleRejectProposal(r)}
+                onApplyHumanPatch={(b) => void handleApplyHumanPatch(b)}
+                onSetLock={(t, l) => void handleSetLock(t, l)}
+                onOpenSettings={() => setSettingsOpen(true)}
+              />
+            </div>
+          </>
+        )}
       </div>
 
       <StatusBar viewModel={viewModel} />

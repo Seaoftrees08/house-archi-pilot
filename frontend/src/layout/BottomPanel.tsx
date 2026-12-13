@@ -10,6 +10,7 @@ interface BottomPanelProps {
 export function BottomPanel({ viewModel, onJumpToDiagnostic }: BottomPanelProps) {
   const bottomPanelTab = useUiStore((s) => s.bottomPanelTab);
   const setBottomPanelTab = useUiStore((s) => s.setBottomPanelTab);
+  const setBottomPanelOpen = useUiStore((s) => s.setBottomPanelOpen);
 
   const diagCount = viewModel.diagnostics.report.diagnostics.length;
   const trace = viewModel.last_ai_trace;
@@ -34,6 +35,16 @@ export function BottomPanel({ viewModel, onJumpToDiagnostic }: BottomPanelProps)
           onClick={() => setBottomPanelTab("ai_trace")}
         >
           AIトレース
+        </button>
+        <div className="tab-header-spacer" />
+        <button
+          type="button"
+          className="pane-close-btn"
+          title="下部パネルを閉じる"
+          aria-label="下部パネルを閉じる"
+          onClick={() => setBottomPanelOpen(false)}
+        >
+          ×
         </button>
       </div>
 

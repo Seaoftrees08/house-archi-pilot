@@ -36,6 +36,7 @@ export function RightSidebar({
 }: RightSidebarProps) {
   const rightSidebarTab = useUiStore((s) => s.rightSidebarTab);
   const setRightSidebarTab = useUiStore((s) => s.setRightSidebarTab);
+  const setRightSidebarOpen = useUiStore((s) => s.setRightSidebarOpen);
 
   return (
     <aside className="right-sidebar" aria-label="インスペクタとAIパネル">
@@ -57,6 +58,16 @@ export function RightSidebar({
           onClick={() => setRightSidebarTab("properties")}
         >
           Properties
+        </button>
+        <div className="tab-header-spacer" />
+        <button
+          type="button"
+          className="pane-close-btn"
+          title="右サイドバーを閉じる"
+          aria-label="右サイドバーを閉じる"
+          onClick={() => setRightSidebarOpen(false)}
+        >
+          ×
         </button>
       </div>
 
