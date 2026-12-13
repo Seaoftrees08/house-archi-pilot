@@ -1,6 +1,15 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import type { QuestionCard, ViewModel } from "../api/types";
+import { useUiStore } from "../store/uiStore";
 import { AiDiffPreviewCard } from "./AiDiffPreviewCard";
+
+function formatElapsedSeconds(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}m ${rem}s`;
+}
 
 interface AiChatPanelProps {
   viewModel: ViewModel;
@@ -104,6 +113,7 @@ export function AiChatPanel({
   >({});
   const [questionPages, setQuestionPages] = useState<Record<string, number>>({});
   const [elapsedSecs, setElapsedSecs] = useState(0);
+  const aiProgressSteps = useUiStore((s) => s.aiProgressSteps);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const timelineRef = useRef<HTMLDivElement | null>(null);
   const { ai_state, pending_ai_diff, ai_settings, ai_chat_history } = viewModel;
@@ -309,23 +319,30 @@ export function AiChatPanel({
             <div className="ai-thinking-header">
               <span className="ai-thinking-dot" aria-hidden="true" />
               <span className="ai-thinking-title">
-                思考中... · {elapsedSecs}s
+                思考中... · {formatElapsedSeconds(elapsedSecs)}
               </span>
             </div>
             <ul className="ai-thinking-steps">
               <li className="step-done">✓ 設計コンテキスト・ロック情報を収集</li>
-              <li
-                className={
-                  ai_state.state === "validating" ? "step-done" : "step-active"
-                }
-              >
-                {ai_state.state === "validating" ? "✓" : "●"}{" "}
-                {activeProfile
-                  ? `${activeProfile.model_name} で回答・間取り案を生成中`
-                  : "モデルで回答・間取り案を生成中"}
-              </li>
-              {ai_state.state === "validating" && (
-                <li className="step-active">● Rust 整合性・法規チェックを実行中</li>
+              {aiProgressSteps.length > 0 ? (
+                aiProgressSteps.map((step, idx) => {
+                  const isLast = idx === aiProgressSteps.length - 1;
+                  return (
+                    <li
+                      key={`${idx}-${step}`}
+                      className={isLast ? "step-active" : "step-done"}
+                    >
+                      {isLast ? "●" : "✓"} {step}
+                    </li>
+                  );
+                })
+              ) : (
+                <li className="step-active">
+                  ●{" "}
+                  {activeProfile
+                    ? `${activeProfile.model_name} で回答・間取り案を生成中`
+                    : "モデルで回答・間取り案を生成中"}
+                </li>
               )}
             </ul>
           </div>

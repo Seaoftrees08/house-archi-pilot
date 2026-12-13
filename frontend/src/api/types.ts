@@ -544,6 +544,14 @@ export interface ViewModel {
 export type DomainEvent =
   | { event: "document_updated"; revision: number }
   | { event: "ai_state_changed"; state_name: string }
+  | {
+      event: "ai_progress";
+      run_id: string;
+      attempt: number;
+      max_attempts: number;
+      stage: string;
+      detail: string;
+    }
   | { event: "saved"; path: string }
   | { event: "live_scene_synced"; path: string; revision: number }
   | { event: "selection_changed"; target: SelectionTarget }

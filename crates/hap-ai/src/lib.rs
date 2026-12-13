@@ -690,7 +690,7 @@ impl AiOrchestrator {
     ) -> &AiWorkflowState {
         self.state = AiWorkflowState::CollectingContext;
         let input = self.prepare_detached_run(engine, model_name, user_prompt);
-        let outcome = execute_ai_attempts(&input, provider, None).await;
+        let outcome = execute_ai_attempts(&input, provider, None, None).await;
         self.finish_detached_run(engine.document().revision, outcome)
     }
 
@@ -790,6 +790,17 @@ pub struct DetachedAiInput {
     pub conversation_history: Vec<ChatTurn>,
 }
 
+/// ロック外で実行された AI ループのリアルタイム進捗イベント。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AiProgressEvent {
+    pub run_id: String,
+    pub attempt: u8,
+    pub max_attempts: u8,
+    pub stage: String,
+    pub detail: String,
+}
+
 /// ロック外で実行された AI ループの結果。
 #[derive(Debug, Clone)]
 pub struct DetachedAiOutcome {
@@ -845,7 +856,11 @@ fn core_v2_system_instruction() -> &'static str {
         "ConstructionMethod(wood_post_and_beam|wood_two_by_four|light_steel|rc).\n",
         "- Minimal JSON example for add_room + add_wall + add_opening:\n",
         "  {\"patches\":[{\"op\":\"add_room\",\"floor_id\":\"<F1_UUID>\",\"room\":{\"id\":\"<R1_UUID>\",\"name\":\"LDK\",\"kind\":\"living\",\"polygon\":[{\"x\":0,\"y\":0},{\"x\":5460,\"y\":0},{\"x\":5460,\"y\":3640},{\"x\":0,\"y\":3640}],\"ceiling_height_override\":null,\"is_void\":false,\"finish_ref_id\":null,\"notes\":\"\"}},{\"op\":\"add_wall\",\"floor_id\":\"<F1_UUID>\",\"wall\":{\"id\":\"<W1_UUID>\",\"start\":{\"x\":0,\"y\":0},\"end\":{\"x\":5460,\"y\":0},\"thickness\":150,\"height\":2900,\"role\":\"exterior\",\"is_load_bearing\":true,\"material_ref_id\":null}},{\"op\":\"add_opening\",\"floor_id\":\"<F1_UUID>\",\"opening\":{\"id\":\"<O1_UUID>\",\"wall_id\":\"<W1_UUID>\",\"kind\":\"window\",\"offset_from_start\":1820,\"width\":1650,\"height\":1100,\"sill_height\":900,\"swing_side\":\"left\",\"swing_direction\":\"none\"}}],\"idempotency_key\":\"<UUID>\",\"rationale\":\"LDKと南側窓を追加\"}\n",
-        "- Consistency: avoid duplicate walls on identical endpoints, ensure opening.wall_id references an existing/added wall, and ensure stair.from_floor != stair.to_floor."
+        "- Consistency (STRICT):\n",
+        "  * Avoid duplicate walls on identical endpoints.\n",
+        "  * Ensure opening.wall_id references an existing/added wall.\n",
+        "  * Rooms on the same floor MUST NOT overlap (ROOM-001).\n",
+        "  * Stairs (STRUCT-003): stair.from_floor != stair.to_floor. You MUST add a void room (is_void: true, kind: \"void\") on stair.to_floor whose polygon covers the ENTIRE stair.footprint, AND ensure NO non-void room (is_void: false) on stair.to_floor overlaps that stair/void polygon (collision=true fails STRUCT-003)."
     )
 }
 
@@ -883,13 +898,24 @@ pub async fn execute_detached_ai(
     provider: &dyn LlmProvider,
     cancel_rx: tokio::sync::watch::Receiver<bool>,
 ) -> DetachedAiOutcome {
-    execute_ai_attempts(input, provider, Some(cancel_rx)).await
+    execute_ai_attempts(input, provider, Some(cancel_rx), None).await
+}
+
+/// リアルタイム進捗通知付きで、ロックを保持せずにプロバイダ通信と検証リトライを実行する。
+pub async fn execute_detached_ai_with_progress(
+    input: &DetachedAiInput,
+    provider: &dyn LlmProvider,
+    cancel_rx: tokio::sync::watch::Receiver<bool>,
+    progress_tx: tokio::sync::mpsc::UnboundedSender<AiProgressEvent>,
+) -> DetachedAiOutcome {
+    execute_ai_attempts(input, provider, Some(cancel_rx), Some(progress_tx)).await
 }
 
 async fn execute_ai_attempts(
     input: &DetachedAiInput,
     provider: &dyn LlmProvider,
     mut cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
+    progress_tx: Option<tokio::sync::mpsc::UnboundedSender<AiProgressEvent>>,
 ) -> DetachedAiOutcome {
     let start = Instant::now();
     let mut tool_calls = vec![
@@ -928,10 +954,33 @@ async fn execute_ai_attempts(
         }
     };
 
+    let emit_progress = |attempt: u8, stage: &str, detail: String| {
+        if let Some(tx) = &progress_tx {
+            let _ = tx.send(AiProgressEvent {
+                run_id: input.run_id.clone(),
+                attempt: attempt + 1,
+                max_attempts: input.max_retries + 1,
+                stage: stage.to_string(),
+                detail,
+            });
+        }
+    };
+
     for attempt in 0..=input.max_retries {
         if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
             return make_cancelled(tool_calls, retries_used, validation_reports, total_usage);
         }
+
+        emit_progress(
+            attempt,
+            "generating",
+            format!(
+                "試行 {}/{}: {} で回答・間取り案を生成中...",
+                attempt + 1,
+                input.max_retries + 1,
+                input.model_name
+            ),
+        );
 
         let req = LlmRequest {
             model_name: input.model_name.clone(),
@@ -1108,6 +1157,15 @@ async fn execute_ai_attempts(
         }
 
         tool_calls.push("propose_layout_patch".to_string());
+        emit_progress(
+            attempt,
+            "validating",
+            format!(
+                "試行 {}/{}: Rust 整合性・法規チェックを実行中...",
+                attempt + 1,
+                input.max_retries + 1
+            ),
+        );
 
         let clean_json = strip_markdown_json_fence(&resp.raw_tool_json);
         let args: ProposeLayoutPatchArgs = match serde_json::from_str(clean_json) {
@@ -1116,6 +1174,15 @@ async fn execute_ai_attempts(
                 let msg = sanitize_secrets(&err.to_string(), &input.secrets);
                 if attempt < input.max_retries {
                     retries_used += 1;
+                    emit_progress(
+                        attempt,
+                        "retrying",
+                        format!(
+                            "試行 {}/{}: JSON形式エラーのため再試行中...",
+                            attempt + 1,
+                            input.max_retries + 1
+                        ),
+                    );
                     feedback = Some(format!(
                         "JSON schema error: {msg}. Return valid JSON matching ProposeLayoutPatchArgs."
                     ));
@@ -1202,7 +1269,22 @@ async fn execute_ai_attempts(
                 let safe_diag = sanitize_secrets(&diag_str, &input.secrets);
                 if attempt < input.max_retries {
                     retries_used += 1;
-                    feedback = Some(safe_diag);
+                    emit_progress(
+                        attempt,
+                        "retrying",
+                        format!(
+                            "試行 {}/{}: 整合性エラー検知 → 自動修正リトライ ({}/{})",
+                            attempt + 1,
+                            input.max_retries + 1,
+                            attempt + 2,
+                            input.max_retries + 1
+                        ),
+                    );
+                    let mut hint = safe_diag;
+                    if hint.contains("STRUCT-003") {
+                        hint.push_str(" Hint: On stair.to_floor, ensure a void room (is_void:true, kind:\"void\") covers the entire stair.footprint AND no non-void room overlaps it.");
+                    }
+                    feedback = Some(hint);
                     continue;
                 }
                 return DetachedAiOutcome {

@@ -56,6 +56,8 @@ export function App({ client: providedClient }: AppProps) {
   const panToMm = useUiStore((s) => s.panToMm);
   const setHighlightedTargetId = useUiStore((s) => s.setHighlightedTargetId);
   const setStatusMessage = useUiStore((s) => s.setStatusMessage);
+  const pushAiProgressStep = useUiStore((s) => s.pushAiProgressStep);
+  const clearAiProgressSteps = useUiStore((s) => s.clearAiProgressSteps);
 
   const applyLatestViewModel = useCallback((vm: ViewModel, seq: number) => {
     if (!mountedRef.current || seq < vmSeqRef.current) {
@@ -84,6 +86,10 @@ export function App({ client: providedClient }: AppProps) {
     void client
       .listenDomainEvents((ev) => {
         if (!mountedRef.current) return;
+        if (ev.event === "ai_progress") {
+          pushAiProgressStep(ev.detail);
+          return;
+        }
         if (ev.event === "error_occurred") {
           setStatusMessage(ev.message);
         }
@@ -105,7 +111,7 @@ export function App({ client: providedClient }: AppProps) {
       mountedRef.current = false;
       if (unlisten) unlisten();
     };
-  }, [client, refreshViewModel, setStatusMessage]);
+  }, [client, pushAiProgressStep, refreshViewModel, setStatusMessage]);
 
   const sendCommand = useCallback(
     async (command: UiCommand, rethrow = false) => {
@@ -179,6 +185,7 @@ export function App({ client: providedClient }: AppProps) {
   const handleSubmitAiPrompt = useCallback(
     async (prompt: string) => {
       const seq = ++vmSeqRef.current;
+      clearAiProgressSteps();
       setAiBusy(true);
       setAiError(null);
       try {
@@ -191,10 +198,11 @@ export function App({ client: providedClient }: AppProps) {
       } finally {
         if (mountedRef.current) {
           setAiBusy(false);
+          clearAiProgressSteps();
         }
       }
     },
-    [applyLatestViewModel, client],
+    [applyLatestViewModel, clearAiProgressSteps, client],
   );
 
   const handleCancelAiPrompt = useCallback(async () => {

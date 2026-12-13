@@ -79,6 +79,7 @@ interface UiState {
   columnPreset: ColumnKind;
   stairPreset: StairPreset;
   previewFloorId: string | null;
+  aiProgressSteps: string[];
 
   setActiveTool: (tool: ActiveTool) => void;
   setActiveMainTab: (tab: MainTab) => void;
@@ -105,6 +106,8 @@ interface UiState {
   setColumnPreset: (kind: ColumnKind) => void;
   setStairPreset: (preset: StairPreset) => void;
   setPreviewFloorId: (floorId: string | null) => void;
+  pushAiProgressStep: (detail: string) => void;
+  clearAiProgressSteps: () => void;
 }
 
 export const INITIAL_VIEWPORT: ViewportState = {
@@ -147,6 +150,7 @@ export const useUiStore = create<UiState>((set) => ({
   columnPreset: "post",
   stairPreset: { kind: "straight", createVoidOnToFloor: true },
   previewFloorId: null,
+  aiProgressSteps: [],
 
   setActiveTool: (activeTool) => set({ activeTool }),
   setActiveMainTab: (activeMainTab) => set({ activeMainTab }),
@@ -179,4 +183,12 @@ export const useUiStore = create<UiState>((set) => ({
   setColumnPreset: (columnPreset) => set({ columnPreset }),
   setStairPreset: (stairPreset) => set({ stairPreset }),
   setPreviewFloorId: (previewFloorId) => set({ previewFloorId }),
+  pushAiProgressStep: (detail) =>
+    set((s) => ({
+      aiProgressSteps:
+        s.aiProgressSteps[s.aiProgressSteps.length - 1] === detail
+          ? s.aiProgressSteps
+          : [...s.aiProgressSteps, detail],
+    })),
+  clearAiProgressSteps: () => set({ aiProgressSteps: [] }),
 }));

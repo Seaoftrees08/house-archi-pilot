@@ -1,12 +1,12 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use hap_ai::{AiOrchestrator, execute_detached_ai};
+use hap_ai::{AiOrchestrator, execute_detached_ai, execute_detached_ai_with_progress};
 pub use hap_ai::{
-    AiProviderError, AiRunTrace, AiSettings, AiSettingsError, AiWorkflowError, AiWorkflowState,
-    ChatTurn, CredentialError, CredentialStore, DEFAULT_MAX_RETRIES, DEFAULT_PROVIDER_TIMEOUT_SECS,
-    DetachedAiInput, DetachedAiOutcome, InMemoryCredentialStore, LlmProvider,
-    ManagedCredentialStore, OsKeyringCredentialStore, ProviderFactory, ProviderKind,
+    AiProgressEvent, AiProviderError, AiRunTrace, AiSettings, AiSettingsError, AiWorkflowError,
+    AiWorkflowState, ChatTurn, CredentialError, CredentialStore, DEFAULT_MAX_RETRIES,
+    DEFAULT_PROVIDER_TIMEOUT_SECS, DetachedAiInput, DetachedAiOutcome, InMemoryCredentialStore,
+    LlmProvider, ManagedCredentialStore, OsKeyringCredentialStore, ProviderFactory, ProviderKind,
     ProviderProfile, SecretRef, load_ai_settings, save_ai_settings, validate_cli_command,
     validate_local_endpoint,
 };
@@ -370,14 +370,36 @@ pub struct ViewModel {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DomainEvent {
-    DocumentUpdated { revision: u64 },
-    AiStateChanged { state_name: String },
-    Saved { path: String },
-    LiveSceneSynced { path: String, revision: u64 },
-    SelectionChanged { target: SelectionTarget },
+    DocumentUpdated {
+        revision: u64,
+    },
+    AiStateChanged {
+        state_name: String,
+    },
+    AiProgress {
+        run_id: String,
+        attempt: u8,
+        max_attempts: u8,
+        stage: String,
+        detail: String,
+    },
+    Saved {
+        path: String,
+    },
+    LiveSceneSynced {
+        path: String,
+        revision: u64,
+    },
+    SelectionChanged {
+        target: SelectionTarget,
+    },
     AiSettingsUpdated,
-    HeavyCalculationQueued { kind: CalculationKind },
-    ErrorOccurred { message: String },
+    HeavyCalculationQueued {
+        kind: CalculationKind,
+    },
+    ErrorOccurred {
+        message: String,
+    },
 }
 
 #[derive(Debug, Error)]
@@ -870,6 +892,20 @@ impl AppController {
             &prepared.input,
             prepared.provider.as_ref(),
             prepared.cancel_rx,
+        )
+        .await
+    }
+
+    /// リアルタイム進捗通知付きで Stage 2 を実行する。
+    pub async fn execute_ai_prompt_detached_with_progress(
+        prepared: PreparedAiExecution,
+        progress_tx: tokio::sync::mpsc::UnboundedSender<AiProgressEvent>,
+    ) -> DetachedAiOutcome {
+        execute_detached_ai_with_progress(
+            &prepared.input,
+            prepared.provider.as_ref(),
+            prepared.cancel_rx,
+            progress_tx,
         )
         .await
     }

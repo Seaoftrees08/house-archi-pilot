@@ -132,7 +132,25 @@ pub async fn submit_ai_prompt(
     );
 
     // Stage 2: ロックを一切保持せずに非同期 LLM 通信 + 検証リトライを実行
-    let outcome = AppController::execute_ai_prompt_detached(prepared).await;
+    let (progress_tx, mut progress_rx) = tokio::sync::mpsc::unbounded_channel();
+    let app_for_progress = app.clone();
+    let progress_task = tokio::spawn(async move {
+        while let Some(ev) = progress_rx.recv().await {
+            let _ = app_for_progress.emit(
+                DOMAIN_EVENT_CHANNEL,
+                &DomainEvent::AiProgress {
+                    run_id: ev.run_id,
+                    attempt: ev.attempt,
+                    max_attempts: ev.max_attempts,
+                    stage: ev.stage,
+                    detail: ev.detail,
+                },
+            );
+        }
+    });
+    let outcome =
+        AppController::execute_ai_prompt_detached_with_progress(prepared, progress_tx).await;
+    let _ = progress_task.await;
 
     // Stage 3: 短時間ロックで結果を反映（自身の run_id 一致時のみキャンセルハンドルを解除）
     run_guard.completed = true;
