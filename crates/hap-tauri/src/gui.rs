@@ -132,7 +132,8 @@ pub async fn submit_ai_prompt(
     );
 
     // Stage 2: ロックを一切保持せずに非同期 LLM 通信 + 検証リトライを実行
-    let (progress_tx, mut progress_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (progress_tx, mut progress_rx) =
+        tokio::sync::mpsc::unbounded_channel::<hap_app_api::AiProgressEvent>();
     let app_for_progress = app.clone();
     let progress_task = tokio::spawn(async move {
         while let Some(ev) = progress_rx.recv().await {
