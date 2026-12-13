@@ -49,6 +49,33 @@ pub struct AiChatMessageRecord {
     pub timestamp: String,
 }
 
+/// LLM 推論の思考深度プリセット（全プロバイダ共通）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ThinkingEffort {
+    Low,
+    #[default]
+    Medium,
+    High,
+    ExtraHigh,
+}
+
+/// `.hap-savefile` に永続化される AI チャットセッションレコード（秘密情報は保持しない）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AiSessionRecord {
+    pub session_id: String,
+    pub title: String,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
+    #[serde(default)]
+    pub thinking_effort: ThinkingEffort,
+    #[serde(default)]
+    pub messages: Vec<AiChatMessageRecord>,
+}
+
 /// プロジェクト全体の単一データモデル（Core 正本）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -62,9 +89,12 @@ pub struct ProjectDocument {
     pub locks: LockSet,
     /// プラグインごとの拡張領域（プラグイン ID 名前空間ごとに分離）。
     pub plugin_extensions: BTreeMap<PluginId, serde_json::Value>,
-    /// AI チャット会話履歴（`.hap-savefile` 永続化対象、API キー等の秘密情報は保持しない）。
+    /// AI チャット会話履歴（旧フォーマット互換・`.hap-savefile` 永続化対象、API キー等の秘密情報は保持しない）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ai_chat_history: Vec<AiChatMessageRecord>,
+    /// マルチセッション AI チャット履歴（`.hap-savefile` 永続化対象、API キー等の秘密情報は保持しない）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ai_sessions: Vec<AiSessionRecord>,
 }
 
 /// プロジェクトメタデータ。

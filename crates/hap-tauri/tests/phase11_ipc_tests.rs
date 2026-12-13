@@ -3,7 +3,7 @@ use std::path::Path;
 
 use hap_app_api::{
     AiSettings, AppController, DomainEvent, ModuleGrid, ProviderKind, ProviderProfile, SecretRef,
-    SelectionTarget, UiCommand, ViewModel,
+    SelectionTarget, UiCommand, VaultStatusMode, ViewModel,
 };
 use hap_tauri::{AiSettingsViewDto, TauriDispatchResponse, TauriShell};
 
@@ -67,6 +67,7 @@ fn t_t04_ipc_dtos_roundtrip_and_reject_unknown_fields() {
             max_retries: 2,
         },
         configured_secret_keys: vec!["local_k".to_string()],
+        vault_status: VaultStatusMode::OsMasterKey,
     };
     let dto_json = serde_json::to_string(&dto).unwrap();
     let dto_back: AiSettingsViewDto = serde_json::from_str(&dto_json).unwrap();

@@ -32,10 +32,15 @@ impl AnthropicProvider {
         timeout_secs: u64,
         credentials: Arc<dyn CredentialStore>,
     ) -> Result<Self, AiProviderError> {
-        let base_url = endpoint_url
+        let raw = endpoint_url
             .unwrap_or_else(|| DEFAULT_ANTHROPIC_BASE_URL.to_string())
             .trim_end_matches('/')
             .to_string();
+        let base_url = if raw.eq_ignore_ascii_case("https://api.anthropic.com") {
+            DEFAULT_ANTHROPIC_BASE_URL.to_string()
+        } else {
+            raw
+        };
         let client = build_http_client(timeout_secs, false)?;
         Ok(Self {
             provider_id: provider_id.into(),

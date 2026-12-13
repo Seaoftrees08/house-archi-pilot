@@ -505,7 +505,7 @@ async fn t_t03_stage2_new_project_rejects_stale_ai_outcome_and_save_syncs_live_s
         .unwrap();
     assert!(new_evs.iter().any(|e| matches!(
         e,
-        DomainEvent::AiStateChanged { state_name } if state_name == "idle"
+        DomainEvent::AiStateChanged { state_name, .. } if state_name == "idle"
     )));
 
     // 2. 旧タスクの outcome を finish_ai_prompt へ渡しても新プロジェクトを汚染しないこと

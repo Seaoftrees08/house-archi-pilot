@@ -89,6 +89,36 @@ impl OpenAiCompatibleProvider {
             client,
         })
     }
+
+    /// Antigravity / OpenCode 互換ゲートウェイ向けコンストラクタ（http はループバック限定、https はリモート許可）。
+    pub fn gateway(
+        provider_id: impl Into<String>,
+        endpoint_url: String,
+        secret_ref: Option<SecretRef>,
+        timeout_secs: u64,
+        credentials: Arc<dyn CredentialStore>,
+    ) -> Result<Self, AiProviderError> {
+        let parsed = url::Url::parse(&endpoint_url)
+            .map_err(|e| AiProviderError::Other(format!("invalid endpoint url: {e}")))?;
+        let is_local = match parsed.scheme() {
+            "http" => {
+                validate_local_endpoint(&endpoint_url)?;
+                true
+            }
+            "https" => super::is_loopback_url(&parsed),
+            _ => return Err(AiProviderError::NetworkBlockedForLocal),
+        };
+        let base_url = parsed.as_str().trim_end_matches('/').to_string();
+        let client = build_http_client(timeout_secs, is_local)?;
+        Ok(Self {
+            provider_id: provider_id.into(),
+            base_url,
+            local: is_local,
+            secret_ref,
+            credentials,
+            client,
+        })
+    }
 }
 
 #[async_trait]
