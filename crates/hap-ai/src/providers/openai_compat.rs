@@ -4,11 +4,13 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use crate::providers::{
-    build_http_client, format_user_payload, map_http_status_error, map_reqwest_error,
+    ask_user_questions_parameters_schema, build_http_client, format_user_payload,
+    map_http_status_error, map_reqwest_error, plan_layout_steps_parameters_schema,
     propose_layout_patch_parameters_schema, resolve_api_key, validate_local_endpoint,
 };
 use crate::{
-    AiProviderError, CredentialStore, LlmProvider, LlmRequest, LlmResponse, SecretRef, TokenUsage,
+    AiProviderError, CredentialStore, LlmProvider, LlmRequest, LlmResponse, SecretRef,
+    ThinkingEffort, TokenUsage,
 };
 
 pub const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
@@ -124,18 +126,24 @@ impl LlmProvider for OpenAiCompatibleProvider {
         }
 
         let url = format!("{}/chat/completions", self.base_url);
-        let payload = json!({
+        let mut messages = vec![json!({
+            "role": "system",
+            "content": request.system_instruction
+        })];
+        for turn in &request.conversation_history {
+            messages.push(json!({
+                "role": if turn.role == "assistant" { "assistant" } else { "user" },
+                "content": turn.content
+            }));
+        }
+        messages.push(json!({
+            "role": "user",
+            "content": format_user_payload(&request)
+        }));
+
+        let mut payload = json!({
             "model": request.model_name,
-            "messages": [
-                {
-                    "role": "system",
-                    "content": request.system_instruction
-                },
-                {
-                    "role": "user",
-                    "content": format_user_payload(&request)
-                }
-            ],
+            "messages": messages,
             "tools": [
                 {
                     "type": "function",
@@ -144,16 +152,39 @@ impl LlmProvider for OpenAiCompatibleProvider {
                         "description": "Propose structured architectural layout patches.",
                         "parameters": propose_layout_patch_parameters_schema()
                     }
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "ask_user_questions",
+                        "description": "Ask the user structured multiple-choice questions to clarify floorplan requirements.",
+                        "parameters": ask_user_questions_parameters_schema()
+                    }
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "plan_layout_steps",
+                        "description": "Decompose a complex or multi-floor layout request into sequential execution steps.",
+                        "parameters": plan_layout_steps_parameters_schema()
+                    }
                 }
             ],
-            "tool_choice": {
-                "type": "function",
-                "function": { "name": "propose_layout_patch" }
-            }
+            "tool_choice": "auto"
         });
+        if !self.local
+            && let Some(obj) = payload.as_object_mut()
+        {
+            let effort_str = match request.thinking_effort {
+                ThinkingEffort::Low => "low",
+                ThinkingEffort::Medium => "medium",
+                ThinkingEffort::High | ThinkingEffort::ExtraHigh => "high",
+            };
+            obj.insert("reasoning_effort".to_string(), json!(effort_str));
+        }
 
         let mut req_builder = self.client.post(&url).json(&payload);
-        if let Some(key) = api_key {
+        if let Some(ref key) = api_key {
             req_builder = req_builder.bearer_auth(key);
         }
 
@@ -162,14 +193,34 @@ impl LlmProvider for OpenAiCompatibleProvider {
             .await
             .map_err(|e| map_reqwest_error(e, &secrets, self.local))?;
 
-        let status = resp.status();
+        let mut status = resp.status();
         if self.local && status.is_redirection() {
             return Err(AiProviderError::NetworkBlockedForLocal);
         }
-        let body_text = resp
+        let mut body_text = resp
             .text()
             .await
             .map_err(|e| map_reqwest_error(e, &secrets, self.local))?;
+
+        if status.as_u16() == 400
+            && body_text.contains("reasoning_effort")
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.remove("reasoning_effort");
+            let mut retry_builder = self.client.post(&url).json(&payload);
+            if let Some(ref key) = api_key {
+                retry_builder = retry_builder.bearer_auth(key);
+            }
+            let retry_resp = retry_builder
+                .send()
+                .await
+                .map_err(|e| map_reqwest_error(e, &secrets, self.local))?;
+            status = retry_resp.status();
+            body_text = retry_resp
+                .text()
+                .await
+                .map_err(|e| map_reqwest_error(e, &secrets, self.local))?;
+        }
 
         if !status.is_success() {
             return Err(map_http_status_error(status, &body_text, &secrets));
@@ -182,19 +233,31 @@ impl LlmProvider for OpenAiCompatibleProvider {
             .pointer("/choices/0/message")
             .ok_or_else(|| AiProviderError::Other("missing choices[0].message".to_string()))?;
 
-        let raw_tool_json = if let Some(args) = message.pointer("/tool_calls/0/function/arguments")
-        {
-            match args {
-                Value::String(s) => s.clone(),
-                other => other.to_string(),
-            }
-        } else if let Some(Value::String(content)) = message.get("content") {
-            content.clone()
-        } else {
-            return Err(AiProviderError::Other(
-                "OpenAI response contained neither tool_calls nor content".to_string(),
-            ));
-        };
+        let (raw_tool_json, assistant_message, raw_questions_json, raw_plan_json) =
+            if let Some(tool_call) = message.pointer("/tool_calls/0")
+                && let Some(args) = tool_call.pointer("/function/arguments")
+            {
+                let raw = match args {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                match tool_call.pointer("/function/name").and_then(Value::as_str) {
+                    Some("ask_user_questions") => (String::new(), None, Some(raw), None),
+                    Some("plan_layout_steps") => (String::new(), None, None, Some(raw)),
+                    _ => (raw, None, None, None),
+                }
+            } else if let Some(Value::String(content)) = message.get("content") {
+                let trimmed = crate::strip_markdown_json_fence(content);
+                if trimmed.starts_with('{') && trimmed.contains("\"patches\"") {
+                    (trimmed.to_string(), None, None, None)
+                } else {
+                    (String::new(), Some(content.clone()), None, None)
+                }
+            } else {
+                return Err(AiProviderError::Other(
+                    "OpenAI response contained neither tool_calls nor content".to_string(),
+                ));
+            };
 
         let input_tokens = parsed
             .pointer("/usage/prompt_tokens")
@@ -211,6 +274,9 @@ impl LlmProvider for OpenAiCompatibleProvider {
                 input_tokens,
                 output_tokens,
             },
+            assistant_message,
+            raw_questions_json,
+            raw_plan_json,
         })
     }
 }

@@ -98,6 +98,7 @@ pub async fn submit_ai_prompt(
     app: tauri::AppHandle,
     state: tauri::State<'_, GuiAppState>,
     prompt: String,
+    thinking_effort: Option<hap_app_api::ThinkingEffort>,
 ) -> Result<TauriDispatchResponse, String> {
     // Stage 1: active_cancel ロック確認のうえ短時間ロックで実行コンテキストを準備し即ロック解放
     let prepared = {
@@ -109,7 +110,9 @@ pub async fn submit_ai_prompt(
             .controller
             .lock()
             .map_err(|_| "controller lock poisoned".to_string())?;
-        let (prepared, cancel_handle) = guard.begin_ai_prompt(prompt).map_err(|e| e.to_string())?;
+        let (prepared, cancel_handle) = guard
+            .begin_ai_prompt_with_effort(prompt, thinking_effort.unwrap_or_default())
+            .map_err(|e| e.to_string())?;
         let run_id = prepared.run_id().to_string();
         *cancel_guard = Some((run_id, cancel_handle));
         prepared
@@ -132,7 +135,26 @@ pub async fn submit_ai_prompt(
     );
 
     // Stage 2: ロックを一切保持せずに非同期 LLM 通信 + 検証リトライを実行
-    let outcome = AppController::execute_ai_prompt_detached(prepared).await;
+    let (progress_tx, mut progress_rx) =
+        tokio::sync::mpsc::unbounded_channel::<hap_app_api::AiProgressEvent>();
+    let app_for_progress = app.clone();
+    let progress_task = tokio::spawn(async move {
+        while let Some(ev) = progress_rx.recv().await {
+            let _ = app_for_progress.emit(
+                DOMAIN_EVENT_CHANNEL,
+                &DomainEvent::AiProgress {
+                    run_id: ev.run_id,
+                    attempt: ev.attempt,
+                    max_attempts: ev.max_attempts,
+                    stage: ev.stage,
+                    detail: ev.detail,
+                },
+            );
+        }
+    });
+    let outcome =
+        AppController::execute_ai_prompt_detached_with_progress(prepared, progress_tx).await;
+    let _ = progress_task.await;
 
     // Stage 3: 短時間ロックで結果を反映（自身の run_id 一致時のみキャンセルハンドルを解除）
     run_guard.completed = true;

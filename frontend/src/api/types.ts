@@ -262,6 +262,8 @@ export interface ProviderProfile {
   timeout_secs: number;
 }
 
+export type ThinkingEffort = "low" | "medium" | "high" | "extra_high";
+
 export interface AiSettings {
   active_profile_id: string | null;
   profiles: ProviderProfile[];
@@ -307,8 +309,10 @@ export interface WallViewDto {
   start: Point2;
   end: Point2;
   thickness_mm: number;
+  height_mm: number;
   role: WallRole;
   is_load_bearing: boolean;
+  material_ref_id: string | null;
   is_locked: boolean;
 }
 
@@ -372,6 +376,7 @@ export interface FloorViewDto {
   name: string;
   fl_elevation_mm: number;
   floor_height_mm: number;
+  default_ceiling_height_mm: number;
   rooms: RoomViewDto[];
   walls: WallViewDto[];
   columns: ColumnViewDto[];
@@ -391,6 +396,7 @@ export interface PropertiesViewModel {
   project_name: string;
   revision: number;
   module_grid: ModuleGrid;
+  construction_method: ConstructionMethod;
   site_locked: boolOrNever;
   roof_locked: boolean;
   can_undo: boolean;
@@ -501,6 +507,29 @@ export interface AiRunTrace {
   latency_ms: number;
 }
 
+export interface QuestionOption {
+  label: string;
+  description?: string | null;
+}
+
+export interface QuestionCard {
+  id: string;
+  question: string;
+  options: QuestionOption[];
+  multi_select?: boolean;
+}
+
+export interface AiChatMessageRecord {
+  id: string;
+  role: "user" | "assistant" | string;
+  text: string;
+  run_id?: string | null;
+  outcome?: string | null;
+  diagnostics?: string[];
+  questions?: QuestionCard[];
+  timestamp: string;
+}
+
 export interface ViewModel {
   floorplan: FloorplanViewModel;
   properties: PropertiesViewModel;
@@ -511,11 +540,20 @@ export interface ViewModel {
   ai_settings: AiSettings;
   configured_secret_keys: string[];
   last_ai_trace: AiRunTrace | null;
+  ai_chat_history: AiChatMessageRecord[];
 }
 
 export type DomainEvent =
   | { event: "document_updated"; revision: number }
   | { event: "ai_state_changed"; state_name: string }
+  | {
+      event: "ai_progress";
+      run_id: string;
+      attempt: number;
+      max_attempts: number;
+      stage: string;
+      detail: string;
+    }
   | { event: "saved"; path: string }
   | { event: "live_scene_synced"; path: string; revision: number }
   | { event: "selection_changed"; target: SelectionTarget }

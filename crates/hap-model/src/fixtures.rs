@@ -65,6 +65,7 @@ pub fn empty_project(name: &str, grid: ModuleGrid) -> ProjectDocument {
         },
         locks: LockSet::default(),
         plugin_extensions: BTreeMap::new(),
+        ai_chat_history: Vec::new(),
     }
 }
 
@@ -475,5 +476,25 @@ pub fn sample_two_story_house() -> ProjectDocument {
         },
         locks: LockSet::default(),
         plugin_extensions: BTreeMap::new(),
+        ai_chat_history: Vec::new(),
     }
+}
+
+/// GUI 起動・新規作成用の標準スタータープロジェクト（初期 1F 付き）を生成する。
+pub fn starter_project(name: &str, grid: ModuleGrid) -> ProjectDocument {
+    let mut doc = empty_project(name, grid);
+    doc.building.floors.push(Floor {
+        id: FloorId::new_v4(),
+        floor_index: 1,
+        name: "1F".to_string(),
+        fl_elevation: Mm(450),
+        floor_height: Mm(2_900),
+        default_ceiling_height: Mm(2_400),
+        rooms: Vec::new(),
+        walls: Vec::new(),
+        columns: Vec::new(),
+        openings: Vec::new(),
+        stairs: Vec::new(),
+    });
+    doc
 }

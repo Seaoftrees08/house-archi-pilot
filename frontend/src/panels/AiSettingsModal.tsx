@@ -31,6 +31,7 @@ export function AiSettingsModal({
   const [endpointUrl, setEndpointUrl] = useState("");
   const [cliCommand, setCliCommand] = useState("");
   const [maxRetries, setMaxRetries] = useState(aiSettings.max_retries);
+  const [timeoutSecs, setTimeoutSecs] = useState(180);
   const [feedback, setFeedback] = useState<string | null>(null);
 
   useEffect(() => {
@@ -173,7 +174,7 @@ export function AiSettingsModal({
                   kind === "local_llm" || kind === "cli" || !keyId.trim()
                     ? null
                     : { key_id: keyId.trim() },
-                timeout_secs: 60,
+                timeout_secs: Math.min(600, Math.max(10, Math.round(timeoutSecs))),
               };
               const remaining = aiSettings.profiles.filter(
                 (p) => p.id !== newProfile.id,
@@ -249,6 +250,16 @@ export function AiSettingsModal({
                 />
               </label>
             )}
+            <label>
+              タイムアウト秒数 (10〜600)
+              <input
+                type="number"
+                min={10}
+                max={600}
+                value={timeoutSecs}
+                onChange={(e) => setTimeoutSecs(Number(e.target.value))}
+              />
+            </label>
             <label>
               最大自動リトライ回数 (0〜2)
               <input

@@ -63,7 +63,12 @@ fn t_t01_dirty_flag_undo_redo_and_selection_lock_inheritance() {
     .unwrap();
     assert!(!ctrl.view_model().properties.is_dirty);
 
-    let f1_id = FloorId::new_v4();
+    let f1_id = ctrl
+        .view_model()
+        .properties
+        .active_floor_id
+        .expect("starter 1F should exist");
+    let f2_id = FloorId::new_v4();
     let room_id = RoomId::new_v4();
     let site = Site {
         boundary: rect(0, 0, 15_000, 15_000),
@@ -85,27 +90,31 @@ fn t_t01_dirty_flag_undo_redo_and_selection_lock_inheritance() {
         batch: PatchBatch {
             idempotency_key: "tt01-add-floor".to_string(),
             source: ChangeSource::Human,
-            description: "add 1F and LDK".to_string(),
+            description: "add 2F and LDK".to_string(),
             operations: vec![
                 PatchOp::UpdateSite { site },
+                PatchOp::AddRoom {
+                    floor_id: f1_id,
+                    room: Room {
+                        id: room_id,
+                        name: "LDK".to_string(),
+                        kind: RoomKind::Living,
+                        polygon: rect(0, 0, 6_000, 5_000),
+                        ceiling_height_override: None,
+                        is_void: false,
+                        finish_ref_id: None,
+                        notes: String::new(),
+                    },
+                },
                 PatchOp::AddFloor {
                     floor: Floor {
-                        id: f1_id,
-                        floor_index: 1,
-                        name: "1F".to_string(),
-                        fl_elevation: Mm(450),
+                        id: f2_id,
+                        floor_index: 2,
+                        name: "2F".to_string(),
+                        fl_elevation: Mm(3_350),
                         floor_height: Mm(2_900),
                         default_ceiling_height: Mm(2_400),
-                        rooms: vec![Room {
-                            id: room_id,
-                            name: "LDK".to_string(),
-                            kind: RoomKind::Living,
-                            polygon: rect(0, 0, 6_000, 5_000),
-                            ceiling_height_override: None,
-                            is_void: false,
-                            finish_ref_id: None,
-                            notes: String::new(),
-                        }],
+                        rooms: vec![],
                         walls: vec![],
                         columns: vec![],
                         openings: vec![],

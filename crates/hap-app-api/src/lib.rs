@@ -1,23 +1,23 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use hap_ai::{AiOrchestrator, execute_detached_ai};
+use hap_ai::{AiOrchestrator, execute_detached_ai, execute_detached_ai_with_progress};
 pub use hap_ai::{
-    AiProviderError, AiRunTrace, AiSettings, AiSettingsError, AiWorkflowError, AiWorkflowState,
-    CredentialError, CredentialStore, DEFAULT_MAX_RETRIES, DEFAULT_PROVIDER_TIMEOUT_SECS,
-    DetachedAiInput, DetachedAiOutcome, InMemoryCredentialStore, LlmProvider,
-    ManagedCredentialStore, OsKeyringCredentialStore, ProviderFactory, ProviderKind,
-    ProviderProfile, SecretRef, load_ai_settings, save_ai_settings, validate_cli_command,
-    validate_local_endpoint,
+    AiProgressEvent, AiProviderError, AiRunTrace, AiSettings, AiSettingsError, AiWorkflowError,
+    AiWorkflowState, ChatTurn, CredentialError, CredentialStore, DEFAULT_MAX_RETRIES,
+    DEFAULT_PROVIDER_TIMEOUT_SECS, DetachedAiInput, DetachedAiOutcome, InMemoryCredentialStore,
+    LlmProvider, ManagedCredentialStore, OsKeyringCredentialStore, ProviderFactory, ProviderKind,
+    ProviderProfile, SecretRef, ThinkingEffort, load_ai_settings, save_ai_settings,
+    validate_cli_command, validate_local_endpoint,
 };
 use hap_engine::{ChangeSource, EngineError, PatchBatch, PatchEngine, PatchOp};
 use hap_estimator::{EstimateSummary, EstimatorError, estimate_project};
-use hap_model::fixtures::empty_project;
+use hap_model::fixtures::starter_project;
 pub use hap_model::{
-    Column, ColumnId, ColumnKind, Floor, FloorId, LockTarget, MaterialRefId, Mm, ModuleGrid,
-    Opening, OpeningId, OpeningKind, PluginId, Point2, ProjectDocument, RoadEdge, Roof, RoofKind,
-    Room, RoomId, RoomKind, Site, SiteRegulations, Stair, StairId, StairKind, SwingDirection,
-    SwingSide, Wall, WallId, WallRole,
+    AiChatMessageRecord, Column, ColumnId, ColumnKind, ConstructionMethod, Floor, FloorId,
+    LockTarget, MaterialRefId, Mm, ModuleGrid, Opening, OpeningId, OpeningKind, PluginId, Point2,
+    ProjectDocument, RoadEdge, Roof, RoofKind, Room, RoomId, RoomKind, Site, SiteRegulations,
+    Stair, StairId, StairKind, SwingDirection, SwingSide, Wall, WallId, WallRole,
 };
 use hap_plugin_api::{PluginError, PluginExtensionPatch, PluginHost};
 use hap_storage::{
@@ -207,8 +207,10 @@ pub struct WallViewDto {
     pub start: Point2,
     pub end: Point2,
     pub thickness_mm: i64,
+    pub height_mm: i64,
     pub role: WallRole,
     pub is_load_bearing: bool,
+    pub material_ref_id: Option<MaterialRefId>,
     pub is_locked: bool,
 }
 
@@ -290,6 +292,7 @@ pub struct FloorViewDto {
     pub name: String,
     pub fl_elevation_mm: i64,
     pub floor_height_mm: i64,
+    pub default_ceiling_height_mm: i64,
     pub rooms: Vec<RoomViewDto>,
     pub walls: Vec<WallViewDto>,
     pub columns: Vec<ColumnViewDto>,
@@ -313,6 +316,7 @@ pub struct PropertiesViewModel {
     pub project_name: String,
     pub revision: u64,
     pub module_grid: ModuleGrid,
+    pub construction_method: ConstructionMethod,
     pub site_locked: bool,
     pub roof_locked: bool,
     pub can_undo: bool,
@@ -359,20 +363,43 @@ pub struct ViewModel {
     pub ai_settings: AiSettings,
     pub configured_secret_keys: Vec<String>,
     pub last_ai_trace: Option<AiRunTrace>,
+    pub ai_chat_history: Vec<AiChatMessageRecord>,
 }
 
 /// Core からの通知イベント。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DomainEvent {
-    DocumentUpdated { revision: u64 },
-    AiStateChanged { state_name: String },
-    Saved { path: String },
-    LiveSceneSynced { path: String, revision: u64 },
-    SelectionChanged { target: SelectionTarget },
+    DocumentUpdated {
+        revision: u64,
+    },
+    AiStateChanged {
+        state_name: String,
+    },
+    AiProgress {
+        run_id: String,
+        attempt: u8,
+        max_attempts: u8,
+        stage: String,
+        detail: String,
+    },
+    Saved {
+        path: String,
+    },
+    LiveSceneSynced {
+        path: String,
+        revision: u64,
+    },
+    SelectionChanged {
+        target: SelectionTarget,
+    },
     AiSettingsUpdated,
-    HeavyCalculationQueued { kind: CalculationKind },
-    ErrorOccurred { message: String },
+    HeavyCalculationQueued {
+        kind: CalculationKind,
+    },
+    ErrorOccurred {
+        message: String,
+    },
 }
 
 #[derive(Debug, Error)]
@@ -461,6 +488,7 @@ pub struct AppController {
     current_file_path: Option<String>,
     active_floor_id: Option<FloorId>,
     selection: SelectionTarget,
+    ai_chat_history: Vec<AiChatMessageRecord>,
 }
 
 impl AppController {
@@ -494,7 +522,7 @@ impl AppController {
     }
 
     pub fn new_empty(name: &str, grid: ModuleGrid, live_scene_dir: Option<PathBuf>) -> Self {
-        Self::with_default_store(empty_project(name, grid), live_scene_dir)
+        Self::with_default_store(starter_project(name, grid), live_scene_dir)
     }
 
     fn build_internal(
@@ -506,6 +534,7 @@ impl AppController {
     ) -> Self {
         let initial_rev = doc.revision;
         let initial_floor_id = doc.building.floors.first().map(|f| f.id);
+        let initial_chat = doc.ai_chat_history.clone();
         let engine = PatchEngine::new(doc);
         let ai = AiOrchestrator::new(credential_store.clone());
         let mut controller = Self {
@@ -526,6 +555,7 @@ impl AppController {
             current_file_path: None,
             active_floor_id: initial_floor_id,
             selection: SelectionTarget::None,
+            ai_chat_history: initial_chat,
         };
         controller.recompute_derived();
         controller
@@ -629,9 +659,10 @@ impl AppController {
         let mut events = Vec::new();
         match cmd {
             UiCommand::NewProject { name, grid } => {
-                let doc = empty_project(&name, grid);
+                let doc = starter_project(&name, grid);
                 self.engine.replace_document(doc);
                 self.assets.clear();
+                self.ai_chat_history.clear();
                 let reset_ai = !matches!(self.ai.state(), AiWorkflowState::Idle);
                 self.ai.reset();
                 self.saved_revision = Some(self.engine.document().revision);
@@ -652,6 +683,7 @@ impl AppController {
             }
             UiCommand::OpenProject { path } => {
                 let loaded = load_project(&path)?;
+                self.ai_chat_history = loaded.document.ai_chat_history.clone();
                 self.engine.replace_document(loaded.document);
                 self.assets = loaded.assets;
                 let reset_ai = !matches!(self.ai.state(), AiWorkflowState::Idle);
@@ -673,7 +705,9 @@ impl AppController {
                 self.sync_live_scene_if_configured(&mut events)?;
             }
             UiCommand::SaveProject { path } => {
-                save_project(&path, self.engine.document(), &self.assets)?;
+                let mut doc_to_save = self.engine.document().clone();
+                doc_to_save.ai_chat_history = self.ai_chat_history.clone();
+                save_project(&path, &doc_to_save, &self.assets)?;
                 self.saved_revision = Some(self.engine.document().revision);
                 self.plugin_dirty = false;
                 let path_str = path.to_string_lossy().into_owned();
@@ -762,6 +796,7 @@ impl AppController {
                 self.last_report = res.report;
                 self.last_estimate = estimate_project(self.engine.document()).ok();
                 self.normalize_active_floor_and_selection();
+                self.record_ai_outcome_update(&run_id, "applied");
                 events.push(DomainEvent::AiStateChanged {
                     state_name: "applied".to_string(),
                 });
@@ -772,6 +807,7 @@ impl AppController {
             }
             UiCommand::RejectAiProposal { run_id } => {
                 self.ai.reject_proposal(&run_id)?;
+                self.record_ai_outcome_update(&run_id, "rejected");
                 events.push(DomainEvent::AiStateChanged {
                     state_name: "rejected".to_string(),
                 });
@@ -794,13 +830,26 @@ impl AppController {
         &mut self,
         prompt: String,
     ) -> Result<(PreparedAiExecution, AiCancelHandle), AppError> {
+        self.begin_ai_prompt_with_effort(prompt, ThinkingEffort::Medium)
+    }
+
+    pub fn begin_ai_prompt_with_effort(
+        &mut self,
+        prompt: String,
+        thinking_effort: ThinkingEffort,
+    ) -> Result<(PreparedAiExecution, AiCancelHandle), AppError> {
         let profile = self
             .ai_settings
             .active_profile()
             .ok_or(AppError::NoActiveAiProfile)?
             .clone();
         let provider = ProviderFactory::build(&profile, self.credential_store.clone())?;
-        self.begin_ai_prompt_with_provider(prompt, provider, profile.model_name)
+        self.begin_ai_prompt_with_provider_and_effort(
+            prompt,
+            provider,
+            profile.model_name,
+            thinking_effort,
+        )
     }
 
     /// テストおよび明示プロバイダ指定用の Stage 1 準備メソッド。
@@ -810,6 +859,22 @@ impl AppController {
         provider: Arc<dyn LlmProvider>,
         model_name: String,
     ) -> Result<(PreparedAiExecution, AiCancelHandle), AppError> {
+        self.begin_ai_prompt_with_provider_and_effort(
+            prompt,
+            provider,
+            model_name,
+            ThinkingEffort::Medium,
+        )
+    }
+
+    /// テストおよび明示プロバイダ指定・思考深度指定用の Stage 1 準備メソッド。
+    pub fn begin_ai_prompt_with_provider_and_effort(
+        &mut self,
+        prompt: String,
+        provider: Arc<dyn LlmProvider>,
+        model_name: String,
+        thinking_effort: ThinkingEffort,
+    ) -> Result<(PreparedAiExecution, AiCancelHandle), AppError> {
         if matches!(
             self.ai.state(),
             AiWorkflowState::CollectingContext
@@ -818,9 +883,31 @@ impl AppController {
         ) {
             return Err(AppError::AiBusy);
         }
-        let input = self
-            .ai
-            .prepare_detached_run(&self.engine, model_name, &prompt);
+        let history: Vec<ChatTurn> = self
+            .ai_chat_history
+            .iter()
+            .map(|m| ChatTurn {
+                role: m.role.clone(),
+                content: m.text.clone(),
+            })
+            .collect();
+        let input = self.ai.prepare_detached_run_with_history_and_effort(
+            &self.engine,
+            model_name,
+            &prompt,
+            history,
+            thinking_effort,
+        );
+        self.ai_chat_history.push(AiChatMessageRecord {
+            id: FloorId::new_v4().to_string(),
+            role: "user".to_string(),
+            text: input.safe_prompt.clone(),
+            run_id: Some(input.run_id.clone()),
+            outcome: None,
+            diagnostics: Vec::new(),
+            questions: Vec::new(),
+            timestamp: now_timestamp_string(),
+        });
         let (tx, cancel_rx) = watch::channel(false);
         Ok((
             PreparedAiExecution {
@@ -842,6 +929,20 @@ impl AppController {
         .await
     }
 
+    /// リアルタイム進捗通知付きで Stage 2 を実行する。
+    pub async fn execute_ai_prompt_detached_with_progress(
+        prepared: PreparedAiExecution,
+        progress_tx: tokio::sync::mpsc::UnboundedSender<AiProgressEvent>,
+    ) -> DetachedAiOutcome {
+        execute_detached_ai_with_progress(
+            &prepared.input,
+            prepared.provider.as_ref(),
+            prepared.cancel_rx,
+            progress_tx,
+        )
+        .await
+    }
+
     /// Stage 1〜2 の異常終了・Future 中断時に `GeneratingPatch` 固着を解除する。
     pub fn abort_ai_prompt(&mut self, run_id: &str) -> Vec<DomainEvent> {
         if self.ai.abort_detached_run(run_id) {
@@ -858,12 +959,14 @@ impl AppController {
         &mut self,
         outcome: DetachedAiOutcome,
     ) -> Result<Vec<DomainEvent>, AppError> {
+        let outcome_for_log = outcome.clone();
         if !self
             .ai
             .finish_detached_run_if_active(self.engine.document().revision, outcome)
         {
             return Ok(Vec::new());
         }
+        self.record_detached_outcome(&outcome_for_log);
         Ok(vec![DomainEvent::AiStateChanged {
             state_name: ai_state_label(self.ai.state()).to_string(),
         }])
@@ -956,6 +1059,7 @@ impl AppController {
                     name: f.name.clone(),
                     fl_elevation_mm: f.fl_elevation.0,
                     floor_height_mm: f.floor_height.0,
+                    default_ceiling_height_mm: f.default_ceiling_height.0,
                     is_locked: doc
                         .locks
                         .is_effectively_locked(doc, &LockTarget::Floor(f.id)),
@@ -984,8 +1088,10 @@ impl AppController {
                             start: w.start,
                             end: w.end,
                             thickness_mm: w.thickness.0,
+                            height_mm: w.height.0,
                             role: w.role,
                             is_load_bearing: w.is_load_bearing,
+                            material_ref_id: w.material_ref_id,
                             is_locked: doc
                                 .locks
                                 .is_effectively_locked(doc, &LockTarget::Wall(w.id)),
@@ -1039,6 +1145,7 @@ impl AppController {
                 project_name: doc.metadata.name.clone(),
                 revision: doc.revision,
                 module_grid: doc.building.module_grid,
+                construction_method: doc.building.construction_method,
                 site_locked: doc.locks.site_locked,
                 roof_locked: doc.locks.roof_locked,
                 can_undo: self.engine.can_undo(),
@@ -1060,6 +1167,93 @@ impl AppController {
             ai_settings: self.ai_settings.clone(),
             configured_secret_keys: self.configured_secret_keys(),
             last_ai_trace: self.ai.last_trace().cloned(),
+            ai_chat_history: self.ai_chat_history.clone(),
+        }
+    }
+
+    fn record_detached_outcome(&mut self, outcome: &DetachedAiOutcome) {
+        if outcome.cancelled {
+            self.ai_chat_history.push(AiChatMessageRecord {
+                id: FloorId::new_v4().to_string(),
+                role: "assistant".to_string(),
+                text: "AI実行がキャンセルされました。".to_string(),
+                run_id: Some(outcome.run_id.clone()),
+                outcome: Some("cancelled".to_string()),
+                diagnostics: Vec::new(),
+                questions: Vec::new(),
+                timestamp: now_timestamp_string(),
+            });
+            return;
+        }
+        if let Some(msg) = &outcome.assistant_message {
+            self.ai_chat_history.push(AiChatMessageRecord {
+                id: FloorId::new_v4().to_string(),
+                role: "assistant".to_string(),
+                text: msg.clone(),
+                run_id: Some(outcome.run_id.clone()),
+                outcome: None,
+                diagnostics: Vec::new(),
+                questions: outcome.questions.clone(),
+                timestamp: now_timestamp_string(),
+            });
+            return;
+        }
+        match &outcome.next_state {
+            AiWorkflowState::WaitingForApproval(p) => {
+                self.ai_chat_history.push(AiChatMessageRecord {
+                    id: FloorId::new_v4().to_string(),
+                    role: "assistant".to_string(),
+                    text: p.rationale.clone(),
+                    run_id: Some(p.run_id.clone()),
+                    outcome: Some("waiting_for_approval".to_string()),
+                    diagnostics: Vec::new(),
+                    questions: Vec::new(),
+                    timestamp: now_timestamp_string(),
+                });
+            }
+            AiWorkflowState::Escalated {
+                run_id,
+                reason,
+                diagnostics,
+            } => {
+                self.ai_chat_history.push(AiChatMessageRecord {
+                    id: FloorId::new_v4().to_string(),
+                    role: "assistant".to_string(),
+                    text: reason.clone(),
+                    run_id: Some(run_id.clone()),
+                    outcome: Some("escalated".to_string()),
+                    diagnostics: diagnostics.clone(),
+                    questions: Vec::new(),
+                    timestamp: now_timestamp_string(),
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn record_ai_outcome_update(&mut self, run_id: &str, new_outcome: &str) {
+        if let Some(last) = self
+            .ai_chat_history
+            .iter_mut()
+            .rev()
+            .find(|m| m.role == "assistant" && m.run_id.as_deref() == Some(run_id))
+        {
+            last.outcome = Some(new_outcome.to_string());
+        } else {
+            self.ai_chat_history.push(AiChatMessageRecord {
+                id: FloorId::new_v4().to_string(),
+                role: "assistant".to_string(),
+                text: if new_outcome == "applied" {
+                    "提案を承認して適用しました。".to_string()
+                } else {
+                    "提案を却下しました。".to_string()
+                },
+                run_id: Some(run_id.to_string()),
+                outcome: Some(new_outcome.to_string()),
+                diagnostics: Vec::new(),
+                questions: Vec::new(),
+                timestamp: now_timestamp_string(),
+            });
         }
     }
 
@@ -1184,6 +1378,14 @@ impl AppController {
         }
         Ok(())
     }
+}
+
+fn now_timestamp_string() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format!("unix:{secs}")
 }
 
 fn ai_state_label(state: &AiWorkflowState) -> &'static str {

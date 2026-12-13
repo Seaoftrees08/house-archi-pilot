@@ -9,8 +9,8 @@ use hap_app_api::{AppController, CalculationKind, DomainEvent, UiCommand};
 use hap_engine::{ChangeSource, PatchBatch, PatchOp};
 use hap_model::fixtures::empty_project;
 use hap_model::{
-    Floor, FloorId, LockTarget, Mm, ModuleGrid, PluginId, Point2, RoadEdge, Room, RoomId, RoomKind,
-    Site, SiteRegulations, Wall, WallId, WallRole,
+    LockTarget, Mm, ModuleGrid, PluginId, Point2, RoadEdge, Room, RoomId, RoomKind, Site,
+    SiteRegulations, Wall, WallId, WallRole,
 };
 use hap_plugin_api::{PluginCapability, PluginExtensionPatch, PluginKind, PluginManifest};
 use hap_storage::LIVE_SCENE_FILENAME;
@@ -68,8 +68,12 @@ async fn t_u02_headless_e2e_lifecycle_via_app_controller() {
             .any(|e| matches!(e, DomainEvent::LiveSceneSynced { .. }))
     );
 
-    // 2. 敷地更新 + 1F と「小さい部屋」(最小面積未満 -> 整合性エラー検知確認) を追加
-    let f1_id = FloorId::new_v4();
+    // 2. 敷地更新 + 既存の 1F へ「小さい部屋」(最小面積未満 -> 整合性エラー検知確認) を追加
+    let f1_id = ctrl
+        .view_model()
+        .properties
+        .active_floor_id
+        .expect("starter 1F should exist");
     let tiny_room_id = RoomId::new_v4();
     let site = Site {
         boundary: rect(0, 0, 15_000, 15_000),
@@ -91,31 +95,20 @@ async fn t_u02_headless_e2e_lifecycle_via_app_controller() {
         batch: PatchBatch {
             idempotency_key: "step2-init-floor".to_string(),
             source: ChangeSource::Human,
-            description: "1Fと極小部屋を追加".to_string(),
+            description: "1Fに極小部屋を追加".to_string(),
             operations: vec![
                 PatchOp::UpdateSite { site },
-                PatchOp::AddFloor {
-                    floor: Floor {
-                        id: f1_id,
-                        floor_index: 1,
-                        name: "1F".to_string(),
-                        fl_elevation: Mm(450),
-                        floor_height: Mm(2_900),
-                        default_ceiling_height: Mm(2_400),
-                        rooms: vec![Room {
-                            id: tiny_room_id,
-                            name: "極小仮部屋".to_string(),
-                            kind: RoomKind::Storage,
-                            polygon: rect(0, 0, 200, 200), // 0.04 m2 -> ROOM-002 エラー
-                            ceiling_height_override: None,
-                            is_void: false,
-                            finish_ref_id: None,
-                            notes: String::new(),
-                        }],
-                        walls: vec![],
-                        columns: vec![],
-                        openings: vec![],
-                        stairs: vec![],
+                PatchOp::AddRoom {
+                    floor_id: f1_id,
+                    room: Room {
+                        id: tiny_room_id,
+                        name: "極小仮部屋".to_string(),
+                        kind: RoomKind::Storage,
+                        polygon: rect(0, 0, 200, 200), // 0.04 m2 -> ROOM-002 エラー
+                        ceiling_height_override: None,
+                        is_void: false,
+                        finish_ref_id: None,
+                        notes: String::new(),
                     },
                 },
             ],
@@ -171,6 +164,9 @@ async fn t_u02_headless_e2e_lifecycle_via_app_controller() {
                 input_tokens: 120,
                 output_tokens: 80,
             },
+            assistant_message: None,
+            raw_questions_json: None,
+            raw_plan_json: None,
         })],
     );
 

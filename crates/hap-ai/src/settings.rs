@@ -11,8 +11,8 @@ use crate::providers::validate_local_endpoint;
 use crate::{DEFAULT_MAX_RETRIES, SecretRef};
 
 pub const MIN_PROVIDER_TIMEOUT_SECS: u64 = 1;
-pub const MAX_PROVIDER_TIMEOUT_SECS: u64 = 300;
-pub const DEFAULT_PROVIDER_TIMEOUT_SECS: u64 = 60;
+pub const MAX_PROVIDER_TIMEOUT_SECS: u64 = 600;
+pub const DEFAULT_PROVIDER_TIMEOUT_SECS: u64 = 180;
 pub const ALLOWED_CLI_COMMANDS: &[&str] = &["claude", "codex", "gemini", "ollama"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

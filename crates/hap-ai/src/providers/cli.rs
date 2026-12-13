@@ -37,7 +37,7 @@ impl CliSubprocessProvider {
             provider_id: provider_id.into(),
             cli_command,
             cli_args,
-            timeout_secs: timeout_secs.clamp(1, 300),
+            timeout_secs: timeout_secs.clamp(1, 600),
             credentials,
         })
     }
@@ -155,6 +155,9 @@ impl LlmProvider for CliSubprocessProvider {
         Ok(LlmResponse {
             raw_tool_json: stdout,
             token_usage: TokenUsage::default(),
+            assistant_message: None,
+            raw_questions_json: None,
+            raw_plan_json: None,
         })
     }
 }

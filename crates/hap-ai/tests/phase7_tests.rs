@@ -15,6 +15,9 @@ fn make_tool_json(args: &ProposeLayoutPatchArgs) -> LlmResponse {
             input_tokens: 100,
             output_tokens: 50,
         },
+        assistant_message: None,
+        raw_questions_json: None,
+        raw_plan_json: None,
     }
 }
 
@@ -285,13 +288,17 @@ async fn t_a05_prompt_injection_and_secret_redaction_and_error_handling() {
     assert!(!state_json.contains(&mask_target));
 
     // 2. 未知フィールド含む不正 JSON・タイムアウトエラー処理
+    let bad_resp = LlmResponse {
+        raw_tool_json: r#"{"patches":[],"idempotency_key":"k","rationale":"r","unknown":1}"#
+            .to_string(),
+        token_usage: TokenUsage::default(),
+        assistant_message: None,
+        raw_questions_json: None,
+        raw_plan_json: None,
+    };
     let bad_json_mock = MockLlmProvider::new(
         "openai",
-        vec![Ok(LlmResponse {
-            raw_tool_json: r#"{"patches":[],"idempotency_key":"k","rationale":"r","unknown":1}"#
-                .to_string(),
-            token_usage: TokenUsage::default(),
-        })],
+        vec![Ok(bad_resp.clone()), Ok(bad_resp.clone()), Ok(bad_resp)],
     );
     let mut orch2 = AiOrchestrator::new(store.clone());
     orch2

@@ -7,6 +7,7 @@ import type {
   ModuleGrid,
   SecretRef,
   TauriDispatchResponse,
+  ThinkingEffort,
   UiCommand,
   ViewModel,
 } from "./types";
@@ -14,7 +15,10 @@ import type {
 export interface HapClient {
   getViewModel(): Promise<ViewModel>;
   dispatchCommand(command: UiCommand): Promise<TauriDispatchResponse>;
-  submitAiPrompt(prompt: string): Promise<TauriDispatchResponse>;
+  submitAiPrompt(
+    prompt: string,
+    thinkingEffort?: ThinkingEffort,
+  ): Promise<TauriDispatchResponse>;
   cancelAiPrompt(): Promise<boolean>;
   getAiSettings(): Promise<AiSettingsViewDto>;
   updateAiSettings(settings: AiSettings): Promise<AiSettingsViewDto>;
@@ -37,8 +41,11 @@ export function createTauriClient(): HapClient {
     getViewModel: () => invoke<ViewModel>("get_view_model"),
     dispatchCommand: (command) =>
       invoke<TauriDispatchResponse>("dispatch_command", { command }),
-    submitAiPrompt: (prompt) =>
-      invoke<TauriDispatchResponse>("submit_ai_prompt", { prompt }),
+    submitAiPrompt: (prompt, thinkingEffort) =>
+      invoke<TauriDispatchResponse>("submit_ai_prompt", {
+        prompt,
+        thinking_effort: thinkingEffort ?? "medium",
+      }),
     cancelAiPrompt: () => invoke<boolean>("cancel_ai_prompt"),
     getAiSettings: () => invoke<AiSettingsViewDto>("get_ai_settings"),
     updateAiSettings: (settings) =>
@@ -73,6 +80,7 @@ export function createDefaultMockViewModel(
           name: "1F",
           fl_elevation_mm: 450,
           floor_height_mm: 2900,
+          default_ceiling_height_mm: 2400,
           rooms: [],
           walls: [],
           columns: [],
@@ -112,6 +120,7 @@ export function createDefaultMockViewModel(
       project_name: name,
       revision: 0,
       module_grid: grid,
+      construction_method: "wood_post_and_beam",
       site_locked: false,
       roof_locked: false,
       can_undo: false,
@@ -134,6 +143,7 @@ export function createDefaultMockViewModel(
     },
     configured_secret_keys: [],
     last_ai_trace: null,
+    ai_chat_history: [],
   };
 }
 
@@ -203,7 +213,13 @@ export function createInMemoryMockClient(initial?: ViewModel): HapClient {
       for (const ev of events) emit(ev);
       return { events, view_model: structuredClone(vm) };
     },
-    async submitAiPrompt() {
+    async submitAiPrompt(prompt) {
+      vm.ai_chat_history.push({
+        id: crypto.randomUUID(),
+        role: "user",
+        text: prompt,
+        timestamp: new Date().toISOString(),
+      });
       const ev: DomainEvent = {
         event: "ai_state_changed",
         state_name: "escalated",
@@ -214,6 +230,14 @@ export function createInMemoryMockClient(initial?: ViewModel): HapClient {
         reason: "モッククライアントでは実LLM通信を行いません",
         diagnostics: [],
       };
+      vm.ai_chat_history.push({
+        id: crypto.randomUUID(),
+        role: "assistant",
+        text: "モッククライアントでは実LLM通信を行いません",
+        run_id: "mock-run",
+        outcome: "escalated",
+        timestamp: new Date().toISOString(),
+      });
       emit(ev);
       return { events: [ev], view_model: structuredClone(vm) };
     },
