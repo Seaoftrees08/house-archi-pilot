@@ -103,12 +103,32 @@ export function AiChatPanel({
     Record<string, Record<string, string>>
   >({});
   const [questionPages, setQuestionPages] = useState<Record<string, number>>({});
+  const [elapsedSecs, setElapsedSecs] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const timelineRef = useRef<HTMLDivElement | null>(null);
   const { ai_state, pending_ai_diff, ai_settings, ai_chat_history } = viewModel;
 
   const activeProfile = ai_settings.profiles.find(
     (p) => p.id === ai_settings.active_profile_id,
   );
+
+  useEffect(() => {
+    if (!aiBusy) {
+      setElapsedSecs(0);
+      return;
+    }
+    setElapsedSecs(0);
+    const timer = window.setInterval(() => {
+      setElapsedSecs((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [aiBusy]);
+
+  useEffect(() => {
+    const el = timelineRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [ai_chat_history.length, aiBusy, pending_ai_diff]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -149,7 +169,7 @@ export function AiChatPanel({
         )}
       </div>
 
-      <div className="ai-chat-timeline" aria-label="AI会話履歴">
+      <div ref={timelineRef} className="ai-chat-timeline" aria-label="AI会話履歴">
         {ai_chat_history.length === 0 ? (
           <div className="ai-quick-prompts">
             <p className="muted-text">
@@ -283,6 +303,32 @@ export function AiChatPanel({
               )}
             </div>
           ))
+        )}
+        {aiBusy && (
+          <div className="ai-thinking-card" role="status" aria-live="polite">
+            <div className="ai-thinking-header">
+              <span className="ai-thinking-dot" aria-hidden="true" />
+              <span className="ai-thinking-title">
+                思考中... · {elapsedSecs}s
+              </span>
+            </div>
+            <ul className="ai-thinking-steps">
+              <li className="step-done">✓ 設計コンテキスト・ロック情報を収集</li>
+              <li
+                className={
+                  ai_state.state === "validating" ? "step-done" : "step-active"
+                }
+              >
+                {ai_state.state === "validating" ? "✓" : "●"}{" "}
+                {activeProfile
+                  ? `${activeProfile.model_name} で回答・間取り案を生成中`
+                  : "モデルで回答・間取り案を生成中"}
+              </li>
+              {ai_state.state === "validating" && (
+                <li className="step-active">● Rust 整合性・法規チェックを実行中</li>
+              )}
+            </ul>
+          </div>
         )}
       </div>
 
