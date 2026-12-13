@@ -9,6 +9,7 @@ interface TopToolbarProps {
   onUndo: () => void;
   onRedo: () => void;
   onSelectFloor: (floorId: string) => void;
+  onAddFloor: () => void;
 }
 
 export function TopToolbar({
@@ -19,6 +20,7 @@ export function TopToolbar({
   onUndo,
   onRedo,
   onSelectFloor,
+  onAddFloor,
 }: TopToolbarProps) {
   const gridSnapEnabled = useUiStore((s) => s.gridSnapEnabled);
   const setGridSnapEnabled = useUiStore((s) => s.setGridSnapEnabled);
@@ -77,6 +79,13 @@ export function TopToolbar({
             </option>
           ))}
         </select>
+        <button
+          type="button"
+          title="新しい階を追加"
+          onClick={onAddFloor}
+        >
+          +階追加
+        </button>
 
         <button
           type="button"

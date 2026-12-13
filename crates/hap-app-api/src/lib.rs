@@ -12,12 +12,12 @@ pub use hap_ai::{
 };
 use hap_engine::{ChangeSource, EngineError, PatchBatch, PatchEngine, PatchOp};
 use hap_estimator::{EstimateSummary, EstimatorError, estimate_project};
-use hap_model::fixtures::empty_project;
+use hap_model::fixtures::starter_project;
 pub use hap_model::{
-    Column, ColumnId, ColumnKind, Floor, FloorId, LockTarget, MaterialRefId, Mm, ModuleGrid,
-    Opening, OpeningId, OpeningKind, PluginId, Point2, ProjectDocument, RoadEdge, Roof, RoofKind,
-    Room, RoomId, RoomKind, Site, SiteRegulations, Stair, StairId, StairKind, SwingDirection,
-    SwingSide, Wall, WallId, WallRole,
+    Column, ColumnId, ColumnKind, ConstructionMethod, Floor, FloorId, LockTarget, MaterialRefId,
+    Mm, ModuleGrid, Opening, OpeningId, OpeningKind, PluginId, Point2, ProjectDocument, RoadEdge,
+    Roof, RoofKind, Room, RoomId, RoomKind, Site, SiteRegulations, Stair, StairId, StairKind,
+    SwingDirection, SwingSide, Wall, WallId, WallRole,
 };
 use hap_plugin_api::{PluginError, PluginExtensionPatch, PluginHost};
 use hap_storage::{
@@ -207,8 +207,10 @@ pub struct WallViewDto {
     pub start: Point2,
     pub end: Point2,
     pub thickness_mm: i64,
+    pub height_mm: i64,
     pub role: WallRole,
     pub is_load_bearing: bool,
+    pub material_ref_id: Option<MaterialRefId>,
     pub is_locked: bool,
 }
 
@@ -290,6 +292,7 @@ pub struct FloorViewDto {
     pub name: String,
     pub fl_elevation_mm: i64,
     pub floor_height_mm: i64,
+    pub default_ceiling_height_mm: i64,
     pub rooms: Vec<RoomViewDto>,
     pub walls: Vec<WallViewDto>,
     pub columns: Vec<ColumnViewDto>,
@@ -313,6 +316,7 @@ pub struct PropertiesViewModel {
     pub project_name: String,
     pub revision: u64,
     pub module_grid: ModuleGrid,
+    pub construction_method: ConstructionMethod,
     pub site_locked: bool,
     pub roof_locked: bool,
     pub can_undo: bool,
@@ -494,7 +498,7 @@ impl AppController {
     }
 
     pub fn new_empty(name: &str, grid: ModuleGrid, live_scene_dir: Option<PathBuf>) -> Self {
-        Self::with_default_store(empty_project(name, grid), live_scene_dir)
+        Self::with_default_store(starter_project(name, grid), live_scene_dir)
     }
 
     fn build_internal(
@@ -629,7 +633,7 @@ impl AppController {
         let mut events = Vec::new();
         match cmd {
             UiCommand::NewProject { name, grid } => {
-                let doc = empty_project(&name, grid);
+                let doc = starter_project(&name, grid);
                 self.engine.replace_document(doc);
                 self.assets.clear();
                 let reset_ai = !matches!(self.ai.state(), AiWorkflowState::Idle);
@@ -956,6 +960,7 @@ impl AppController {
                     name: f.name.clone(),
                     fl_elevation_mm: f.fl_elevation.0,
                     floor_height_mm: f.floor_height.0,
+                    default_ceiling_height_mm: f.default_ceiling_height.0,
                     is_locked: doc
                         .locks
                         .is_effectively_locked(doc, &LockTarget::Floor(f.id)),
@@ -984,8 +989,10 @@ impl AppController {
                             start: w.start,
                             end: w.end,
                             thickness_mm: w.thickness.0,
+                            height_mm: w.height.0,
                             role: w.role,
                             is_load_bearing: w.is_load_bearing,
+                            material_ref_id: w.material_ref_id,
                             is_locked: doc
                                 .locks
                                 .is_effectively_locked(doc, &LockTarget::Wall(w.id)),
@@ -1039,6 +1046,7 @@ impl AppController {
                 project_name: doc.metadata.name.clone(),
                 revision: doc.revision,
                 module_grid: doc.building.module_grid,
+                construction_method: doc.building.construction_method,
                 site_locked: doc.locks.site_locked,
                 roof_locked: doc.locks.roof_locked,
                 can_undo: self.engine.can_undo(),

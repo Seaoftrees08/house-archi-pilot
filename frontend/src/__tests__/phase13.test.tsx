@@ -172,6 +172,7 @@ describe("Phase 13: 2D間取りキャンバス座標変換・パッチ発行・�
       name: "2F",
       fl_elevation_mm: 3350,
       floor_height_mm: 2800,
+      default_ceiling_height_mm: 2400,
       rooms: [],
       walls: [],
       columns: [],

@@ -11,6 +11,7 @@ import type {
 } from "../api/types";
 import { useUiStore } from "../store/uiStore";
 import {
+  computeFitViewport,
   computeGridLines,
   gridPitchMm,
   mmToScreen,
@@ -116,6 +117,7 @@ export function FloorplanCanvas({
 }: FloorplanCanvasProps) {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const lastFittedSiteRef = useRef<string | null>(null);
   const [drag, setDrag] = useState<DragSession>({ kind: "none" });
 
   const activeTool = useUiStore((s) => s.activeTool);
@@ -144,6 +146,28 @@ export function FloorplanCanvas({
     observer.observe(el);
     return () => observer.disconnect();
   }, [setViewport]);
+
+  // 敷地境界の初回読込・変更時に敷地全体が中央に収まるよう自動フィット
+  const siteBoundaryKey = JSON.stringify(viewModel.floorplan.site.boundary);
+  useEffect(() => {
+    if (viewport.widthPx <= 0 || viewport.heightPx <= 0) return;
+    if (lastFittedSiteRef.current === siteBoundaryKey) return;
+    lastFittedSiteRef.current = siteBoundaryKey;
+    const fit = computeFitViewport(
+      viewModel.floorplan.site.boundary,
+      viewport.widthPx,
+      viewport.heightPx,
+    );
+    if (fit.pxPerMm !== undefined) {
+      setViewport(fit);
+    }
+  }, [
+    siteBoundaryKey,
+    setViewport,
+    viewModel.floorplan.site.boundary,
+    viewport.heightPx,
+    viewport.widthPx,
+  ]);
 
   // Escape キーで進行中のドラッグ・ゴーストを強制キャンセル
   useEffect(() => {
@@ -1003,6 +1027,48 @@ export function FloorplanCanvas({
           </g>
         )}
       </svg>
+      <div className="canvas-zoom-controls" aria-label="ズーム操作">
+        <button
+          type="button"
+          aria-label="ズームアウト"
+          onClick={() =>
+            setViewport({
+              pxPerMm: Math.max(0.005, viewport.pxPerMm / 1.25),
+            })
+          }
+        >
+          -
+        </button>
+        <span className="zoom-readout">
+          {Math.round(viewport.pxPerMm * 1000)}px/m
+        </span>
+        <button
+          type="button"
+          aria-label="ズームイン"
+          onClick={() =>
+            setViewport({
+              pxPerMm: Math.min(0.4, viewport.pxPerMm * 1.25),
+            })
+          }
+        >
+          +
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            const fit = computeFitViewport(
+              viewModel.floorplan.site.boundary,
+              viewport.widthPx,
+              viewport.heightPx,
+            );
+            if (fit.pxPerMm !== undefined) {
+              setViewport(fit);
+            }
+          }}
+        >
+          全体表示
+        </button>
+      </div>
     </div>
   );
 }

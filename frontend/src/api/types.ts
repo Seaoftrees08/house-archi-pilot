@@ -307,8 +307,10 @@ export interface WallViewDto {
   start: Point2;
   end: Point2;
   thickness_mm: number;
+  height_mm: number;
   role: WallRole;
   is_load_bearing: boolean;
+  material_ref_id: string | null;
   is_locked: boolean;
 }
 
@@ -372,6 +374,7 @@ export interface FloorViewDto {
   name: string;
   fl_elevation_mm: number;
   floor_height_mm: number;
+  default_ceiling_height_mm: number;
   rooms: RoomViewDto[];
   walls: WallViewDto[];
   columns: ColumnViewDto[];
@@ -391,6 +394,7 @@ export interface PropertiesViewModel {
   project_name: string;
   revision: number;
   module_grid: ModuleGrid;
+  construction_method: ConstructionMethod;
   site_locked: boolOrNever;
   roof_locked: boolean;
   can_undo: boolean;

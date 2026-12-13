@@ -101,3 +101,40 @@ export function computeGridLines(
 
   return { verticals, horizontals };
 }
+
+/**
+ * ポリゴン（主に敷地境界）がキャンバス中央に収まるビューポート設定を計算する。
+ */
+export function computeFitViewport(
+  boundary: Point2[],
+  widthPx: number,
+  heightPx: number,
+  paddingPx = 48,
+): Partial<ViewportState> {
+  if (boundary.length === 0 || widthPx <= 0 || heightPx <= 0) {
+    return {};
+  }
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const p of boundary) {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+  const spanX = Math.max(1000, maxX - minX);
+  const spanY = Math.max(1000, maxY - minY);
+  const availW = Math.max(64, widthPx - paddingPx * 2);
+  const availH = Math.max(64, heightPx - paddingPx * 2);
+  const pxPerMm = Math.min(0.4, Math.max(0.005, Math.min(availW / spanX, availH / spanY)));
+
+  return {
+    centerMm: {
+      x: Math.round((minX + maxX) / 2),
+      y: Math.round((minY + maxY) / 2),
+    },
+    pxPerMm,
+  };
+}

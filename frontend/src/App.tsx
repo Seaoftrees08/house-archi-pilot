@@ -10,6 +10,10 @@ import type {
   ViewModel,
 } from "./api/types";
 import { FloorplanCanvas } from "./canvas/FloorplanCanvas";
+import {
+  buildAddFloorBatch,
+  buildRemoveSelectionBatch,
+} from "./canvas/patchBuilder";
 import { ActivityBar } from "./layout/ActivityBar";
 import { BottomPanel } from "./layout/BottomPanel";
 import { RightSidebar } from "./layout/RightSidebar";
@@ -245,10 +249,89 @@ export function App({ client: providedClient }: AppProps) {
 
   const handleApplyHumanPatch = useCallback(
     async (batch: PatchBatch) => {
-      await sendCommand({ command: "apply_human_patch", batch });
+      return await sendCommand({ command: "apply_human_patch", batch });
     },
     [sendCommand],
   );
+
+  const handleAddFloor = useCallback(async () => {
+    if (!viewModel) return;
+    const prevIds = new Set(viewModel.floorplan.floors.map((f) => f.id));
+    const batch = buildAddFloorBatch(viewModel.floorplan.floors);
+    const resp = await handleApplyHumanPatch(batch);
+    const added = resp?.view_model.floorplan.floors.find(
+      (f) => !prevIds.has(f.id),
+    );
+    if (added) {
+      await sendCommand({ command: "set_active_floor", floor_id: added.id });
+    }
+  }, [handleApplyHumanPatch, sendCommand, viewModel]);
+
+  const handleDeleteSelected = useCallback(async () => {
+    if (!viewModel?.properties.selected_properties) return;
+    const activeFloor =
+      viewModel.floorplan.floors.find(
+        (f) => f.id === viewModel.properties.active_floor_id,
+      ) ?? viewModel.floorplan.floors[0];
+    if (!activeFloor) return;
+
+    const batch = buildRemoveSelectionBatch(
+      viewModel.properties.selected_properties,
+      activeFloor,
+    );
+    if (!batch) {
+      setStatusMessage("ロック中の要素または建具が含まれるため削除できません");
+      return;
+    }
+    await handleApplyHumanPatch(batch);
+  }, [handleApplyHumanPatch, setStatusMessage, viewModel]);
+
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      const target = ev.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (
+        tag === "input" ||
+        tag === "textarea" ||
+        tag === "select" ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+
+      const mod = ev.ctrlKey || ev.metaKey;
+      if (mod && ev.key.toLowerCase() === "z" && !ev.shiftKey) {
+        ev.preventDefault();
+        void sendCommand({ command: "undo" });
+        return;
+      }
+      if (
+        (mod && ev.key.toLowerCase() === "y") ||
+        (mod && ev.shiftKey && ev.key.toLowerCase() === "z")
+      ) {
+        ev.preventDefault();
+        void sendCommand({ command: "redo" });
+        return;
+      }
+      if (mod && ev.key.toLowerCase() === "s") {
+        ev.preventDefault();
+        void handleSaveProject();
+        return;
+      }
+      if (ev.key === "Delete" || ev.key === "Backspace") {
+        if (viewModel?.properties.selected_properties) {
+          ev.preventDefault();
+          void handleDeleteSelected();
+        }
+        return;
+      }
+      if (ev.key === "Escape") {
+        useUiStore.getState().setActiveTool("select");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleDeleteSelected, handleSaveProject, sendCommand, viewModel?.properties.selected_properties]);
 
   const handleSetLock = useCallback(
     async (target: LockTarget, locked: boolean) => {
@@ -336,6 +419,7 @@ export function App({ client: providedClient }: AppProps) {
         onSelectFloor={(floorId) =>
           void sendCommand({ command: "set_active_floor", floor_id: floorId })
         }
+        onAddFloor={() => void handleAddFloor()}
       />
 
       <div className="workbench-main">
