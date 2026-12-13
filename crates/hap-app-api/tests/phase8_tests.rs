@@ -164,6 +164,7 @@ async fn t_u02_headless_e2e_lifecycle_via_app_controller() {
                 input_tokens: 120,
                 output_tokens: 80,
             },
+            assistant_message: None,
         })],
     );
 

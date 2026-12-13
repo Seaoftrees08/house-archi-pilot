@@ -63,16 +63,26 @@ impl LlmProvider for AnthropicProvider {
         }
 
         let url = format!("{}/messages", self.base_url);
+        let mut messages: Vec<Value> = request
+            .conversation_history
+            .iter()
+            .map(|t| {
+                json!({
+                    "role": if t.role == "assistant" { "assistant" } else { "user" },
+                    "content": t.content
+                })
+            })
+            .collect();
+        messages.push(json!({
+            "role": "user",
+            "content": format_user_payload(&request)
+        }));
+
         let payload = json!({
             "model": request.model_name,
             "max_tokens": 4096,
             "system": request.system_instruction,
-            "messages": [
-                {
-                    "role": "user",
-                    "content": format_user_payload(&request)
-                }
-            ],
+            "messages": messages,
             "tools": [
                 {
                     "name": "propose_layout_patch",
@@ -81,8 +91,7 @@ impl LlmProvider for AnthropicProvider {
                 }
             ],
             "tool_choice": {
-                "type": "tool",
-                "name": "propose_layout_patch"
+                "type": "auto"
             }
         });
 
@@ -115,6 +124,7 @@ impl LlmProvider for AnthropicProvider {
             .ok_or_else(|| AiProviderError::Other("missing Anthropic content array".to_string()))?;
 
         let mut raw_tool_json = None;
+        let mut text_parts = Vec::new();
         for block in content {
             if block.get("type").and_then(Value::as_str) == Some("tool_use")
                 && block.get("name").and_then(Value::as_str) == Some("propose_layout_patch")
@@ -123,12 +133,21 @@ impl LlmProvider for AnthropicProvider {
                 raw_tool_json = Some(input.to_string());
                 break;
             }
+            if block.get("type").and_then(Value::as_str) == Some("text")
+                && let Some(txt) = block.get("text").and_then(Value::as_str)
+            {
+                text_parts.push(txt.to_string());
+            }
         }
-        let raw_tool_json = raw_tool_json.ok_or_else(|| {
-            AiProviderError::Other(
-                "Anthropic response missing propose_layout_patch tool_use".to_string(),
-            )
-        })?;
+        let (raw_tool_json, assistant_message) = if let Some(json_str) = raw_tool_json {
+            (json_str, None)
+        } else if !text_parts.is_empty() {
+            (String::new(), Some(text_parts.join("\n")))
+        } else {
+            return Err(AiProviderError::Other(
+                "Anthropic response missing propose_layout_patch tool_use and text".to_string(),
+            ));
+        };
 
         let input_tokens = parsed
             .pointer("/usage/input_tokens")
@@ -145,6 +164,7 @@ impl LlmProvider for AnthropicProvider {
                 input_tokens,
                 output_tokens,
             },
+            assistant_message,
         })
     }
 }

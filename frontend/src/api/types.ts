@@ -505,6 +505,16 @@ export interface AiRunTrace {
   latency_ms: number;
 }
 
+export interface AiChatMessageRecord {
+  id: string;
+  role: "user" | "assistant" | string;
+  text: string;
+  run_id?: string | null;
+  outcome?: string | null;
+  diagnostics?: string[];
+  timestamp: string;
+}
+
 export interface ViewModel {
   floorplan: FloorplanViewModel;
   properties: PropertiesViewModel;
@@ -515,6 +525,7 @@ export interface ViewModel {
   ai_settings: AiSettings;
   configured_secret_keys: string[];
   last_ai_trace: AiRunTrace | null;
+  ai_chat_history: AiChatMessageRecord[];
 }
 
 export type DomainEvent =

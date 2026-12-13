@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type {
   FloorViewDto,
+  Opening,
   OpeningViewDto,
   PatchBatch,
   Point2,
@@ -195,9 +196,11 @@ export function FloorplanCanvas({
   const openingPreset = useUiStore((s) => s.openingPreset);
   const columnPreset = useUiStore((s) => s.columnPreset);
   const stairPreset = useUiStore((s) => s.stairPreset);
+  const previewFloorId = useUiStore((s) => s.previewFloorId);
   const setViewport = useUiStore((s) => s.setViewport);
   const setGhostPreview = useUiStore((s) => s.setGhostPreview);
   const setStatusMessage = useUiStore((s) => s.setStatusMessage);
+  const setPreviewFloorId = useUiStore((s) => s.setPreviewFloorId);
 
   // 実測コンテナサイズと SVG viewBox を同期し、クリック座標・パン倍率のズレを防ぐ
   useEffect(() => {
@@ -256,6 +259,33 @@ export function FloorplanCanvas({
     viewModel.floorplan.floors.find(
       (f) => f.id === viewModel.properties.active_floor_id,
     ) ?? viewModel.floorplan.floors[0];
+
+  const pendingRunId = viewModel.pending_ai_diff?.run_id ?? null;
+  useEffect(() => {
+    setPreviewFloorId(null);
+  }, [pendingRunId, setPreviewFloorId]);
+
+  const effectivePreviewFloorId =
+    (viewModel.pending_ai_diff && previewFloorId) || activeFloor?.id || null;
+  const previewFloor =
+    viewModel.floorplan.floors.find((f) => f.id === effectivePreviewFloorId) ??
+    activeFloor;
+
+  const diffFloorTabs: { id: string; label: string }[] = (() => {
+    if (!viewModel.pending_ai_diff) return [];
+    const proposedNewFloors = viewModel.pending_ai_diff.operations
+      .filter((op): op is Extract<typeof op, { op: "add_floor" }> => op.op === "add_floor")
+      .map((op) => ({ id: op.floor.id, label: `${op.floor.name} (新規提案)` }));
+    const touchedOtherFloors = viewModel.pending_ai_diff.operations.some(
+      (op) => "floor_id" in op && op.floor_id !== activeFloor?.id,
+    );
+    if (proposedNewFloors.length === 0 && !touchedOtherFloors) return [];
+    const existing = viewModel.floorplan.floors.map((f) => ({
+      id: f.id,
+      label: f.name,
+    }));
+    return [...existing, ...proposedNewFloors];
+  })();
 
   const pitch = gridPitchMm(viewModel.properties.module_grid);
   const gridLines = computeGridLines(viewport, pitch);
@@ -1250,9 +1280,50 @@ export function FloorplanCanvas({
         {viewModel.pending_ai_diff && (
           <g data-layer="ai-diff-overlay">
             {viewModel.pending_ai_diff.operations.map((op, idx) => {
+              if (op.op === "add_floor") {
+                if (op.floor.id !== effectivePreviewFloorId) return null;
+                return (
+                  <g key={`ai-op-floor-${idx}`}>
+                    {op.floor.rooms.map((r) => {
+                      const pts = r.polygon
+                        .map((p) => {
+                          const s = mmToScreen(p, viewport);
+                          return `${s.sx},${s.sy}`;
+                        })
+                        .join(" ");
+                      return (
+                        <polygon
+                          key={`ai-newfloor-room-${r.id}`}
+                          points={pts}
+                          fill="rgba(34, 197, 94, 0.22)"
+                          stroke="#22c55e"
+                          strokeWidth={2}
+                          strokeDasharray="6 3"
+                        />
+                      );
+                    })}
+                    {op.floor.walls.map((w) => {
+                      const a = mmToScreen(w.start, viewport);
+                      const b = mmToScreen(w.end, viewport);
+                      return (
+                        <line
+                          key={`ai-newfloor-wall-${w.id}`}
+                          x1={a.sx}
+                          y1={a.sy}
+                          x2={b.sx}
+                          y2={b.sy}
+                          stroke="#22c55e"
+                          strokeWidth={6}
+                          strokeDasharray="6 3"
+                        />
+                      );
+                    })}
+                  </g>
+                );
+              }
               if (
-                !activeFloor ||
-                ("floor_id" in op && op.floor_id !== activeFloor.id)
+                !effectivePreviewFloorId ||
+                ("floor_id" in op && op.floor_id !== effectivePreviewFloorId)
               ) {
                 return null;
               }
@@ -1275,7 +1346,7 @@ export function FloorplanCanvas({
               if (op.op === "update_wall") {
                 const a = mmToScreen(op.wall.start, viewport);
                 const b = mmToScreen(op.wall.end, viewport);
-                const oldWall = activeFloor.walls.find(
+                const oldWall = previewFloor?.walls.find(
                   (w) => w.id === op.wall.id,
                 );
                 const oldCenter = oldWall
@@ -1330,7 +1401,7 @@ export function FloorplanCanvas({
                 const color = op.op === "add_room" ? "#22c55e" : "#3b82f6";
                 const oldRoom =
                   op.op === "update_room"
-                    ? activeFloor.rooms.find((r) => r.id === op.room.id)
+                    ? previewFloor?.rooms.find((r) => r.id === op.room.id)
                     : undefined;
                 const oldCenter = oldRoom
                   ? mmToScreen(polygonCenterMm(oldRoom.polygon), viewport)
@@ -1369,7 +1440,7 @@ export function FloorplanCanvas({
                 );
               }
               if (op.op === "remove_room") {
-                const oldRoom = activeFloor.rooms.find(
+                const oldRoom = previewFloor?.rooms.find(
                   (r) => r.id === op.room_id,
                 );
                 if (!oldRoom) return null;
@@ -1391,7 +1462,7 @@ export function FloorplanCanvas({
                 );
               }
               if (op.op === "remove_wall") {
-                const oldWall = activeFloor.walls.find(
+                const oldWall = previewFloor?.walls.find(
                   (w) => w.id === op.wall_id,
                 );
                 if (!oldWall) return null;
@@ -1428,7 +1499,7 @@ export function FloorplanCanvas({
                 );
               }
               if (op.op === "remove_column") {
-                const oldCol = activeFloor.columns.find(
+                const oldCol = previewFloor?.columns.find(
                   (c) => c.id === op.column_id,
                 );
                 if (!oldCol) return null;
@@ -1467,7 +1538,7 @@ export function FloorplanCanvas({
                 );
               }
               if (op.op === "remove_stair") {
-                const oldStair = activeFloor.stairs.find(
+                const oldStair = previewFloor?.stairs.find(
                   (s) => s.id === op.stair_id,
                 );
                 if (!oldStair) return null;
@@ -1488,8 +1559,84 @@ export function FloorplanCanvas({
                   />
                 );
               }
+              if (op.op === "add_opening" || op.op === "update_opening") {
+                const opening: Opening = op.opening;
+                const wallFromBatch = viewModel.pending_ai_diff?.operations.find(
+                  (wop): wop is Extract<typeof wop, { op: "add_wall" | "update_wall" }> =>
+                    (wop.op === "add_wall" || wop.op === "update_wall") &&
+                    wop.wall.id === opening.wall_id,
+                )?.wall;
+                const targetWall =
+                  wallFromBatch ??
+                  previewFloor?.walls.find((w) => w.id === opening.wall_id);
+                if (!targetWall) return null;
+                const dx = targetWall.end.x - targetWall.start.x;
+                const dy = targetWall.end.y - targetWall.start.y;
+                const len = Math.hypot(dx, dy);
+                if (len <= 0) return null;
+                const ux = dx / len;
+                const uy = dy / len;
+                const startPt = {
+                  x: Math.round(targetWall.start.x + ux * opening.offset_from_start),
+                  y: Math.round(targetWall.start.y + uy * opening.offset_from_start),
+                };
+                const endPt = {
+                  x: Math.round(
+                    targetWall.start.x + ux * (opening.offset_from_start + opening.width),
+                  ),
+                  y: Math.round(
+                    targetWall.start.y + uy * (opening.offset_from_start + opening.width),
+                  ),
+                };
+                const a = mmToScreen(startPt, viewport);
+                const b = mmToScreen(endPt, viewport);
+                const color = op.op === "add_opening" ? "#22c55e" : "#3b82f6";
+                const dtoForDoor: OpeningViewDto = {
+                  id: opening.id,
+                  wall_id: opening.wall_id,
+                  kind: opening.kind,
+                  offset_from_start_mm: opening.offset_from_start,
+                  width_mm: opening.width,
+                  height_mm: opening.height,
+                  sill_height_mm: opening.sill_height,
+                  swing_side: opening.swing_side,
+                  swing_direction: opening.swing_direction,
+                  start: startPt,
+                  end: endPt,
+                  is_locked: false,
+                };
+                const paths =
+                  opening.kind === "hinged_door" ||
+                  opening.kind === "double_door" ||
+                  opening.kind === "sliding_door"
+                    ? renderDoorPaths(dtoForDoor, viewport)
+                    : [];
+                return (
+                  <g key={`ai-op-${idx}`}>
+                    <line
+                      x1={a.sx}
+                      y1={a.sy}
+                      x2={b.sx}
+                      y2={b.sy}
+                      stroke={color}
+                      strokeWidth={5}
+                      strokeDasharray="4 2"
+                    />
+                    {paths.map((d, pIdx) => (
+                      <path
+                        key={`ai-open-path-${idx}-${pIdx}`}
+                        d={d}
+                        fill="none"
+                        stroke={color}
+                        strokeWidth={1.5}
+                        strokeDasharray="3 2"
+                      />
+                    ))}
+                  </g>
+                );
+              }
               if (op.op === "remove_opening") {
-                const oldOp = activeFloor.openings.find(
+                const oldOp = previewFloor?.openings.find(
                   (o) => o.id === op.opening_id,
                 );
                 if (!oldOp) return null;
@@ -1513,6 +1660,21 @@ export function FloorplanCanvas({
           </g>
         )}
       </svg>
+      {diffFloorTabs.length > 0 && (
+        <div className="canvas-diff-floor-bar" aria-label="差分プレビュー階切替">
+          <span>プレビュー階:</span>
+          {diffFloorTabs.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              className={effectivePreviewFloorId === tab.id ? "active" : ""}
+              onClick={() => setPreviewFloorId(tab.id)}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      )}
       {activeTool === "place_stair" && viewModel.floorplan.floors.length < 2 && (
         <div className="canvas-guide-banner" role="alert">
           2F が未作成のため STRUCT-003 エラーが発生し AI 提案がブロックされます。先に [+階追加] で 2F を作成してください。

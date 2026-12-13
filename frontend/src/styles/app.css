@@ -673,3 +673,96 @@ dialog.modal-dialog::backdrop {
 .site-table input[type="number"] {
   width: 90px;
 }
+
+.ai-chat-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100%;
+}
+
+.ai-chat-timeline {
+  flex: 1;
+  min-height: 100px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 0;
+}
+
+.quick-chip-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.quick-chip-btn {
+  text-align: left;
+  font-size: 11px;
+  padding: 5px 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.ai-chat-msg {
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  border: 1px solid var(--border-color);
+}
+
+.ai-chat-msg.user {
+  background: rgba(59, 130, 246, 0.14);
+}
+
+.ai-chat-msg.assistant {
+  background: var(--bg-elevated);
+}
+
+.ai-chat-role {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-bottom: 3px;
+}
+
+.ai-outcome-badge {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #334155;
+  color: #e2e8f0;
+}
+
+.ai-chat-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.canvas-diff-floor-bar {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid #38bdf8;
+  border-radius: 6px;
+  padding: 4px 8px;
+  z-index: 11;
+  font-size: 12px;
+}
+
+.canvas-diff-floor-bar button.active {
+  background: var(--accent);
+  color: #fff;
+}

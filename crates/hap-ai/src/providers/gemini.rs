@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use crate::providers::{
     build_http_client, format_user_payload, map_http_status_error, map_reqwest_error,
-    resolve_api_key,
+    propose_layout_patch_parameters_schema, resolve_api_key,
 };
 use crate::{
     AiProviderError, CredentialStore, LlmProvider, LlmRequest, LlmResponse, SecretRef, TokenUsage,
@@ -84,22 +84,43 @@ impl LlmProvider for GeminiProvider {
             self.base_url, request.model_name
         );
 
+        let mut contents: Vec<Value> = request
+            .conversation_history
+            .iter()
+            .map(|t| {
+                json!({
+                    "role": if t.role == "assistant" { "model" } else { "user" },
+                    "parts": [{ "text": t.content }]
+                })
+            })
+            .collect();
+        contents.push(json!({
+            "role": "user",
+            "parts": [{ "text": format_user_payload(&request) }]
+        }));
+
         let payload = json!({
             "systemInstruction": {
                 "parts": [
                     { "text": request.system_instruction }
                 ]
             },
-            "contents": [
+            "contents": contents,
+            "tools": [
                 {
-                    "role": "user",
-                    "parts": [
-                        { "text": format_user_payload(&request) }
+                    "functionDeclarations": [
+                        {
+                            "name": "propose_layout_patch",
+                            "description": "Propose structured architectural layout patches.",
+                            "parameters": propose_layout_patch_parameters_schema()
+                        }
                     ]
                 }
             ],
-            "generationConfig": {
-                "responseMimeType": "application/json"
+            "toolConfig": {
+                "functionCallingConfig": {
+                    "mode": "AUTO"
+                }
             }
         });
 
@@ -133,6 +154,7 @@ impl LlmProvider for GeminiProvider {
             })?;
 
         let mut raw_tool_json = None;
+        let mut text_parts = Vec::new();
         for part in parts {
             if part.get("thought").and_then(Value::as_bool) == Some(true) {
                 continue;
@@ -142,13 +164,24 @@ impl LlmProvider for GeminiProvider {
                 break;
             }
             if let Some(text) = part.get("text").and_then(Value::as_str) {
-                raw_tool_json = Some(text.to_string());
-                break;
+                text_parts.push(text.to_string());
             }
         }
-        let raw_tool_json = raw_tool_json.ok_or_else(|| {
-            AiProviderError::Other("Gemini response contained no JSON part".to_string())
-        })?;
+        let (raw_tool_json, assistant_message) = if let Some(json_str) = raw_tool_json {
+            (json_str, None)
+        } else if !text_parts.is_empty() {
+            let joined = text_parts.join("\n");
+            let trimmed = joined.trim();
+            if trimmed.starts_with('{') && trimmed.contains("\"patches\"") {
+                (joined, None)
+            } else {
+                (String::new(), Some(joined))
+            }
+        } else {
+            return Err(AiProviderError::Other(
+                "Gemini response contained no functionCall or text part".to_string(),
+            ));
+        };
 
         let input_tokens = parsed
             .pointer("/usageMetadata/promptTokenCount")
@@ -165,6 +198,7 @@ impl LlmProvider for GeminiProvider {
                 input_tokens,
                 output_tokens,
             },
+            assistant_message,
         })
     }
 }

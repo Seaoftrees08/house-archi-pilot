@@ -264,6 +264,7 @@ async fn t_p02_anthropic_and_gemini_wiremock_roundtrip_without_query_key() {
         context_json: "{}".to_string(),
         feedback_diagnostics: None,
         attempt: 0,
+        conversation_history: Vec::new(),
     };
 
     let ant_resp = anthropic.generate(req.clone()).await.unwrap();
@@ -341,6 +342,7 @@ async fn t_p03_local_llm_blocks_external_urls_redirects_and_proxies() {
             context_json: "{}".to_string(),
             feedback_diagnostics: None,
             attempt: 0,
+            conversation_history: Vec::new(),
         })
         .await
         .expect_err("redirect from local endpoint must not be followed");
@@ -400,6 +402,7 @@ async fn t_p03_local_bypasses_proxy_env_child() {
             context_json: "{}".to_string(),
             feedback_diagnostics: None,
             attempt: 0,
+            conversation_history: Vec::new(),
         })
         .await
         .expect("local provider with no_proxy must bypass HTTP_PROXY/HTTPS_PROXY");
@@ -546,6 +549,7 @@ async fn t_p06_cli_subprocess_provider_executes_kills_on_timeout_and_rejects_uns
             context_json: "{}".to_string(),
             feedback_diagnostics: None,
             attempt: 0,
+            conversation_history: Vec::new(),
         })
         .await
         .unwrap();
@@ -569,6 +573,7 @@ async fn t_p06_cli_subprocess_provider_executes_kills_on_timeout_and_rejects_uns
             context_json: "{}".to_string(),
             feedback_diagnostics: None,
             attempt: 0,
+            conversation_history: Vec::new(),
         })
         .await
         .expect_err("slow cli process must time out");
@@ -591,6 +596,7 @@ async fn t_p06_cli_subprocess_provider_executes_kills_on_timeout_and_rejects_uns
             context_json: "{}".to_string(),
             feedback_diagnostics: None,
             attempt: 0,
+            conversation_history: Vec::new(),
         })
         .await
         .expect_err("fast-failing cli must return stderr error");

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use hap_ai::{AiOrchestrator, execute_detached_ai};
 pub use hap_ai::{
     AiProviderError, AiRunTrace, AiSettings, AiSettingsError, AiWorkflowError, AiWorkflowState,
-    CredentialError, CredentialStore, DEFAULT_MAX_RETRIES, DEFAULT_PROVIDER_TIMEOUT_SECS,
+    ChatTurn, CredentialError, CredentialStore, DEFAULT_MAX_RETRIES, DEFAULT_PROVIDER_TIMEOUT_SECS,
     DetachedAiInput, DetachedAiOutcome, InMemoryCredentialStore, LlmProvider,
     ManagedCredentialStore, OsKeyringCredentialStore, ProviderFactory, ProviderKind,
     ProviderProfile, SecretRef, load_ai_settings, save_ai_settings, validate_cli_command,
@@ -14,10 +14,10 @@ use hap_engine::{ChangeSource, EngineError, PatchBatch, PatchEngine, PatchOp};
 use hap_estimator::{EstimateSummary, EstimatorError, estimate_project};
 use hap_model::fixtures::starter_project;
 pub use hap_model::{
-    Column, ColumnId, ColumnKind, ConstructionMethod, Floor, FloorId, LockTarget, MaterialRefId,
-    Mm, ModuleGrid, Opening, OpeningId, OpeningKind, PluginId, Point2, ProjectDocument, RoadEdge,
-    Roof, RoofKind, Room, RoomId, RoomKind, Site, SiteRegulations, Stair, StairId, StairKind,
-    SwingDirection, SwingSide, Wall, WallId, WallRole,
+    AiChatMessageRecord, Column, ColumnId, ColumnKind, ConstructionMethod, Floor, FloorId,
+    LockTarget, MaterialRefId, Mm, ModuleGrid, Opening, OpeningId, OpeningKind, PluginId, Point2,
+    ProjectDocument, RoadEdge, Roof, RoofKind, Room, RoomId, RoomKind, Site, SiteRegulations,
+    Stair, StairId, StairKind, SwingDirection, SwingSide, Wall, WallId, WallRole,
 };
 use hap_plugin_api::{PluginError, PluginExtensionPatch, PluginHost};
 use hap_storage::{
@@ -363,6 +363,7 @@ pub struct ViewModel {
     pub ai_settings: AiSettings,
     pub configured_secret_keys: Vec<String>,
     pub last_ai_trace: Option<AiRunTrace>,
+    pub ai_chat_history: Vec<AiChatMessageRecord>,
 }
 
 /// Core からの通知イベント。
@@ -465,6 +466,7 @@ pub struct AppController {
     current_file_path: Option<String>,
     active_floor_id: Option<FloorId>,
     selection: SelectionTarget,
+    ai_chat_history: Vec<AiChatMessageRecord>,
 }
 
 impl AppController {
@@ -510,6 +512,7 @@ impl AppController {
     ) -> Self {
         let initial_rev = doc.revision;
         let initial_floor_id = doc.building.floors.first().map(|f| f.id);
+        let initial_chat = doc.ai_chat_history.clone();
         let engine = PatchEngine::new(doc);
         let ai = AiOrchestrator::new(credential_store.clone());
         let mut controller = Self {
@@ -530,6 +533,7 @@ impl AppController {
             current_file_path: None,
             active_floor_id: initial_floor_id,
             selection: SelectionTarget::None,
+            ai_chat_history: initial_chat,
         };
         controller.recompute_derived();
         controller
@@ -636,6 +640,7 @@ impl AppController {
                 let doc = starter_project(&name, grid);
                 self.engine.replace_document(doc);
                 self.assets.clear();
+                self.ai_chat_history.clear();
                 let reset_ai = !matches!(self.ai.state(), AiWorkflowState::Idle);
                 self.ai.reset();
                 self.saved_revision = Some(self.engine.document().revision);
@@ -656,6 +661,7 @@ impl AppController {
             }
             UiCommand::OpenProject { path } => {
                 let loaded = load_project(&path)?;
+                self.ai_chat_history = loaded.document.ai_chat_history.clone();
                 self.engine.replace_document(loaded.document);
                 self.assets = loaded.assets;
                 let reset_ai = !matches!(self.ai.state(), AiWorkflowState::Idle);
@@ -677,7 +683,9 @@ impl AppController {
                 self.sync_live_scene_if_configured(&mut events)?;
             }
             UiCommand::SaveProject { path } => {
-                save_project(&path, self.engine.document(), &self.assets)?;
+                let mut doc_to_save = self.engine.document().clone();
+                doc_to_save.ai_chat_history = self.ai_chat_history.clone();
+                save_project(&path, &doc_to_save, &self.assets)?;
                 self.saved_revision = Some(self.engine.document().revision);
                 self.plugin_dirty = false;
                 let path_str = path.to_string_lossy().into_owned();
@@ -766,6 +774,7 @@ impl AppController {
                 self.last_report = res.report;
                 self.last_estimate = estimate_project(self.engine.document()).ok();
                 self.normalize_active_floor_and_selection();
+                self.record_ai_outcome_update(&run_id, "applied");
                 events.push(DomainEvent::AiStateChanged {
                     state_name: "applied".to_string(),
                 });
@@ -776,6 +785,7 @@ impl AppController {
             }
             UiCommand::RejectAiProposal { run_id } => {
                 self.ai.reject_proposal(&run_id)?;
+                self.record_ai_outcome_update(&run_id, "rejected");
                 events.push(DomainEvent::AiStateChanged {
                     state_name: "rejected".to_string(),
                 });
@@ -822,9 +832,26 @@ impl AppController {
         ) {
             return Err(AppError::AiBusy);
         }
-        let input = self
-            .ai
-            .prepare_detached_run(&self.engine, model_name, &prompt);
+        let history: Vec<ChatTurn> = self
+            .ai_chat_history
+            .iter()
+            .map(|m| ChatTurn {
+                role: m.role.clone(),
+                content: m.text.clone(),
+            })
+            .collect();
+        let input =
+            self.ai
+                .prepare_detached_run_with_history(&self.engine, model_name, &prompt, history);
+        self.ai_chat_history.push(AiChatMessageRecord {
+            id: FloorId::new_v4().to_string(),
+            role: "user".to_string(),
+            text: input.safe_prompt.clone(),
+            run_id: Some(input.run_id.clone()),
+            outcome: None,
+            diagnostics: Vec::new(),
+            timestamp: now_timestamp_string(),
+        });
         let (tx, cancel_rx) = watch::channel(false);
         Ok((
             PreparedAiExecution {
@@ -862,12 +889,14 @@ impl AppController {
         &mut self,
         outcome: DetachedAiOutcome,
     ) -> Result<Vec<DomainEvent>, AppError> {
+        let outcome_for_log = outcome.clone();
         if !self
             .ai
             .finish_detached_run_if_active(self.engine.document().revision, outcome)
         {
             return Ok(Vec::new());
         }
+        self.record_detached_outcome(&outcome_for_log);
         Ok(vec![DomainEvent::AiStateChanged {
             state_name: ai_state_label(self.ai.state()).to_string(),
         }])
@@ -1068,6 +1097,88 @@ impl AppController {
             ai_settings: self.ai_settings.clone(),
             configured_secret_keys: self.configured_secret_keys(),
             last_ai_trace: self.ai.last_trace().cloned(),
+            ai_chat_history: self.ai_chat_history.clone(),
+        }
+    }
+
+    fn record_detached_outcome(&mut self, outcome: &DetachedAiOutcome) {
+        if outcome.cancelled {
+            self.ai_chat_history.push(AiChatMessageRecord {
+                id: FloorId::new_v4().to_string(),
+                role: "assistant".to_string(),
+                text: "AI実行がキャンセルされました。".to_string(),
+                run_id: Some(outcome.run_id.clone()),
+                outcome: Some("cancelled".to_string()),
+                diagnostics: Vec::new(),
+                timestamp: now_timestamp_string(),
+            });
+            return;
+        }
+        if let Some(msg) = &outcome.assistant_message {
+            self.ai_chat_history.push(AiChatMessageRecord {
+                id: FloorId::new_v4().to_string(),
+                role: "assistant".to_string(),
+                text: msg.clone(),
+                run_id: Some(outcome.run_id.clone()),
+                outcome: None,
+                diagnostics: Vec::new(),
+                timestamp: now_timestamp_string(),
+            });
+            return;
+        }
+        match &outcome.next_state {
+            AiWorkflowState::WaitingForApproval(p) => {
+                self.ai_chat_history.push(AiChatMessageRecord {
+                    id: FloorId::new_v4().to_string(),
+                    role: "assistant".to_string(),
+                    text: p.rationale.clone(),
+                    run_id: Some(p.run_id.clone()),
+                    outcome: Some("waiting_for_approval".to_string()),
+                    diagnostics: Vec::new(),
+                    timestamp: now_timestamp_string(),
+                });
+            }
+            AiWorkflowState::Escalated {
+                run_id,
+                reason,
+                diagnostics,
+            } => {
+                self.ai_chat_history.push(AiChatMessageRecord {
+                    id: FloorId::new_v4().to_string(),
+                    role: "assistant".to_string(),
+                    text: reason.clone(),
+                    run_id: Some(run_id.clone()),
+                    outcome: Some("escalated".to_string()),
+                    diagnostics: diagnostics.clone(),
+                    timestamp: now_timestamp_string(),
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn record_ai_outcome_update(&mut self, run_id: &str, new_outcome: &str) {
+        if let Some(last) = self
+            .ai_chat_history
+            .iter_mut()
+            .rev()
+            .find(|m| m.role == "assistant" && m.run_id.as_deref() == Some(run_id))
+        {
+            last.outcome = Some(new_outcome.to_string());
+        } else {
+            self.ai_chat_history.push(AiChatMessageRecord {
+                id: FloorId::new_v4().to_string(),
+                role: "assistant".to_string(),
+                text: if new_outcome == "applied" {
+                    "提案を承認して適用しました。".to_string()
+                } else {
+                    "提案を却下しました。".to_string()
+                },
+                run_id: Some(run_id.to_string()),
+                outcome: Some(new_outcome.to_string()),
+                diagnostics: Vec::new(),
+                timestamp: now_timestamp_string(),
+            });
         }
     }
 
@@ -1192,6 +1303,14 @@ impl AppController {
         }
         Ok(())
     }
+}
+
+fn now_timestamp_string() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format!("unix:{secs}")
 }
 
 fn ai_state_label(state: &AiWorkflowState) -> &'static str {

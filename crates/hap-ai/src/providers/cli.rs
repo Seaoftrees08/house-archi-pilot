@@ -155,6 +155,7 @@ impl LlmProvider for CliSubprocessProvider {
         Ok(LlmResponse {
             raw_tool_json: stdout,
             token_usage: TokenUsage::default(),
+            assistant_message: None,
         })
     }
 }

@@ -136,6 +136,7 @@ export function createDefaultMockViewModel(
     },
     configured_secret_keys: [],
     last_ai_trace: null,
+    ai_chat_history: [],
   };
 }
 
@@ -205,7 +206,13 @@ export function createInMemoryMockClient(initial?: ViewModel): HapClient {
       for (const ev of events) emit(ev);
       return { events, view_model: structuredClone(vm) };
     },
-    async submitAiPrompt() {
+    async submitAiPrompt(prompt) {
+      vm.ai_chat_history.push({
+        id: crypto.randomUUID(),
+        role: "user",
+        text: prompt,
+        timestamp: new Date().toISOString(),
+      });
       const ev: DomainEvent = {
         event: "ai_state_changed",
         state_name: "escalated",
@@ -216,6 +223,14 @@ export function createInMemoryMockClient(initial?: ViewModel): HapClient {
         reason: "モッククライアントでは実LLM通信を行いません",
         diagnostics: [],
       };
+      vm.ai_chat_history.push({
+        id: crypto.randomUUID(),
+        role: "assistant",
+        text: "モッククライアントでは実LLM通信を行いません",
+        run_id: "mock-run",
+        outcome: "escalated",
+        timestamp: new Date().toISOString(),
+      });
       emit(ev);
       return { events: [ev], view_model: structuredClone(vm) };
     },

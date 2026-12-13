@@ -117,14 +117,63 @@ pub(crate) fn format_user_payload(request: &LlmRequest) -> String {
 pub(crate) fn propose_layout_patch_parameters_schema() -> Value {
     json!({
         "type": "object",
-        "additionalProperties": false,
         "required": ["patches", "idempotency_key", "rationale"],
         "properties": {
             "patches": {
                 "type": "array",
                 "description": "Ordered list of PatchOp objects to apply to ProjectDocument.",
                 "items": {
-                    "type": "object"
+                    "type": "object",
+                    "required": ["op"],
+                    "properties": {
+                        "op": {
+                            "type": "string",
+                            "enum": [
+                                "update_site",
+                                "update_building_meta",
+                                "update_roof",
+                                "add_floor",
+                                "update_floor",
+                                "remove_floor",
+                                "add_room",
+                                "update_room",
+                                "remove_room",
+                                "add_wall",
+                                "update_wall",
+                                "remove_wall",
+                                "add_column",
+                                "update_column",
+                                "remove_column",
+                                "add_opening",
+                                "update_opening",
+                                "remove_opening",
+                                "add_stair",
+                                "update_stair",
+                                "remove_stair"
+                            ]
+                        },
+                        "floor_id": { "type": "string", "description": "Target floor UUID" },
+                        "floor": { "type": "object" },
+                        "room": { "type": "object" },
+                        "room_id": { "type": "string" },
+                        "wall": { "type": "object" },
+                        "wall_id": { "type": "string" },
+                        "column": { "type": "object" },
+                        "column_id": { "type": "string" },
+                        "opening": { "type": "object" },
+                        "opening_id": { "type": "string" },
+                        "stair": { "type": "object" },
+                        "stair_id": { "type": "string" },
+                        "site": { "type": "object" },
+                        "roof": { "type": "object" },
+                        "building_footprint_offset": { "type": "object" },
+                        "construction_method": { "type": "string" },
+                        "module_grid": { "type": "object" },
+                        "name": { "type": "string" },
+                        "fl_elevation": { "type": "integer" },
+                        "floor_height": { "type": "integer" },
+                        "default_ceiling_height": { "type": "integer" }
+                    }
                 }
             },
             "idempotency_key": {

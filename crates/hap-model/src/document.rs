@@ -10,6 +10,23 @@ use crate::{
 /// 現行プロジェクトスキーマバージョン。
 pub const SCHEMA_VERSION: u32 = 1;
 
+/// `.hap-savefile` に永続化される AI チャット履歴レコード（秘密情報は一切保持しない）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AiChatMessageRecord {
+    pub id: String,
+    /// `"user"` または `"assistant"`
+    pub role: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diagnostics: Vec<String>,
+    pub timestamp: String,
+}
+
 /// プロジェクト全体の単一データモデル（Core 正本）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -23,6 +40,9 @@ pub struct ProjectDocument {
     pub locks: LockSet,
     /// プラグインごとの拡張領域（プラグイン ID 名前空間ごとに分離）。
     pub plugin_extensions: BTreeMap<PluginId, serde_json::Value>,
+    /// AI チャット会話履歴（`.hap-savefile` 永続化対象、API キー等の秘密情報は保持しない）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ai_chat_history: Vec<AiChatMessageRecord>,
 }
 
 /// プロジェクトメタデータ。

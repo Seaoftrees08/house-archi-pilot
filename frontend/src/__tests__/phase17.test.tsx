@@ -1,0 +1,143 @@
+import { describe, expect, it, vi } from "vitest";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import App from "../App";
+import {
+  createDefaultMockViewModel,
+  createInMemoryMockClient,
+  type HapClient,
+} from "../api/client";
+
+describe("Phase 17: AIチャットUI・Layer 8建具/複数階プレビュー", () => {
+  it("T-F12: AiChatPanel でプロンプト送信すると会話履歴スレッドにユーザー発言と応答が記録される", async () => {
+    const user = userEvent.setup();
+    const client = createInMemoryMockClient();
+
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+
+    render(<App client={client} />);
+    const chip = await screen.findByRole("button", {
+      name: "家族4人・3LDKの要件を整理して提案して",
+    });
+    await user.click(chip);
+
+    const textarea = screen.getByLabelText("AIへの設計指示") as HTMLTextAreaElement;
+    expect(textarea.value).toBe("家族4人・3LDKの要件を整理して提案して");
+
+    await user.click(screen.getByRole("button", { name: "AI提案を生成" }));
+
+    await waitFor(() => {
+      const timeline = screen.getByLabelText("AI会話履歴");
+      expect(timeline).toHaveTextContent("家族4人・3LDKの要件を整理して提案して");
+      expect(timeline).toHaveTextContent("モッククライアントでは実LLM通信を行いません");
+    });
+  });
+
+  it("T-F13: Layer 8 で add_opening と add_floor 新規提案階の差分プレビューが描画される", async () => {
+    const user = userEvent.setup();
+    const vm = createDefaultMockViewModel();
+    const f1 = vm.floorplan.floors[0];
+    const wallId = "w-1f-south";
+    f1.walls.push({
+      id: wallId,
+      start: { x: 0, y: 0 },
+      end: { x: 5460, y: 0 },
+      thickness_mm: 120,
+      height_mm: 2900,
+      role: "exterior",
+      is_load_bearing: true,
+      material_ref_id: null,
+      is_locked: false,
+    });
+
+    const newFloorId = "00000000-0000-4000-8000-000000000099";
+    vm.pending_ai_diff = {
+      run_id: "run-f17",
+      base_revision: 0,
+      idempotency_key: "key-f17",
+      rationale: "1Fにドア追加＋2Fを新規提案",
+      operations: [
+        {
+          op: "add_opening",
+          floor_id: f1.id,
+          opening: {
+            id: "op-new-1",
+            wall_id: wallId,
+            kind: "hinged_door",
+            offset_from_start: 910,
+            width: 800,
+            height: 2000,
+            sill_height: 0,
+            swing_side: "left",
+            swing_direction: "pull",
+          },
+        },
+        {
+          op: "add_floor",
+          floor: {
+            id: newFloorId,
+            floor_index: 2,
+            name: "2F",
+            fl_elevation: 3350,
+            floor_height: 2900,
+            default_ceiling_height: 2400,
+            rooms: [
+              {
+                id: "r-2f-1",
+                name: "主寝室",
+                kind: "bedroom",
+                polygon: [
+                  { x: 0, y: 0 },
+                  { x: 3640, y: 0 },
+                  { x: 3640, y: 3640 },
+                  { x: 0, y: 3640 },
+                ],
+                ceiling_height_override: null,
+                is_void: false,
+                finish_ref_id: null,
+                notes: "",
+              },
+            ],
+            walls: [],
+            columns: [],
+            openings: [],
+            stairs: [],
+          },
+        },
+      ],
+    };
+
+    const client: HapClient = createInMemoryMockClient(vm);
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+
+    render(<App client={client} />);
+    const svg = await screen.findByTestId("floorplan-svg");
+
+    // 1F では add_opening の緑破線とドア軌跡が Layer 8 に描画される
+    const overlay = svg.querySelector('[data-layer="ai-diff-overlay"]');
+    expect(overlay).not.toBeNull();
+    expect(overlay?.querySelector("line")).not.toBeNull();
+    expect(overlay?.querySelector("path")).not.toBeNull();
+
+    // プレビュー階切替バーで 2F (新規提案) に切り替えると 2F の部屋ポリゴンが描画される
+    const f2Tab = await screen.findByRole("button", { name: "2F (新規提案)" });
+    await user.click(f2Tab);
+
+    await waitFor(() => {
+      const updatedOverlay = svg.querySelector('[data-layer="ai-diff-overlay"]');
+      expect(updatedOverlay?.querySelector("polygon")).not.toBeNull();
+    });
+  });
+});

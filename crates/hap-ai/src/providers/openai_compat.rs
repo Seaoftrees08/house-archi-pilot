@@ -124,18 +124,24 @@ impl LlmProvider for OpenAiCompatibleProvider {
         }
 
         let url = format!("{}/chat/completions", self.base_url);
+        let mut messages = vec![json!({
+            "role": "system",
+            "content": request.system_instruction
+        })];
+        for turn in &request.conversation_history {
+            messages.push(json!({
+                "role": if turn.role == "assistant" { "assistant" } else { "user" },
+                "content": turn.content
+            }));
+        }
+        messages.push(json!({
+            "role": "user",
+            "content": format_user_payload(&request)
+        }));
+
         let payload = json!({
             "model": request.model_name,
-            "messages": [
-                {
-                    "role": "system",
-                    "content": request.system_instruction
-                },
-                {
-                    "role": "user",
-                    "content": format_user_payload(&request)
-                }
-            ],
+            "messages": messages,
             "tools": [
                 {
                     "type": "function",
@@ -146,10 +152,7 @@ impl LlmProvider for OpenAiCompatibleProvider {
                     }
                 }
             ],
-            "tool_choice": {
-                "type": "function",
-                "function": { "name": "propose_layout_patch" }
-            }
+            "tool_choice": "auto"
         });
 
         let mut req_builder = self.client.post(&url).json(&payload);
@@ -182,19 +185,25 @@ impl LlmProvider for OpenAiCompatibleProvider {
             .pointer("/choices/0/message")
             .ok_or_else(|| AiProviderError::Other("missing choices[0].message".to_string()))?;
 
-        let raw_tool_json = if let Some(args) = message.pointer("/tool_calls/0/function/arguments")
-        {
-            match args {
-                Value::String(s) => s.clone(),
-                other => other.to_string(),
-            }
-        } else if let Some(Value::String(content)) = message.get("content") {
-            content.clone()
-        } else {
-            return Err(AiProviderError::Other(
-                "OpenAI response contained neither tool_calls nor content".to_string(),
-            ));
-        };
+        let (raw_tool_json, assistant_message) =
+            if let Some(args) = message.pointer("/tool_calls/0/function/arguments") {
+                let raw = match args {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                (raw, None)
+            } else if let Some(Value::String(content)) = message.get("content") {
+                let trimmed = content.trim();
+                if trimmed.starts_with('{') && trimmed.contains("\"patches\"") {
+                    (content.clone(), None)
+                } else {
+                    (String::new(), Some(content.clone()))
+                }
+            } else {
+                return Err(AiProviderError::Other(
+                    "OpenAI response contained neither tool_calls nor content".to_string(),
+                ));
+            };
 
         let input_tokens = parsed
             .pointer("/usage/prompt_tokens")
@@ -211,6 +220,7 @@ impl LlmProvider for OpenAiCompatibleProvider {
                 input_tokens,
                 output_tokens,
             },
+            assistant_message,
         })
     }
 }

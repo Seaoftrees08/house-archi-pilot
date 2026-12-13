@@ -79,3 +79,52 @@ fn t_r02_viewmodel_projects_new_floor_wall_and_building_fields() {
     assert_eq!(wall.height_mm, 2_650);
     assert_eq!(wall.material_ref_id, Some(mat_id));
 }
+
+#[tokio::test]
+async fn t_r06_ai_chat_history_persisted_in_hap_savefile() {
+    use hap_ai::{LlmResponse, MockLlmProvider, TokenUsage};
+    use std::sync::Arc;
+
+    let temp_dir =
+        std::env::temp_dir().join(format!("hap-chat-persist-{}", hap_model::FloorId::new_v4()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let save_path = temp_dir.join("chat_test.hap-savefile");
+
+    let mut ctrl = AppController::new_empty("ChatTest", ModuleGrid::Shaku910 {}, None);
+    let reply = LlmResponse {
+        raw_tool_json: String::new(),
+        token_usage: TokenUsage::default(),
+        assistant_message: Some("何帖のLDKをご希望ですか？".to_string()),
+    };
+    let provider = Arc::new(MockLlmProvider::new("openai", vec![Ok(reply)]));
+    let (prepared, _cancel) = ctrl
+        .begin_ai_prompt_with_provider(
+            "3LDKを作りたい".to_string(),
+            provider,
+            "gpt-test".to_string(),
+        )
+        .unwrap();
+    let outcome = AppController::execute_ai_prompt_detached(prepared).await;
+    ctrl.finish_ai_prompt(outcome).unwrap();
+
+    assert_eq!(ctrl.view_model().ai_chat_history.len(), 2);
+
+    ctrl.dispatch_sync(UiCommand::SaveProject {
+        path: save_path.clone(),
+    })
+    .unwrap();
+
+    let mut ctrl2 = AppController::new_empty("Other", ModuleGrid::Shaku910 {}, None);
+    ctrl2
+        .dispatch_sync(UiCommand::OpenProject { path: save_path })
+        .unwrap();
+
+    let restored = ctrl2.view_model().ai_chat_history;
+    assert_eq!(restored.len(), 2);
+    assert_eq!(restored[0].role, "user");
+    assert_eq!(restored[0].text, "3LDKを作りたい");
+    assert_eq!(restored[1].role, "assistant");
+    assert_eq!(restored[1].text, "何帖のLDKをご希望ですか？");
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
