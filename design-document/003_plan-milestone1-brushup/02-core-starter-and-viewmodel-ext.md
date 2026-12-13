@@ -49,7 +49,22 @@ Properties パネルで階・建物全体の立体/構造基礎データを生 J
        pub is_locked: bool,
    }
    ```
-2. `PropertiesViewModel` に `construction_method: ConstructionMethod` を追加：
+2. `WallViewDto` に `height_mm: i64` および `material_ref_id: Option<MaterialRefId>` を追加：
+   ```rust
+   pub struct WallViewDto {
+       pub id: String,
+       pub start: Point2,
+       pub end: Point2,
+       pub thickness_mm: i64,
+       pub height_mm: i64,                        // 追加
+       pub role: WallRole,
+       pub is_load_bearing: bool,
+       pub material_ref_id: Option<MaterialRefId>, // 追加
+       pub is_locked: bool,
+   }
+   ```
+   - これにより、壁端点ドラッグ確定時の `UpdateWall` 発行時に既存の壁高さや素材参照がデフォルト値で上書き消失するバグを防止する（`RoomViewDto` との対称性も確保）。
+3. `PropertiesViewModel` に `construction_method: ConstructionMethod` を追加：
    ```rust
    pub struct PropertiesViewModel {
        pub project_name: String,
@@ -63,6 +78,7 @@ Properties パネルで階・建物全体の立体/構造基礎データを生 J
 
 ### 2.2 TypeScript 側（`frontend/src/api/types.ts`）
 - `FloorViewDto` に `default_ceiling_height_mm: number` を追加。
+- `WallViewDto` に `height_mm: number` と `material_ref_id: string | null` を追加。
 - `PropertiesViewModel` に `construction_method: ConstructionMethod` を追加。
 - テスト用インメモリモッククライアント（`frontend/src/api/client.ts`）の初期 `ViewModel` / `NewProject` 応答も同様に `1F` 初期生成・新フィールド設定を行う。
 
@@ -75,8 +91,8 @@ Properties パネルで階・建物全体の立体/構造基礎データを生 J
 | ビルダー関数 | 発行する `PatchOp` | 仕様・補足 |
 | :--- | :--- | :--- |
 | `buildAddFloorBatch(existingFloors)` | `add_floor` | 既存階の最大 `floor_index + 1`（初期 0 なら `1`）、`name: "${nextIndex}F"`、`fl_elevation` は最上階の `fl_elevation_mm + floor_height_mm`（階がなければ `450`）、`floor_height: 2900`、`default_ceiling_height: 2400`。 |
-| `buildRemoveFloorBatch(floorId)` | `remove_floor` | 対象 `floorId` を削除（Core 側でロック・参照整合性を検証）。 |
-| `buildRemoveSelectionBatch(sel)` | `remove_room` / `remove_wall` / `remove_column` / `remove_opening` / `remove_stair` | `SelectedElementProperties` の種別に応じて対応する削除 `PatchOp` を 1 件生成。`site` / `roof` / `floor` 以外の要素を対象とする。 |
+| `buildRemoveFloorBatch(floorId, floors)` | (`remove_stair` +) `remove_floor` | 対象 `floorId` が他階の階段（`from_floor == floorId \|\| to_floor == floorId`）から参照されている場合、`check_reference_integrity` による `ReferenceIntegrityError` を防ぐため、事前確認ダイアログで参照階段の存在を明示する。承認時はロック中階段がないことを確認のうえ同一 `PatchBatch` 内で `remove_stair` → `remove_floor` の順に連動削除する（ロック中階段がある場合は削除拒否＆理由表示）。 |
+| `buildRemoveSelectionBatch(sel, activeFloor)` | (`remove_opening` +) `remove_*` | `SelectedElementProperties` の種別に応じて削除 `PatchOp` を生成する。**壁削除時**は `ReferenceIntegrityError` を防ぐため、対象壁に紐づく建具（`opening.wall_id == wall.id`）を抽出し、ロック中の建具が含まれる場合は削除不可（エラー通知／ボタン無効化）とする。ロックがなければ同一 `PatchBatch` 内で `remove_opening`（紐づく全建具）→ `remove_wall` の順にまとめて発行する。 |
 | `buildAddStairBatch(floorId, p0, p1, kind, toFloorId)` | `add_stair` | ドラッグ矩形から 4 頂点 `footprint`（CCW）、幅（`min(dx, dy)` または最小 750mm）、`step_count: 14`, `riser_height: 207`, `tread_depth: 220`, `from_floor: floorId`, `to_floor: toFloorId` を生成。 |
 | `buildAddRoomWithWallsBatch(floorId, p0, p1, preset, floorHeightMm, existingWalls, includeWalls)` | `add_room` (+ 最大 4 件の `add_wall`) | `includeWalls == true` の場合、矩形の 4 辺について既存壁 `existingWalls` と同一始点/終点（逆向き含む）の壁が存在しない辺のみ `add_wall` を生成し、`add_room` と同一 `PatchBatch` に含める（1 回の Undo で部屋＋壁をまとめて戻せる）。 |
 
