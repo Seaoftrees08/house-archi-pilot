@@ -461,6 +461,31 @@ pub fn ask_user_questions_parameters_schema() -> Value {
     })
 }
 
+pub fn plan_layout_steps_parameters_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["summary", "steps"],
+        "properties": {
+            "summary": {
+                "type": "string",
+                "description": "Overall architectural design plan summary."
+            },
+            "steps": {
+                "type": "array",
+                "description": "2 to 4 small sequential execution steps (e.g. 1F rooms/stairs, 2F rooms/void, walls/openings).",
+                "items": {
+                    "type": "object",
+                    "required": ["title", "instruction"],
+                    "properties": {
+                        "title": { "type": "string", "description": "Short step title" },
+                        "instruction": { "type": "string", "description": "Concrete architectural edit instruction for this step" }
+                    }
+                }
+            }
+        }
+    })
+}
+
 /// プロファイルと資格情報ストアから実 `LlmProvider` を構築するファクトリ。
 pub struct ProviderFactory;
 

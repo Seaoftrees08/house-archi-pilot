@@ -86,6 +86,7 @@ async fn t_r05_conversation_history_and_hearing_reply_without_mutating_model() {
             "ご家族の人数とご希望の間取り（例：3LDK）を教えてください。".to_string(),
         ),
         raw_questions_json: None,
+        raw_plan_json: None,
     };
     let mock = MockLlmProvider::new("openai", vec![Ok(reply)]);
     let mut orch = AiOrchestrator::new(store);
@@ -301,4 +302,120 @@ async fn question_card_ask_user_questions_schema_and_outcome() {
     assert_eq!(outcome.questions.len(), 1);
     assert_eq!(outcome.questions[0].options.len(), 2);
     assert_eq!(engine.document().revision, initial_rev);
+}
+
+#[test]
+fn prefill_missing_patch_defaults_fills_omitted_building_meta_and_roof_fields() {
+    let doc = sample_two_story_house();
+    let raw = r#"{
+        "patches": [
+            {
+                "op": "update_building_meta",
+                "construction_method": "wood_two_by_four"
+            },
+            {
+                "op": "update_roof",
+                "roof": {
+                    "kind": "hip",
+                    "pitch_ratio_tenths": 40
+                }
+            }
+        ],
+        "idempotency_key": "prefill-1",
+        "rationale": "建物仕様と屋根を更新"
+    }"#;
+
+    let filled = hap_ai::prefill_missing_patch_defaults(raw, &doc);
+    let parsed: hap_ai::ProposeLayoutPatchArgs =
+        serde_json::from_str(&filled).expect("prefilled JSON must deserialize cleanly");
+    assert_eq!(parsed.patches.len(), 2);
+}
+
+#[tokio::test]
+async fn plan_layout_steps_orchestrates_steps_sequentially_and_aggregates_pending_proposal() {
+    let doc = sample_two_story_house();
+    let initial_rev = doc.revision;
+    let engine = PatchEngine::new(doc.clone());
+    let store = Arc::new(InMemoryCredentialStore::default());
+
+    let plan_resp = LlmResponse {
+        raw_plan_json: Some(
+            r#"{
+                "summary": "屋根形状と軒の出を段階的に更新",
+                "steps": [
+                    {"title": "屋根形状を更新", "instruction": "屋根を寄棟に変更する"},
+                    {"title": "軒の出を更新", "instruction": "軒の出を600mmに調整する"}
+                ]
+            }"#
+            .to_string(),
+        ),
+        ..Default::default()
+    };
+
+    let step1_resp = LlmResponse {
+        raw_tool_json: r#"{
+            "patches": [
+                {
+                    "op": "update_roof",
+                    "roof": {
+                        "kind": "hip",
+                        "pitch_ratio_tenths": 40
+                    }
+                }
+            ],
+            "idempotency_key": "step-1",
+            "rationale": "寄棟に変更"
+        }"#
+        .to_string(),
+        ..Default::default()
+    };
+
+    let step2_resp = LlmResponse {
+        raw_tool_json: r#"{
+            "patches": [
+                {
+                    "op": "update_roof",
+                    "roof": {
+                        "kind": "hip",
+                        "pitch_ratio_tenths": 40,
+                        "eaves_overhang": 600
+                    }
+                }
+            ],
+            "idempotency_key": "step-2",
+            "rationale": "軒の出600mm"
+        }"#
+        .to_string(),
+        ..Default::default()
+    };
+
+    let mock = MockLlmProvider::new(
+        "openai",
+        vec![Ok(plan_resp), Ok(step1_resp), Ok(step2_resp)],
+    );
+    let mut orch = AiOrchestrator::new(store);
+    let input = orch.prepare_detached_run(&engine, "gpt-test", "屋根を寄棟・軒出600mmにして");
+    let (_tx, rx) = tokio::sync::watch::channel(false);
+    let (prog_tx, mut prog_rx) = tokio::sync::mpsc::unbounded_channel();
+    let outcome = hap_ai::execute_detached_ai_with_progress(&input, &mock, rx, prog_tx).await;
+
+    assert!(
+        matches!(outcome.next_state, AiWorkflowState::WaitingForApproval(ref p) if p.batch.operations.len() == 2),
+        "expected WaitingForApproval with 2 aggregated ops, got {:?}",
+        outcome.next_state
+    );
+    assert_eq!(outcome.trace.stop_reason, "waiting_for_approval");
+    assert!(
+        outcome
+            .trace
+            .tool_calls
+            .contains(&"plan_layout_steps".to_string())
+    );
+    assert_eq!(engine.document().revision, initial_rev);
+
+    let mut stages = Vec::new();
+    while let Ok(ev) = prog_rx.try_recv() {
+        stages.push(ev.stage);
+    }
+    assert!(stages.iter().any(|s| s == "planning_step"));
 }

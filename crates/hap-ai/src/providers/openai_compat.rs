@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 
 use crate::providers::{
     ask_user_questions_parameters_schema, build_http_client, format_user_payload,
-    map_http_status_error, map_reqwest_error, propose_layout_patch_parameters_schema,
-    resolve_api_key, validate_local_endpoint,
+    map_http_status_error, map_reqwest_error, plan_layout_steps_parameters_schema,
+    propose_layout_patch_parameters_schema, resolve_api_key, validate_local_endpoint,
 };
 use crate::{
     AiProviderError, CredentialStore, LlmProvider, LlmRequest, LlmResponse, SecretRef, TokenUsage,
@@ -159,6 +159,14 @@ impl LlmProvider for OpenAiCompatibleProvider {
                         "description": "Ask the user structured multiple-choice questions to clarify floorplan requirements.",
                         "parameters": ask_user_questions_parameters_schema()
                     }
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "plan_layout_steps",
+                        "description": "Decompose a complex or multi-floor layout request into sequential execution steps.",
+                        "parameters": plan_layout_steps_parameters_schema()
+                    }
                 }
             ],
             "tool_choice": "auto"
@@ -194,33 +202,31 @@ impl LlmProvider for OpenAiCompatibleProvider {
             .pointer("/choices/0/message")
             .ok_or_else(|| AiProviderError::Other("missing choices[0].message".to_string()))?;
 
-        let (raw_tool_json, assistant_message, raw_questions_json) = if let Some(tool_call) =
-            message.pointer("/tool_calls/0")
-            && let Some(args) = tool_call.pointer("/function/arguments")
-        {
-            let raw = match args {
-                Value::String(s) => s.clone(),
-                other => other.to_string(),
-            };
-            if tool_call.pointer("/function/name").and_then(Value::as_str)
-                == Some("ask_user_questions")
+        let (raw_tool_json, assistant_message, raw_questions_json, raw_plan_json) =
+            if let Some(tool_call) = message.pointer("/tool_calls/0")
+                && let Some(args) = tool_call.pointer("/function/arguments")
             {
-                (String::new(), None, Some(raw))
+                let raw = match args {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                match tool_call.pointer("/function/name").and_then(Value::as_str) {
+                    Some("ask_user_questions") => (String::new(), None, Some(raw), None),
+                    Some("plan_layout_steps") => (String::new(), None, None, Some(raw)),
+                    _ => (raw, None, None, None),
+                }
+            } else if let Some(Value::String(content)) = message.get("content") {
+                let trimmed = crate::strip_markdown_json_fence(content);
+                if trimmed.starts_with('{') && trimmed.contains("\"patches\"") {
+                    (trimmed.to_string(), None, None, None)
+                } else {
+                    (String::new(), Some(content.clone()), None, None)
+                }
             } else {
-                (raw, None, None)
-            }
-        } else if let Some(Value::String(content)) = message.get("content") {
-            let trimmed = crate::strip_markdown_json_fence(content);
-            if trimmed.starts_with('{') && trimmed.contains("\"patches\"") {
-                (trimmed.to_string(), None, None)
-            } else {
-                (String::new(), Some(content.clone()), None)
-            }
-        } else {
-            return Err(AiProviderError::Other(
-                "OpenAI response contained neither tool_calls nor content".to_string(),
-            ));
-        };
+                return Err(AiProviderError::Other(
+                    "OpenAI response contained neither tool_calls nor content".to_string(),
+                ));
+            };
 
         let input_tokens = parsed
             .pointer("/usage/prompt_tokens")
@@ -239,6 +245,7 @@ impl LlmProvider for OpenAiCompatibleProvider {
             },
             assistant_message,
             raw_questions_json,
+            raw_plan_json,
         })
     }
 }
