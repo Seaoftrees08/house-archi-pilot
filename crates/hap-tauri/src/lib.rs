@@ -3,7 +3,9 @@ pub mod gui;
 
 use std::sync::Mutex;
 
-use hap_app_api::{AiSettings, AppController, AppError, DomainEvent, UiCommand, ViewModel};
+use hap_app_api::{
+    AiSettings, AppController, AppError, DomainEvent, UiCommand, VaultStatusMode, ViewModel,
+};
 use serde::{Deserialize, Serialize};
 
 /// 薄い Tauri コマンドバインディング境界（業務ロジック保持禁止、将来 GPUI 置換対象）。
@@ -19,12 +21,18 @@ pub struct TauriDispatchResponse {
     pub view_model: ViewModel,
 }
 
+fn default_vault_status() -> VaultStatusMode {
+    VaultStatusMode::OsMasterKey
+}
+
 /// 非機密 AI 設定と登録済みキー ID 一覧 DTO（平文キーは絶対に含めない）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AiSettingsViewDto {
     pub settings: AiSettings,
     pub configured_secret_keys: Vec<String>,
+    #[serde(default = "default_vault_status")]
+    pub vault_status: VaultStatusMode,
 }
 
 impl TauriShell {
@@ -61,6 +69,7 @@ impl TauriShell {
         AiSettingsViewDto {
             settings: guard.ai_settings().clone(),
             configured_secret_keys: guard.configured_secret_keys(),
+            vault_status: guard.vault_status(),
         }
     }
 }

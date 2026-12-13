@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -5,19 +6,22 @@ use hap_ai::{AiOrchestrator, execute_detached_ai, execute_detached_ai_with_progr
 pub use hap_ai::{
     AiProgressEvent, AiProviderError, AiRunTrace, AiSettings, AiSettingsError, AiWorkflowError,
     AiWorkflowState, ChatTurn, CredentialError, CredentialStore, DEFAULT_MAX_RETRIES,
-    DEFAULT_PROVIDER_TIMEOUT_SECS, DetachedAiInput, DetachedAiOutcome, InMemoryCredentialStore,
-    LlmProvider, ManagedCredentialStore, OsKeyringCredentialStore, ProviderFactory, ProviderKind,
-    ProviderProfile, SecretRef, ThinkingEffort, load_ai_settings, save_ai_settings,
+    DEFAULT_PROVIDER_TIMEOUT_SECS, DetachedAiInput, DetachedAiOutcome,
+    EncryptedVaultCredentialStore, InMemoryCredentialStore, InMemoryVaultBackend,
+    LegacyCredentialMigrator, LlmProvider, ManagedCredentialStore, MasterKeyBackend,
+    OsKeyringCredentialStore, OsKeyringMasterKeyBackend, ProviderFactory, ProviderKind,
+    ProviderProfile, SecretRef, ThinkingEffort, UnavailableVaultCredentialStore, VaultKdfMode,
+    VaultStatusMode, fetch_provider_models, load_ai_settings, save_ai_settings,
     validate_cli_command, validate_local_endpoint,
 };
 use hap_engine::{ChangeSource, EngineError, PatchBatch, PatchEngine, PatchOp};
 use hap_estimator::{EstimateSummary, EstimatorError, estimate_project};
 use hap_model::fixtures::starter_project;
 pub use hap_model::{
-    AiChatMessageRecord, Column, ColumnId, ColumnKind, ConstructionMethod, Floor, FloorId,
-    LockTarget, MaterialRefId, Mm, ModuleGrid, Opening, OpeningId, OpeningKind, PluginId, Point2,
-    ProjectDocument, RoadEdge, Roof, RoofKind, Room, RoomId, RoomKind, Site, SiteRegulations,
-    Stair, StairId, StairKind, SwingDirection, SwingSide, Wall, WallId, WallRole,
+    AiChatMessageRecord, AiSessionRecord, Column, ColumnId, ColumnKind, ConstructionMethod, Floor,
+    FloorId, LockTarget, MaterialRefId, Mm, ModuleGrid, Opening, OpeningId, OpeningKind, PluginId,
+    Point2, ProjectDocument, RoadEdge, Roof, RoofKind, Room, RoomId, RoomKind, Site,
+    SiteRegulations, Stair, StairId, StairKind, SwingDirection, SwingSide, Wall, WallId, WallRole,
 };
 use hap_plugin_api::{PluginError, PluginExtensionPatch, PluginHost};
 use hap_storage::{
@@ -350,6 +354,26 @@ pub struct PendingAiDiffViewModel {
     pub operations: Vec<PatchOp>,
 }
 
+/// 個別 AI チャットセッションの ViewModel サマリ（Read-Only）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AiSessionSummaryDto {
+    pub session_id: String,
+    pub title: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub profile_id: Option<String>,
+    pub thinking_effort: ThinkingEffort,
+    pub state_name: String,
+    pub message_count: usize,
+    pub has_pending_diff: bool,
+    pub is_running: bool,
+    pub messages: Vec<AiChatMessageRecord>,
+    pub pending_ai_diff: Option<PendingAiDiffViewModel>,
+    pub ai_state: AiWorkflowState,
+    pub last_ai_trace: Option<AiRunTrace>,
+}
+
 /// UI 層へ返す Read-Only スナップショット。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -364,6 +388,9 @@ pub struct ViewModel {
     pub configured_secret_keys: Vec<String>,
     pub last_ai_trace: Option<AiRunTrace>,
     pub ai_chat_history: Vec<AiChatMessageRecord>,
+    pub active_session_id: String,
+    pub ai_sessions: Vec<AiSessionSummaryDto>,
+    pub vault_status: VaultStatusMode,
 }
 
 /// Core からの通知イベント。
@@ -374,14 +401,22 @@ pub enum DomainEvent {
         revision: u64,
     },
     AiStateChanged {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
         state_name: String,
     },
     AiProgress {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
         run_id: String,
         attempt: u8,
         max_attempts: u8,
         stage: String,
         detail: String,
+    },
+    AiSessionsUpdated,
+    VaultStatusChanged {
+        status: VaultStatusMode,
     },
     Saved {
         path: String,
@@ -458,21 +493,112 @@ impl AiCancelHandle {
 
 /// ロック外で非同期実行するための準備済みコンテキスト。
 pub struct PreparedAiExecution {
+    session_id: String,
     input: DetachedAiInput,
     provider: Arc<dyn LlmProvider>,
     cancel_rx: watch::Receiver<bool>,
 }
 
 impl PreparedAiExecution {
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
     pub fn run_id(&self) -> &str {
         &self.input.run_id
+    }
+}
+
+struct AiSessionRuntime {
+    record: AiSessionRecord,
+    ai: AiOrchestrator,
+}
+
+const DEFAULT_SESSION_ID: &str = "default";
+const DEFAULT_SESSION_TITLE: &str = "新しいチャット";
+
+fn make_default_session_record(messages: Vec<AiChatMessageRecord>) -> AiSessionRecord {
+    let now = now_timestamp_string();
+    AiSessionRecord {
+        session_id: DEFAULT_SESSION_ID.to_string(),
+        title: DEFAULT_SESSION_TITLE.to_string(),
+        created_at: now.clone(),
+        updated_at: now,
+        profile_id: None,
+        thinking_effort: ThinkingEffort::Medium,
+        messages,
+    }
+}
+
+fn build_session_pool_from_doc(
+    doc: &ProjectDocument,
+    credential_store: &Arc<dyn CredentialStore>,
+    max_retries: u8,
+) -> (BTreeMap<String, AiSessionRuntime>, Vec<String>, String) {
+    let mut sessions = BTreeMap::new();
+    let mut order = Vec::new();
+    if doc.ai_sessions.is_empty() {
+        let rec = make_default_session_record(doc.ai_chat_history.clone());
+        let mut ai = AiOrchestrator::new(credential_store.clone());
+        let _ = ai.set_max_retries(max_retries);
+        let id = rec.session_id.clone();
+        sessions.insert(id.clone(), AiSessionRuntime { record: rec, ai });
+        order.push(id.clone());
+        return (sessions, order, id);
+    }
+
+    for rec in &doc.ai_sessions {
+        if sessions.contains_key(&rec.session_id) {
+            continue;
+        }
+        let mut ai = AiOrchestrator::new(credential_store.clone());
+        let _ = ai.set_max_retries(max_retries);
+        let id = rec.session_id.clone();
+        sessions.insert(
+            id.clone(),
+            AiSessionRuntime {
+                record: rec.clone(),
+                ai,
+            },
+        );
+        order.push(id);
+    }
+    let active_id = order
+        .first()
+        .cloned()
+        .unwrap_or_else(|| DEFAULT_SESSION_ID.to_string());
+    (sessions, order, active_id)
+}
+
+fn is_session_running(ai: &AiOrchestrator) -> bool {
+    matches!(
+        ai.state(),
+        AiWorkflowState::CollectingContext
+            | AiWorkflowState::GeneratingPatch
+            | AiWorkflowState::Validating
+    )
+}
+
+fn derive_session_title_from_prompt(prompt: &str) -> String {
+    let first_line = prompt.lines().next().unwrap_or("").trim();
+    if first_line.is_empty() {
+        return DEFAULT_SESSION_TITLE.to_string();
+    }
+    let mut chars = first_line.chars();
+    let preview: String = chars.by_ref().take(24).collect();
+    if chars.next().is_some() {
+        format!("{preview}…")
+    } else {
+        preview
     }
 }
 
 /// 単一 `ProjectDocument` を保持し、全 Core クレートを調停する薄い UI 向けファサード。
 pub struct AppController {
     engine: PatchEngine,
-    ai: AiOrchestrator,
+    sessions: BTreeMap<String, AiSessionRuntime>,
+    session_order: Vec<String>,
+    active_session_id: String,
     credential_store: Arc<dyn CredentialStore>,
     managed_store: Option<Arc<dyn ManagedCredentialStore>>,
     ai_settings: AiSettings,
@@ -488,7 +614,6 @@ pub struct AppController {
     current_file_path: Option<String>,
     active_floor_id: Option<FloorId>,
     selection: SelectionTarget,
-    ai_chat_history: Vec<AiChatMessageRecord>,
 }
 
 impl AppController {
@@ -534,12 +659,14 @@ impl AppController {
     ) -> Self {
         let initial_rev = doc.revision;
         let initial_floor_id = doc.building.floors.first().map(|f| f.id);
-        let initial_chat = doc.ai_chat_history.clone();
+        let (sessions, session_order, active_session_id) =
+            build_session_pool_from_doc(&doc, &credential_store, DEFAULT_MAX_RETRIES);
         let engine = PatchEngine::new(doc);
-        let ai = AiOrchestrator::new(credential_store.clone());
         let mut controller = Self {
             engine,
-            ai,
+            sessions,
+            session_order,
+            active_session_id,
             credential_store,
             managed_store,
             ai_settings: AiSettings::default(),
@@ -555,10 +682,214 @@ impl AppController {
             current_file_path: None,
             active_floor_id: initial_floor_id,
             selection: SelectionTarget::None,
-            ai_chat_history: initial_chat,
         };
         controller.recompute_derived();
         controller
+    }
+
+    fn active_session(&self) -> &AiSessionRuntime {
+        self.sessions
+            .get(&self.active_session_id)
+            .or_else(|| self.sessions.values().next())
+            .expect("at least one AI session must exist")
+    }
+
+    fn find_session_id_by_run_id(&self, run_id: &str) -> Option<String> {
+        for sid in &self.session_order {
+            if let Some(sess) = self.sessions.get(sid) {
+                let matches_pending = matches!(
+                    sess.ai.state(),
+                    AiWorkflowState::WaitingForApproval(p) if p.run_id == run_id
+                );
+                let matches_running = sess.ai.active_run_id() == Some(run_id);
+                if matches_pending || matches_running {
+                    return Some(sid.clone());
+                }
+            }
+        }
+        None
+    }
+
+    pub fn vault_status(&self) -> VaultStatusMode {
+        self.managed_store
+            .as_ref()
+            .map(|s| s.vault_status())
+            .unwrap_or(VaultStatusMode::OsMasterKey)
+    }
+
+    pub fn unlock_secret_vault(&mut self, passphrase: &str) -> Result<Vec<DomainEvent>, AppError> {
+        let store = self
+            .managed_store
+            .as_ref()
+            .ok_or(AppError::CredentialStoreNotManaged)?;
+        store.unlock_with_passphrase(passphrase)?;
+        let candidates = self.ai_settings.collect_all_secret_key_ids();
+        store.hydrate_known_key_ids(&candidates);
+        Ok(vec![
+            DomainEvent::VaultStatusChanged {
+                status: store.vault_status(),
+            },
+            DomainEvent::AiSettingsUpdated,
+        ])
+    }
+
+    pub fn set_vault_passphrase(
+        &mut self,
+        passphrase: Option<&str>,
+    ) -> Result<Vec<DomainEvent>, AppError> {
+        let store = self
+            .managed_store
+            .as_ref()
+            .ok_or(AppError::CredentialStoreNotManaged)?;
+        let normalized = passphrase.map(str::trim).filter(|s| !s.is_empty());
+        if passphrase.is_some() && normalized.is_none() {
+            return Err(CredentialError::InvalidPassphrase.into());
+        }
+        store.set_passphrase(normalized)?;
+        Ok(vec![
+            DomainEvent::VaultStatusChanged {
+                status: store.vault_status(),
+            },
+            DomainEvent::AiSettingsUpdated,
+        ])
+    }
+
+    pub fn resolve_api_key_for_model_fetch(
+        &self,
+        profile_id: Option<&str>,
+        inline_api_key: Option<String>,
+    ) -> Option<String> {
+        if let Some(inline) = inline_api_key.filter(|s| !s.trim().is_empty()) {
+            return Some(inline);
+        }
+        let pid = profile_id?;
+        let profile = self.ai_settings.profiles.iter().find(|p| p.id == pid)?;
+        let secret_ref = profile.secret_ref.as_ref()?;
+        self.credential_store.resolve_secret(secret_ref)
+    }
+
+    pub fn active_session_id(&self) -> &str {
+        &self.active_session_id
+    }
+
+    pub fn create_ai_session(
+        &mut self,
+        title: Option<String>,
+        profile_id: Option<String>,
+    ) -> Result<(String, Vec<DomainEvent>), AppError> {
+        let session_id = format!("session-{}", uuid::Uuid::new_v4());
+        let now = now_timestamp_string();
+        let resolved_title = title
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| format!("チャット {}", self.sessions.len() + 1));
+        let resolved_profile =
+            profile_id.filter(|id| self.ai_settings.profiles.iter().any(|p| &p.id == id));
+        let mut ai = AiOrchestrator::new(self.credential_store.clone());
+        ai.set_max_retries(self.ai_settings.max_retries)?;
+        self.sessions.insert(
+            session_id.clone(),
+            AiSessionRuntime {
+                record: AiSessionRecord {
+                    session_id: session_id.clone(),
+                    title: resolved_title,
+                    created_at: now.clone(),
+                    updated_at: now,
+                    profile_id: resolved_profile,
+                    thinking_effort: ThinkingEffort::Medium,
+                    messages: Vec::new(),
+                },
+                ai,
+            },
+        );
+        self.session_order.push(session_id.clone());
+        self.active_session_id = session_id.clone();
+        Ok((
+            session_id.clone(),
+            vec![
+                DomainEvent::AiSessionsUpdated,
+                DomainEvent::AiStateChanged {
+                    session_id: Some(session_id),
+                    state_name: "idle".to_string(),
+                },
+            ],
+        ))
+    }
+
+    pub fn switch_ai_session(&mut self, session_id: &str) -> Result<Vec<DomainEvent>, AppError> {
+        let sess = self
+            .sessions
+            .get(session_id)
+            .ok_or_else(|| AppError::NotFound(format!("ai session {session_id}")))?;
+        let state_name = ai_state_label(sess.ai.state()).to_string();
+        self.active_session_id = session_id.to_string();
+        Ok(vec![
+            DomainEvent::AiSessionsUpdated,
+            DomainEvent::AiStateChanged {
+                session_id: Some(session_id.to_string()),
+                state_name,
+            },
+        ])
+    }
+
+    pub fn delete_ai_session(&mut self, session_id: &str) -> Result<Vec<DomainEvent>, AppError> {
+        let sess = self
+            .sessions
+            .get(session_id)
+            .ok_or_else(|| AppError::NotFound(format!("ai session {session_id}")))?;
+        if is_session_running(&sess.ai) {
+            return Err(AppError::AiBusy);
+        }
+        self.sessions.remove(session_id);
+        self.session_order.retain(|id| id != session_id);
+        if self.sessions.is_empty() {
+            let mut ai = AiOrchestrator::new(self.credential_store.clone());
+            ai.set_max_retries(self.ai_settings.max_retries)?;
+            let rec = make_default_session_record(Vec::new());
+            self.session_order.push(rec.session_id.clone());
+            self.active_session_id = rec.session_id.clone();
+            self.sessions
+                .insert(rec.session_id.clone(), AiSessionRuntime { record: rec, ai });
+        } else if self.active_session_id == session_id {
+            self.active_session_id = self
+                .session_order
+                .first()
+                .cloned()
+                .unwrap_or_else(|| DEFAULT_SESSION_ID.to_string());
+        }
+        let active_state = ai_state_label(self.active_session().ai.state()).to_string();
+        Ok(vec![
+            DomainEvent::AiSessionsUpdated,
+            DomainEvent::AiStateChanged {
+                session_id: Some(self.active_session_id.clone()),
+                state_name: active_state,
+            },
+        ])
+    }
+
+    pub fn update_ai_session_config(
+        &mut self,
+        session_id: &str,
+        profile_id: Option<String>,
+        thinking_effort: Option<ThinkingEffort>,
+    ) -> Result<Vec<DomainEvent>, AppError> {
+        if let Some(ref pid) = profile_id
+            && !self.ai_settings.profiles.iter().any(|p| &p.id == pid)
+        {
+            return Err(AppError::NotFound(format!("provider profile {pid}")));
+        }
+        let sess = self
+            .sessions
+            .get_mut(session_id)
+            .ok_or_else(|| AppError::NotFound(format!("ai session {session_id}")))?;
+        if profile_id.is_some() {
+            sess.record.profile_id = profile_id;
+        }
+        if let Some(effort) = thinking_effort {
+            sess.record.thinking_effort = effort;
+        }
+        sess.record.updated_at = now_timestamp_string();
+        Ok(vec![DomainEvent::AiSessionsUpdated])
     }
 
     pub fn document(&self) -> &ProjectDocument {
@@ -583,7 +914,9 @@ impl AppController {
             && path.exists()
         {
             let loaded = load_ai_settings(path)?;
-            self.ai.set_max_retries(loaded.max_retries)?;
+            for sess in self.sessions.values_mut() {
+                sess.ai.set_max_retries(loaded.max_retries)?;
+            }
             self.ai_settings = loaded;
         }
         if let Some(store) = &self.managed_store {
@@ -626,11 +959,20 @@ impl AppController {
         settings: AiSettings,
     ) -> Result<Vec<DomainEvent>, AppError> {
         settings.validate()?;
-        self.ai.set_max_retries(settings.max_retries)?;
+        for sess in self.sessions.values_mut() {
+            sess.ai.set_max_retries(settings.max_retries)?;
+        }
         if let Some(path) = &self.ai_settings_path {
             save_ai_settings(path, &settings)?;
         }
         self.ai_settings = settings;
+        for sess in self.sessions.values_mut() {
+            if let Some(ref pid) = sess.record.profile_id
+                && !self.ai_settings.profiles.iter().any(|p| &p.id == pid)
+            {
+                sess.record.profile_id = None;
+            }
+        }
         if let Some(store) = &self.managed_store {
             let candidates = self.ai_settings.collect_all_secret_key_ids();
             store.hydrate_known_key_ids(&candidates);
@@ -662,20 +1004,31 @@ impl AppController {
                 let doc = starter_project(&name, grid);
                 self.engine.replace_document(doc);
                 self.assets.clear();
-                self.ai_chat_history.clear();
-                let reset_ai = !matches!(self.ai.state(), AiWorkflowState::Idle);
-                self.ai.reset();
+                let had_non_idle = self
+                    .sessions
+                    .values()
+                    .any(|s| !matches!(s.ai.state(), AiWorkflowState::Idle));
+                let (sessions, order, active_id) = build_session_pool_from_doc(
+                    self.engine.document(),
+                    &self.credential_store,
+                    self.ai_settings.max_retries,
+                );
+                self.sessions = sessions;
+                self.session_order = order;
+                self.active_session_id = active_id;
                 self.saved_revision = Some(self.engine.document().revision);
                 self.plugin_dirty = false;
                 self.current_file_path = None;
                 self.selection = SelectionTarget::None;
                 self.normalize_active_floor_and_selection();
                 self.recompute_derived();
-                if reset_ai {
+                if had_non_idle {
                     events.push(DomainEvent::AiStateChanged {
+                        session_id: Some(self.active_session_id.clone()),
                         state_name: "idle".to_string(),
                     });
                 }
+                events.push(DomainEvent::AiSessionsUpdated);
                 events.push(DomainEvent::DocumentUpdated {
                     revision: self.engine.document().revision,
                 });
@@ -683,22 +1036,33 @@ impl AppController {
             }
             UiCommand::OpenProject { path } => {
                 let loaded = load_project(&path)?;
-                self.ai_chat_history = loaded.document.ai_chat_history.clone();
+                let had_non_idle = self
+                    .sessions
+                    .values()
+                    .any(|s| !matches!(s.ai.state(), AiWorkflowState::Idle));
+                let (sessions, order, active_id) = build_session_pool_from_doc(
+                    &loaded.document,
+                    &self.credential_store,
+                    self.ai_settings.max_retries,
+                );
+                self.sessions = sessions;
+                self.session_order = order;
+                self.active_session_id = active_id;
                 self.engine.replace_document(loaded.document);
                 self.assets = loaded.assets;
-                let reset_ai = !matches!(self.ai.state(), AiWorkflowState::Idle);
-                self.ai.reset();
                 self.saved_revision = Some(self.engine.document().revision);
                 self.plugin_dirty = false;
                 self.current_file_path = Some(path.to_string_lossy().into_owned());
                 self.selection = SelectionTarget::None;
                 self.normalize_active_floor_and_selection();
                 self.recompute_derived();
-                if reset_ai {
+                if had_non_idle {
                     events.push(DomainEvent::AiStateChanged {
+                        session_id: Some(self.active_session_id.clone()),
                         state_name: "idle".to_string(),
                     });
                 }
+                events.push(DomainEvent::AiSessionsUpdated);
                 events.push(DomainEvent::DocumentUpdated {
                     revision: self.engine.document().revision,
                 });
@@ -706,7 +1070,12 @@ impl AppController {
             }
             UiCommand::SaveProject { path } => {
                 let mut doc_to_save = self.engine.document().clone();
-                doc_to_save.ai_chat_history = self.ai_chat_history.clone();
+                doc_to_save.ai_sessions = self
+                    .session_order
+                    .iter()
+                    .filter_map(|sid| self.sessions.get(sid).map(|s| s.record.clone()))
+                    .collect();
+                doc_to_save.ai_chat_history = self.active_session().record.messages.clone();
                 save_project(&path, &doc_to_save, &self.assets)?;
                 self.saved_revision = Some(self.engine.document().revision);
                 self.plugin_dirty = false;
@@ -787,30 +1156,52 @@ impl AppController {
                 idempotency_key,
                 expected_base_revision,
             } => {
-                let res = self.ai.approve_proposal(
-                    &mut self.engine,
-                    &run_id,
-                    &idempotency_key,
-                    expected_base_revision,
-                )?;
+                let target_sid = self
+                    .find_session_id_by_run_id(&run_id)
+                    .unwrap_or_else(|| self.active_session_id.clone());
+                let res = {
+                    let sess = self
+                        .sessions
+                        .get_mut(&target_sid)
+                        .ok_or_else(|| AppError::NotFound(format!("ai session {target_sid}")))?;
+                    sess.ai.approve_proposal(
+                        &mut self.engine,
+                        &run_id,
+                        &idempotency_key,
+                        expected_base_revision,
+                    )?
+                };
                 self.last_report = res.report;
                 self.last_estimate = estimate_project(self.engine.document()).ok();
                 self.normalize_active_floor_and_selection();
-                self.record_ai_outcome_update(&run_id, "applied");
+                self.record_ai_outcome_update_in_session(&target_sid, &run_id, "applied");
                 events.push(DomainEvent::AiStateChanged {
+                    session_id: Some(target_sid),
                     state_name: "applied".to_string(),
                 });
+                events.push(DomainEvent::AiSessionsUpdated);
                 events.push(DomainEvent::DocumentUpdated {
                     revision: res.revision,
                 });
                 self.sync_live_scene_if_configured(&mut events)?;
             }
             UiCommand::RejectAiProposal { run_id } => {
-                self.ai.reject_proposal(&run_id)?;
-                self.record_ai_outcome_update(&run_id, "rejected");
+                let target_sid = self
+                    .find_session_id_by_run_id(&run_id)
+                    .unwrap_or_else(|| self.active_session_id.clone());
+                {
+                    let sess = self
+                        .sessions
+                        .get_mut(&target_sid)
+                        .ok_or_else(|| AppError::NotFound(format!("ai session {target_sid}")))?;
+                    sess.ai.reject_proposal(&run_id)?;
+                }
+                self.record_ai_outcome_update_in_session(&target_sid, &run_id, "rejected");
                 events.push(DomainEvent::AiStateChanged {
+                    session_id: Some(target_sid),
                     state_name: "rejected".to_string(),
                 });
+                events.push(DomainEvent::AiSessionsUpdated);
             }
             UiCommand::TriggerHeavyCalculation { kind } => {
                 // Milestone 3 向け非同期ジョブ予約枠
@@ -838,17 +1229,59 @@ impl AppController {
         prompt: String,
         thinking_effort: ThinkingEffort,
     ) -> Result<(PreparedAiExecution, AiCancelHandle), AppError> {
+        let active_sid = self.active_session_id.clone();
+        self.begin_ai_prompt_for_session(&active_sid, prompt, None, Some(thinking_effort))
+    }
+
+    pub fn begin_ai_prompt_for_session(
+        &mut self,
+        session_id: &str,
+        prompt: String,
+        profile_id: Option<String>,
+        thinking_effort: Option<ThinkingEffort>,
+    ) -> Result<(PreparedAiExecution, AiCancelHandle), AppError> {
+        let sess_profile = self
+            .sessions
+            .get(session_id)
+            .ok_or_else(|| AppError::NotFound(format!("ai session {session_id}")))?
+            .record
+            .profile_id
+            .clone();
+        let sess_effort = self
+            .sessions
+            .get(session_id)
+            .map(|s| s.record.thinking_effort)
+            .unwrap_or_default();
+
+        let explicit_profile_id = profile_id.filter(|id| !id.trim().is_empty());
+        let effective_profile_id = explicit_profile_id
+            .clone()
+            .or(sess_profile)
+            .or_else(|| self.ai_settings.active_profile_id.clone())
+            .ok_or(AppError::NoActiveAiProfile)?;
+
         let profile = self
             .ai_settings
-            .active_profile()
-            .ok_or(AppError::NoActiveAiProfile)?
-            .clone();
+            .profiles
+            .iter()
+            .find(|p| p.id == effective_profile_id)
+            .cloned()
+            .ok_or(AppError::NoActiveAiProfile)?;
+
+        let effort = thinking_effort.unwrap_or(sess_effort);
+        if let Some(sess) = self.sessions.get_mut(session_id) {
+            if explicit_profile_id.is_some() {
+                sess.record.profile_id = explicit_profile_id;
+            }
+            sess.record.thinking_effort = effort;
+        }
         let provider = ProviderFactory::build(&profile, self.credential_store.clone())?;
-        self.begin_ai_prompt_with_provider_and_effort(
+        self.begin_ai_prompt_for_session_with_provider(
+            session_id,
             prompt,
             provider,
             profile.model_name,
-            thinking_effort,
+            effort,
         )
     }
 
@@ -875,30 +1308,57 @@ impl AppController {
         model_name: String,
         thinking_effort: ThinkingEffort,
     ) -> Result<(PreparedAiExecution, AiCancelHandle), AppError> {
-        if matches!(
-            self.ai.state(),
-            AiWorkflowState::CollectingContext
-                | AiWorkflowState::GeneratingPatch
-                | AiWorkflowState::Validating
-        ) {
+        let active_sid = self.active_session_id.clone();
+        self.begin_ai_prompt_for_session_with_provider(
+            &active_sid,
+            prompt,
+            provider,
+            model_name,
+            thinking_effort,
+        )
+    }
+
+    pub fn begin_ai_prompt_for_session_with_provider(
+        &mut self,
+        session_id: &str,
+        prompt: String,
+        provider: Arc<dyn LlmProvider>,
+        model_name: String,
+        thinking_effort: ThinkingEffort,
+    ) -> Result<(PreparedAiExecution, AiCancelHandle), AppError> {
+        let engine_ref = &self.engine;
+        let sess = self
+            .sessions
+            .get_mut(session_id)
+            .ok_or_else(|| AppError::NotFound(format!("ai session {session_id}")))?;
+        if is_session_running(&sess.ai) {
             return Err(AppError::AiBusy);
         }
-        let history: Vec<ChatTurn> = self
-            .ai_chat_history
+        let history: Vec<ChatTurn> = sess
+            .record
+            .messages
             .iter()
             .map(|m| ChatTurn {
                 role: m.role.clone(),
                 content: m.text.clone(),
             })
             .collect();
-        let input = self.ai.prepare_detached_run_with_history_and_effort(
-            &self.engine,
+        let input = sess.ai.prepare_detached_run_with_history_and_effort(
+            engine_ref,
             model_name,
             &prompt,
             history,
             thinking_effort,
         );
-        self.ai_chat_history.push(AiChatMessageRecord {
+        if sess.record.messages.is_empty()
+            && (sess.record.title == DEFAULT_SESSION_TITLE
+                || sess.record.title.starts_with("チャット "))
+        {
+            sess.record.title = derive_session_title_from_prompt(&input.safe_prompt);
+        }
+        sess.record.thinking_effort = thinking_effort;
+        sess.record.updated_at = now_timestamp_string();
+        sess.record.messages.push(AiChatMessageRecord {
             id: FloorId::new_v4().to_string(),
             role: "user".to_string(),
             text: input.safe_prompt.clone(),
@@ -911,6 +1371,7 @@ impl AppController {
         let (tx, cancel_rx) = watch::channel(false);
         Ok((
             PreparedAiExecution {
+                session_id: session_id.to_string(),
                 input,
                 provider,
                 cancel_rx,
@@ -945,10 +1406,28 @@ impl AppController {
 
     /// Stage 1〜2 の異常終了・Future 中断時に `GeneratingPatch` 固着を解除する。
     pub fn abort_ai_prompt(&mut self, run_id: &str) -> Vec<DomainEvent> {
-        if self.ai.abort_detached_run(run_id) {
-            vec![DomainEvent::AiStateChanged {
-                state_name: "idle".to_string(),
-            }]
+        let Some(sid) = self.find_session_id_by_run_id(run_id) else {
+            return Vec::new();
+        };
+        self.abort_ai_prompt_in_session(&sid, run_id)
+    }
+
+    pub fn abort_ai_prompt_in_session(
+        &mut self,
+        session_id: &str,
+        run_id: &str,
+    ) -> Vec<DomainEvent> {
+        let Some(sess) = self.sessions.get_mut(session_id) else {
+            return Vec::new();
+        };
+        if sess.ai.abort_detached_run(run_id) {
+            vec![
+                DomainEvent::AiStateChanged {
+                    session_id: Some(session_id.to_string()),
+                    state_name: "idle".to_string(),
+                },
+                DomainEvent::AiSessionsUpdated,
+            ]
         } else {
             Vec::new()
         }
@@ -959,17 +1438,36 @@ impl AppController {
         &mut self,
         outcome: DetachedAiOutcome,
     ) -> Result<Vec<DomainEvent>, AppError> {
+        let sid = self
+            .find_session_id_by_run_id(&outcome.run_id)
+            .unwrap_or_else(|| self.active_session_id.clone());
+        self.finish_ai_prompt_for_session(&sid, outcome)
+    }
+
+    pub fn finish_ai_prompt_for_session(
+        &mut self,
+        session_id: &str,
+        outcome: DetachedAiOutcome,
+    ) -> Result<Vec<DomainEvent>, AppError> {
+        let current_rev = self.engine.document().revision;
         let outcome_for_log = outcome.clone();
-        if !self
-            .ai
-            .finish_detached_run_if_active(self.engine.document().revision, outcome)
-        {
-            return Ok(Vec::new());
-        }
-        self.record_detached_outcome(&outcome_for_log);
-        Ok(vec![DomainEvent::AiStateChanged {
-            state_name: ai_state_label(self.ai.state()).to_string(),
-        }])
+        let next_state_label = {
+            let Some(sess) = self.sessions.get_mut(session_id) else {
+                return Ok(Vec::new());
+            };
+            if !sess.ai.finish_detached_run_if_active(current_rev, outcome) {
+                return Ok(Vec::new());
+            }
+            ai_state_label(sess.ai.state()).to_string()
+        };
+        self.record_detached_outcome_in_session(session_id, &outcome_for_log);
+        Ok(vec![
+            DomainEvent::AiStateChanged {
+                session_id: Some(session_id.to_string()),
+                state_name: next_state_label,
+            },
+            DomainEvent::AiSessionsUpdated,
+        ])
     }
 
     /// AI プロンプト送信を含む非同期コマンドを単一呼び出しで処理する（Headless/テスト向け互換 API）。
@@ -980,11 +1478,18 @@ impl AppController {
         secret_ref: Option<&SecretRef>,
         prompt: &str,
     ) -> Vec<DomainEvent> {
-        let state = self
+        let sid = self.active_session_id.clone();
+        let engine_ref = &self.engine;
+        let sess = self
+            .sessions
+            .get_mut(&sid)
+            .expect("at least one AI session must exist");
+        let state = sess
             .ai
-            .submit_prompt(&self.engine, provider, model_name, secret_ref, prompt)
+            .submit_prompt(engine_ref, provider, model_name, secret_ref, prompt)
             .await;
         vec![DomainEvent::AiStateChanged {
+            session_id: Some(sid),
             state_name: ai_state_label(state).to_string(),
         }]
     }
@@ -1120,7 +1625,8 @@ impl AppController {
             is_locked: doc.locks.is_effectively_locked(doc, &LockTarget::Roof),
         };
 
-        let pending_ai_diff = match self.ai.state() {
+        let active = self.active_session();
+        let pending_ai_diff = match active.ai.state() {
             AiWorkflowState::WaitingForApproval(p) => Some(PendingAiDiffViewModel {
                 run_id: p.run_id.clone(),
                 base_revision: p.base_revision,
@@ -1130,6 +1636,40 @@ impl AppController {
             }),
             _ => None,
         };
+
+        let ai_sessions: Vec<AiSessionSummaryDto> = self
+            .session_order
+            .iter()
+            .filter_map(|sid| self.sessions.get(sid))
+            .map(|sess| {
+                let s_pending = match sess.ai.state() {
+                    AiWorkflowState::WaitingForApproval(p) => Some(PendingAiDiffViewModel {
+                        run_id: p.run_id.clone(),
+                        base_revision: p.base_revision,
+                        idempotency_key: p.batch.idempotency_key.clone(),
+                        rationale: p.rationale.clone(),
+                        operations: p.batch.operations.clone(),
+                    }),
+                    _ => None,
+                };
+                AiSessionSummaryDto {
+                    session_id: sess.record.session_id.clone(),
+                    title: sess.record.title.clone(),
+                    created_at: sess.record.created_at.clone(),
+                    updated_at: sess.record.updated_at.clone(),
+                    profile_id: sess.record.profile_id.clone(),
+                    thinking_effort: sess.record.thinking_effort,
+                    state_name: ai_state_label(sess.ai.state()).to_string(),
+                    message_count: sess.record.messages.len(),
+                    has_pending_diff: s_pending.is_some(),
+                    is_running: is_session_running(&sess.ai),
+                    messages: sess.record.messages.clone(),
+                    pending_ai_diff: s_pending,
+                    ai_state: sess.ai.state().clone(),
+                    last_ai_trace: sess.ai.last_trace().cloned(),
+                }
+            })
+            .collect();
 
         let is_dirty = self.plugin_dirty || self.saved_revision != Some(doc.revision);
         let selected_properties = self.resolve_selected_properties(doc);
@@ -1163,17 +1703,28 @@ impl AppController {
                 summary: self.last_estimate.clone(),
             },
             pending_ai_diff,
-            ai_state: self.ai.state().clone(),
+            ai_state: active.ai.state().clone(),
             ai_settings: self.ai_settings.clone(),
             configured_secret_keys: self.configured_secret_keys(),
-            last_ai_trace: self.ai.last_trace().cloned(),
-            ai_chat_history: self.ai_chat_history.clone(),
+            last_ai_trace: active.ai.last_trace().cloned(),
+            ai_chat_history: active.record.messages.clone(),
+            active_session_id: self.active_session_id.clone(),
+            ai_sessions,
+            vault_status: self.vault_status(),
         }
     }
 
-    fn record_detached_outcome(&mut self, outcome: &DetachedAiOutcome) {
+    fn record_detached_outcome_in_session(
+        &mut self,
+        session_id: &str,
+        outcome: &DetachedAiOutcome,
+    ) {
+        let Some(sess) = self.sessions.get_mut(session_id) else {
+            return;
+        };
+        sess.record.updated_at = now_timestamp_string();
         if outcome.cancelled {
-            self.ai_chat_history.push(AiChatMessageRecord {
+            sess.record.messages.push(AiChatMessageRecord {
                 id: FloorId::new_v4().to_string(),
                 role: "assistant".to_string(),
                 text: "AI実行がキャンセルされました。".to_string(),
@@ -1186,7 +1737,7 @@ impl AppController {
             return;
         }
         if let Some(msg) = &outcome.assistant_message {
-            self.ai_chat_history.push(AiChatMessageRecord {
+            sess.record.messages.push(AiChatMessageRecord {
                 id: FloorId::new_v4().to_string(),
                 role: "assistant".to_string(),
                 text: msg.clone(),
@@ -1200,7 +1751,7 @@ impl AppController {
         }
         match &outcome.next_state {
             AiWorkflowState::WaitingForApproval(p) => {
-                self.ai_chat_history.push(AiChatMessageRecord {
+                sess.record.messages.push(AiChatMessageRecord {
                     id: FloorId::new_v4().to_string(),
                     role: "assistant".to_string(),
                     text: p.rationale.clone(),
@@ -1216,7 +1767,7 @@ impl AppController {
                 reason,
                 diagnostics,
             } => {
-                self.ai_chat_history.push(AiChatMessageRecord {
+                sess.record.messages.push(AiChatMessageRecord {
                     id: FloorId::new_v4().to_string(),
                     role: "assistant".to_string(),
                     text: reason.clone(),
@@ -1231,16 +1782,26 @@ impl AppController {
         }
     }
 
-    fn record_ai_outcome_update(&mut self, run_id: &str, new_outcome: &str) {
-        if let Some(last) = self
-            .ai_chat_history
+    fn record_ai_outcome_update_in_session(
+        &mut self,
+        session_id: &str,
+        run_id: &str,
+        new_outcome: &str,
+    ) {
+        let Some(sess) = self.sessions.get_mut(session_id) else {
+            return;
+        };
+        sess.record.updated_at = now_timestamp_string();
+        if let Some(last) = sess
+            .record
+            .messages
             .iter_mut()
             .rev()
             .find(|m| m.role == "assistant" && m.run_id.as_deref() == Some(run_id))
         {
             last.outcome = Some(new_outcome.to_string());
         } else {
-            self.ai_chat_history.push(AiChatMessageRecord {
+            sess.record.messages.push(AiChatMessageRecord {
                 id: FloorId::new_v4().to_string(),
                 role: "assistant".to_string(),
                 text: if new_outcome == "applied" {
