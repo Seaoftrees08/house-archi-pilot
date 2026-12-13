@@ -429,3 +429,113 @@ fn thinking_effort_defaults_to_medium_and_roundtrips() {
     let decoded: hap_ai::ThinkingEffort = serde_json::from_str(&json).unwrap();
     assert_eq!(decoded, hap_ai::ThinkingEffort::ExtraHigh);
 }
+
+#[tokio::test]
+async fn incremental_step_validation_commits_valid_ops_and_fixes_only_failed_subset() {
+    let doc = sample_two_story_house();
+    let f2_id = doc.building.floors[1].id;
+    let engine = PatchEngine::new(doc);
+    let store = Arc::new(InMemoryCredentialStore::default());
+
+    let plan_resp = LlmResponse {
+        raw_plan_json: Some(
+            r#"{
+                "summary": "2F間仕切り壁を追加",
+                "steps": [
+                    {"title": "2F壁追加", "instruction": "2Fに間仕切り壁を追加する"}
+                ]
+            }"#
+            .to_string(),
+        ),
+        ..Default::default()
+    };
+
+    let w_ok_id = uuid::Uuid::new_v4();
+    let w_bad_id = uuid::Uuid::new_v4();
+    let turn1_resp = LlmResponse {
+        raw_tool_json: format!(
+            r#"{{
+                "patches": [
+                    {{
+                        "op": "add_wall",
+                        "floor_id": "{f2_id}",
+                        "wall": {{
+                            "id": "{w_ok_id}",
+                            "start": {{"x": 1820, "y": 910}},
+                            "end": {{"x": 3640, "y": 910}},
+                            "thickness": 120,
+                            "height": 2700,
+                            "role": "interior_partition",
+                            "is_load_bearing": false,
+                            "material_ref_id": null
+                        }}
+                    }},
+                    {{
+                        "op": "add_wall",
+                        "floor_id": "{f2_id}",
+                        "wall": {{
+                            "id": "{w_bad_id}",
+                            "start": {{"x": 2730, "y": 0}},
+                            "end": {{"x": 2730, "y": 3640}},
+                            "thickness": 150,
+                            "height": 2700,
+                            "role": "interior_partition",
+                            "is_load_bearing": true,
+                            "material_ref_id": null
+                        }}
+                    }}
+                ],
+                "idempotency_key": "inc-step-1",
+                "rationale": "2F壁を2本追加"
+            }}"#
+        ),
+        ..Default::default()
+    };
+
+    // Turn 2 returns ONLY the fixed wall (not repeating w_ok_id)
+    let turn2_resp = LlmResponse {
+        raw_tool_json: format!(
+            r#"{{
+                "patches": [
+                    {{
+                        "op": "add_wall",
+                        "floor_id": "{f2_id}",
+                        "wall": {{
+                            "id": "{w_bad_id}",
+                            "start": {{"x": 2730, "y": 0}},
+                            "end": {{"x": 2730, "y": 3640}},
+                            "thickness": 120,
+                            "height": 2700,
+                            "role": "interior_partition",
+                            "is_load_bearing": false,
+                            "material_ref_id": null
+                        }}
+                    }}
+                ],
+                "idempotency_key": "inc-step-1-fix",
+                "rationale": "残りの2F間仕切り壁を非耐力壁に修正"
+            }}"#
+        ),
+        ..Default::default()
+    };
+
+    let mock = MockLlmProvider::new(
+        "openai",
+        vec![Ok(plan_resp), Ok(turn1_resp), Ok(turn2_resp)],
+    );
+    let mut orch = AiOrchestrator::new(store);
+    let input = orch.prepare_detached_run(&engine, "gpt-test", "2Fに間仕切りを追加して");
+    let (_tx, rx) = tokio::sync::watch::channel(false);
+    let outcome = execute_detached_ai(&input, &mock, rx).await;
+
+    assert!(
+        matches!(outcome.next_state, AiWorkflowState::WaitingForApproval(ref p) if p.batch.operations.len() == 2),
+        "expected WaitingForApproval with both valid+fixed walls, got {:?}",
+        outcome.next_state
+    );
+    let recorded = mock.recorded_requests();
+    assert_eq!(recorded.len(), 3);
+    let retry_feedback = recorded[2].feedback_diagnostics.as_deref().unwrap_or("");
+    assert!(retry_feedback.contains("PARTIAL PROGRESS: 1 valid operations were already accepted"));
+    assert!(retry_feedback.contains("1F existing wall segments for alignment"));
+}
