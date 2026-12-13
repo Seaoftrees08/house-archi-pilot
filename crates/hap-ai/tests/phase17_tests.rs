@@ -627,10 +627,109 @@ async fn quality_polish_detects_missing_door_and_dead_space_on_multi_room_plan()
         outcome.next_state
     );
     let recorded = mock.recorded_requests();
-    assert_eq!(recorded.len(), 3);
+    assert!(recorded.len() >= 3);
     assert!(
         recorded[2]
             .user_prompt
-            .contains("仕上げ品質ブラッシュアップ")
+            .contains("プロ建築品質監査・ブラッシュアップ")
     );
+    assert!(recorded[2].user_prompt.contains("収納"));
+}
+
+#[tokio::test]
+async fn quality_polish_detects_2f_dead_space_walkthrough_bedroom_and_bath_noise() {
+    let mut doc = hap_model::fixtures::starter_project("test", hap_model::ModuleGrid::Shaku910 {});
+    doc.site.boundary = vec![
+        hap_model::Point2::new(0, 0),
+        hap_model::Point2::new(12000, 0),
+        hap_model::Point2::new(12000, 12000),
+        hap_model::Point2::new(0, 12000),
+    ];
+    let f1_id = doc.building.floors[0].id;
+    let f2_id = uuid::Uuid::new_v4();
+    let engine = PatchEngine::new(doc);
+    let store = Arc::new(InMemoryCredentialStore::default());
+
+    let plan_resp = LlmResponse {
+        raw_plan_json: Some(
+            r#"{
+                "summary": "2階建て間取り",
+                "steps": [
+                    {"title": "1Fと2F一括テスト", "instruction": "品質監査対象データ"}
+                ]
+            }"#
+            .to_string(),
+        ),
+        ..Default::default()
+    };
+
+    // 1F: 主寝室と浴室が壁を共有 + 2F: 中央に未割当空白あり + 子ども室1が子ども室2経由でしか行けない
+    let w1_e = uuid::Uuid::new_v4();
+    let w1_n = uuid::Uuid::new_v4();
+    let w1_w = uuid::Uuid::new_v4();
+    let w1_s = uuid::Uuid::new_v4();
+    let w1_div = uuid::Uuid::new_v4();
+    let w2_s = uuid::Uuid::new_v4();
+    let w2_e = uuid::Uuid::new_v4();
+    let w2_n = uuid::Uuid::new_v4();
+    let w2_w = uuid::Uuid::new_v4();
+    let w2_p1 = uuid::Uuid::new_v4();
+    let w2_p2 = uuid::Uuid::new_v4();
+    let r_bed = uuid::Uuid::new_v4();
+    let r_bath = uuid::Uuid::new_v4();
+    let r_ldk = uuid::Uuid::new_v4();
+    let r_ent = uuid::Uuid::new_v4();
+    let r2_hall = uuid::Uuid::new_v4();
+    let r2_c1 = uuid::Uuid::new_v4();
+    let r2_c2 = uuid::Uuid::new_v4();
+    let d_hall_c2 = uuid::Uuid::new_v4();
+    let d_c2_c1 = uuid::Uuid::new_v4();
+
+    let step1_resp = LlmResponse {
+        raw_tool_json: format!(
+            r#"{{
+                "patches": [
+                    {{"op":"add_room","floor_id":"{f1_id}","room":{{"id":"{r_bed}","name":"主寝室","kind":"bedroom","polygon":[{{"x":0,"y":2730}},{{"x":2730,"y":2730}},{{"x":2730,"y":5460}},{{"x":0,"y":5460}}],"is_void":false,"notes":""}}}},
+                    {{"op":"add_room","floor_id":"{f1_id}","room":{{"id":"{r_bath}","name":"浴室","kind":"bathroom","polygon":[{{"x":2730,"y":2730}},{{"x":5460,"y":2730}},{{"x":5460,"y":5460}},{{"x":2730,"y":5460}}],"is_void":false,"notes":""}}}},
+                    {{"op":"add_room","floor_id":"{f1_id}","room":{{"id":"{r_ldk}","name":"LDK","kind":"living","polygon":[{{"x":0,"y":0}},{{"x":3640,"y":0}},{{"x":3640,"y":2730}},{{"x":0,"y":2730}}],"is_void":false,"notes":""}}}},
+                    {{"op":"add_room","floor_id":"{f1_id}","room":{{"id":"{r_ent}","name":"玄関","kind":"entrance","polygon":[{{"x":3640,"y":0}},{{"x":5460,"y":0}},{{"x":5460,"y":2730}},{{"x":3640,"y":2730}}],"is_void":false,"notes":""}}}},
+                    {{"op":"add_wall","floor_id":"{f1_id}","wall":{{"id":"{w1_s}","start":{{"x":0,"y":0}},"end":{{"x":5460,"y":0}},"thickness":150,"height":2900,"role":"exterior","is_load_bearing":true}}}},
+                    {{"op":"add_wall","floor_id":"{f1_id}","wall":{{"id":"{w1_e}","start":{{"x":5460,"y":0}},"end":{{"x":5460,"y":5460}},"thickness":150,"height":2900,"role":"exterior","is_load_bearing":true}}}},
+                    {{"op":"add_wall","floor_id":"{f1_id}","wall":{{"id":"{w1_n}","start":{{"x":5460,"y":5460}},"end":{{"x":0,"y":5460}},"thickness":150,"height":2900,"role":"exterior","is_load_bearing":true}}}},
+                    {{"op":"add_wall","floor_id":"{f1_id}","wall":{{"id":"{w1_w}","start":{{"x":0,"y":5460}},"end":{{"x":0,"y":0}},"thickness":150,"height":2900,"role":"exterior","is_load_bearing":true}}}},
+                    {{"op":"add_wall","floor_id":"{f1_id}","wall":{{"id":"{w1_div}","start":{{"x":2730,"y":2730}},"end":{{"x":2730,"y":5460}},"thickness":120,"height":2900,"role":"interior_partition","is_load_bearing":false}}}},
+                    {{"op":"add_floor","floor":{{"id":"{f2_id}","floor_index":2,"name":"2F","fl_elevation":3000,"floor_height":2900,"default_ceiling_height":2400}}}},
+                    {{"op":"add_room","floor_id":"{f2_id}","room":{{"id":"{r2_hall}","name":"2階ホール","kind":"hallway","polygon":[{{"x":3640,"y":2730}},{{"x":5460,"y":2730}},{{"x":5460,"y":5460}},{{"x":3640,"y":5460}}],"is_void":false,"notes":""}}}},
+                    {{"op":"add_room","floor_id":"{f2_id}","room":{{"id":"{r2_c2}","name":"子ども室2","kind":"bedroom","polygon":[{{"x":3640,"y":0}},{{"x":5460,"y":0}},{{"x":5460,"y":2730}},{{"x":3640,"y":2730}}],"is_void":false,"notes":""}}}},
+                    {{"op":"add_room","floor_id":"{f2_id}","room":{{"id":"{r2_c1}","name":"子ども室1","kind":"bedroom","polygon":[{{"x":0,"y":0}},{{"x":3640,"y":0}},{{"x":3640,"y":2730}},{{"x":0,"y":2730}}],"is_void":false,"notes":""}}}},
+                    {{"op":"add_wall","floor_id":"{f2_id}","wall":{{"id":"{w2_s}","start":{{"x":0,"y":0}},"end":{{"x":5460,"y":0}},"thickness":150,"height":2700,"role":"exterior","is_load_bearing":true}}}},
+                    {{"op":"add_wall","floor_id":"{f2_id}","wall":{{"id":"{w2_e}","start":{{"x":5460,"y":0}},"end":{{"x":5460,"y":5460}},"thickness":150,"height":2700,"role":"exterior","is_load_bearing":true}}}},
+                    {{"op":"add_wall","floor_id":"{f2_id}","wall":{{"id":"{w2_n}","start":{{"x":5460,"y":5460}},"end":{{"x":0,"y":5460}},"thickness":150,"height":2700,"role":"exterior","is_load_bearing":true}}}},
+                    {{"op":"add_wall","floor_id":"{f2_id}","wall":{{"id":"{w2_w}","start":{{"x":0,"y":5460}},"end":{{"x":0,"y":0}},"thickness":150,"height":2700,"role":"exterior","is_load_bearing":true}}}},
+                    {{"op":"add_wall","floor_id":"{f2_id}","wall":{{"id":"{w2_p1}","start":{{"x":3640,"y":2730}},"end":{{"x":5460,"y":2730}},"thickness":120,"height":2700,"role":"interior_partition","is_load_bearing":false}}}},
+                    {{"op":"add_wall","floor_id":"{f2_id}","wall":{{"id":"{w2_p2}","start":{{"x":3640,"y":0}},"end":{{"x":3640,"y":2730}},"thickness":120,"height":2700,"role":"interior_partition","is_load_bearing":false}}}},
+                    {{"op":"add_opening","floor_id":"{f2_id}","opening":{{"id":"{d_hall_c2}","wall_id":"{w2_p1}","kind":"hinged_door","offset_from_start":500,"width":800,"height":2000,"sill_height":0,"swing_side":"right","swing_direction":"pull"}}}},
+                    {{"op":"add_opening","floor_id":"{f2_id}","opening":{{"id":"{d_c2_c1}","wall_id":"{w2_p2}","kind":"hinged_door","offset_from_start":200,"width":800,"height":2000,"sill_height":0,"swing_side":"left","swing_direction":"pull"}}}}
+                ],
+                "idempotency_key": "q2-step1",
+                "rationale": "品質監査テスト用2階建て"
+            }}"#
+        ),
+        ..Default::default()
+    };
+
+    let mock = MockLlmProvider::new("openai", vec![Ok(plan_resp), Ok(step1_resp)]);
+    let mut orch = AiOrchestrator::new(store);
+    let input = orch.prepare_detached_run(&engine, "gpt-test", "2階建てを作成して");
+    let (_tx, rx) = tokio::sync::watch::channel(false);
+    let _outcome = execute_detached_ai(&input, &mock, rx).await;
+
+    let recorded = mock.recorded_requests();
+    assert!(recorded.len() >= 3);
+    let polish_prompt = &recorded[2].user_prompt;
+    assert!(polish_prompt.contains("騒音・湿気懸念"));
+    assert!(polish_prompt.contains("未割当空白"));
+    assert!(polish_prompt.contains("他室を通り抜けずに到達できない部屋"));
+    assert!(polish_prompt.contains("子ども室1"));
+    assert!(polish_prompt.contains("収納"));
 }

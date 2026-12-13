@@ -1058,7 +1058,8 @@ fn core_v2_system_instruction() -> &'static str {
         "- Architectural Livability & Circulation (STRICT):\n",
         "  * NO dead space: Fill the entire interior inside rectangular exterior walls with rooms, hallways, storage, stairs, or voids—never leave unallocated empty black corners.\n",
         "  * FULL door connectivity (NO isolated rooms or blocked hallways): Whenever a partition wall separates two rooms, place a valid door (hinged_door or sliding_door) on that wall. Ensure continuous walking access: 玄関 -> 廊下/ホール -> LDK / トイレ / 洗面脱衣室 / 1F個室, 洗面脱衣室 -> 浴室, and 階段 -> 2階ホール -> EVERY 2F bedroom / storage / balcony.\n",
-        "  * Logical wet-zone & stair placement: Keep トイレ (approx 910x1365-1820mm) accessible from 廊下 or 洗面脱衣室, align 階段 adjacent to 廊下/ホール on 1F, and shape 2階ホール cleanly beside the 2F void so doors to every 2F room work naturally."
+        "  * Logical wet-zone & stair placement: Keep トイレ (approx 910x1365-1820mm) accessible from 廊下 or 洗面脱衣室, align 階段 adjacent to 廊下/ホール on 1F, and shape 2階ホール cleanly beside the 2F void so doors to every 2F room work naturally.\n",
+        include_str!("architectural_guide.md")
     )
 }
 
@@ -1952,11 +1953,45 @@ fn segments_collinear_overlap_len_mm(a0: Point2, a1: Point2, b0: Point2, b1: Poi
     }
 }
 
+fn wall_opening_overlaps_edge(
+    wall: &hap_model::Wall,
+    opening: &hap_model::Opening,
+    e0: Point2,
+    e1: Point2,
+) -> bool {
+    if !matches!(
+        opening.kind,
+        OpeningKind::HingedDoor | OpeningKind::DoubleDoor | OpeningKind::SlidingDoor
+    ) {
+        return false;
+    }
+    let dx = (wall.end.x.as_i128() - wall.start.x.as_i128()) as f64;
+    let dy = (wall.end.y.as_i128() - wall.start.y.as_i128()) as f64;
+    let len = (dx * dx + dy * dy).sqrt();
+    if len <= 1.0 {
+        return false;
+    }
+    let ux = dx / len;
+    let uy = dy / len;
+    let t0 = opening.offset_from_start.0 as f64;
+    let t1 = (opening.offset_from_start.0 + opening.width.0) as f64;
+    let o_start = Point2::new(
+        (wall.start.x.0 as f64 + ux * t0).round() as i64,
+        (wall.start.y.0 as f64 + uy * t0).round() as i64,
+    );
+    let o_end = Point2::new(
+        (wall.start.x.0 as f64 + ux * t1).round() as i64,
+        (wall.start.y.0 as f64 + uy * t1).round() as i64,
+    );
+    segments_collinear_overlap_len_mm(e0, e1, o_start, o_end) >= 300
+}
+
 fn check_ai_layout_quality(doc: &ProjectDocument, added_ops: &[PatchOp]) -> Vec<String> {
     if working_engine_is_empty(added_ops) {
         return Vec::new();
     }
     let mut issues = Vec::new();
+    let mut storage_count = 0usize;
 
     for floor in &doc.building.floors {
         let non_void_rooms: Vec<&hap_model::Room> = floor
@@ -1965,8 +2000,26 @@ fn check_ai_layout_quality(doc: &ProjectDocument, added_ops: &[PatchOp]) -> Vec<
             .filter(|r| !r.is_void && r.kind != RoomKind::Void)
             .collect();
 
-        // 1. 1F外周矩形内の大きな未割当空白チェック
-        if floor.floor_index == 1 && !floor.walls.is_empty() && non_void_rooms.len() >= 3 {
+        for r in &non_void_rooms {
+            if r.kind == RoomKind::Storage
+                || [
+                    "収納",
+                    "WIC",
+                    "CL",
+                    "クローゼット",
+                    "納戸",
+                    "パントリー",
+                    "SCL",
+                ]
+                .iter()
+                .any(|kw| r.name.contains(kw))
+            {
+                storage_count += 1;
+            }
+        }
+
+        // 1. 全階（1F・2F以上）の外周矩形内の未割当空白チェック
+        if !floor.walls.is_empty() && non_void_rooms.len() >= 3 {
             let ext_walls: Vec<&hap_model::Wall> = floor
                 .walls
                 .iter()
@@ -1993,15 +2046,25 @@ fn check_ai_layout_quality(doc: &ProjectDocument, added_ops: &[PatchOp]) -> Vec<
                 });
                 if is_rect_envelope && max_x > min_x && max_y > min_y {
                     let rect_double_area = 2 * (max_x - min_x) * (max_y - min_y);
-                    let rooms_double_area: i128 = floor
+                    // バルコニーは外周外にある場合があるため、外周矩形内の部屋・吹抜のみ集計
+                    let inside_rooms_double_area: i128 = floor
                         .rooms
                         .iter()
+                        .filter(|r| {
+                            r.polygon.iter().all(|p| {
+                                p.x.as_i128() >= min_x
+                                    && p.x.as_i128() <= max_x
+                                    && p.y.as_i128() >= min_y
+                                    && p.y.as_i128() <= max_y
+                            })
+                        })
                         .map(|r| polygon_abs_double_area(&r.polygon))
                         .sum();
-                    if rect_double_area - rooms_double_area > 3_500_000 {
-                        let gap_m2 = (rect_double_area - rooms_double_area) as f64 / 2_000_000.0;
+                    if rect_double_area - inside_rooms_double_area > 3_000_000 {
+                        let gap_m2 =
+                            (rect_double_area - inside_rooms_double_area) as f64 / 2_000_000.0;
                         issues.push(format!(
-                            "階 '{}' の外周内に約{gap_m2:.1}m²の未割当空白があります。空白部分に収納・廊下・部屋を追加して外周内を隙間なく埋めてください。",
+                            "階 '{}' の外周内に約{gap_m2:.1}m²の未割当空白（黒空白）があります。空き区画に収納(CL/納戸)・廊下拡張・居室を割り当てて外周内を隙間なく埋めてください。",
                             floor.name
                         ));
                     }
@@ -2009,66 +2072,194 @@ fn check_ai_layout_quality(doc: &ProjectDocument, added_ops: &[PatchOp]) -> Vec<
             }
         }
 
-        // 2. 壁で囲まれドアが1つも無い孤立部屋チェック
-        if non_void_rooms.len() >= 3 {
-            for r in &non_void_rooms {
-                if r.kind == RoomKind::Balcony || r.polygon.len() < 3 {
+        // 2. 騒音隣接チェック（寝室と浴室の直接共有壁）
+        for (idx_a, ra) in non_void_rooms.iter().enumerate() {
+            for rb in non_void_rooms.iter().skip(idx_a + 1) {
+                let is_bedroom_bath = (ra.kind == RoomKind::Bedroom
+                    && rb.kind == RoomKind::Bathroom)
+                    || (ra.kind == RoomKind::Bathroom && rb.kind == RoomKind::Bedroom);
+                if !is_bedroom_bath || ra.polygon.len() < 3 || rb.polygon.len() < 3 {
                     continue;
                 }
-                let mut has_door = false;
-                let mut has_open_passage = false;
-                let mut adjacent_wall_ids: Vec<String> = Vec::new();
-
-                for i in 0..r.polygon.len() {
-                    let e0 = r.polygon[i];
-                    let e1 = r.polygon[(i + 1) % r.polygon.len()];
-
-                    let mut edge_has_wall = false;
-                    for w in &floor.walls {
-                        if segments_collinear_overlap_len_mm(e0, e1, w.start, w.end) >= 500 {
-                            edge_has_wall = true;
-                            adjacent_wall_ids.push(w.id.to_string());
-                            let wall_has_door = floor.openings.iter().any(|o| {
-                                o.wall_id == w.id
-                                    && matches!(
-                                        o.kind,
-                                        OpeningKind::HingedDoor
-                                            | OpeningKind::DoubleDoor
-                                            | OpeningKind::SlidingDoor
-                                    )
-                            });
-                            if wall_has_door {
-                                has_door = true;
-                            }
+                let mut shared = false;
+                for i in 0..ra.polygon.len() {
+                    let a0 = ra.polygon[i];
+                    let a1 = ra.polygon[(i + 1) % ra.polygon.len()];
+                    for j in 0..rb.polygon.len() {
+                        let b0 = rb.polygon[j];
+                        let b1 = rb.polygon[(j + 1) % rb.polygon.len()];
+                        if segments_collinear_overlap_len_mm(a0, a1, b0, b1) >= 600 {
+                            shared = true;
+                            break;
                         }
                     }
-
-                    if !edge_has_wall {
-                        for other in &non_void_rooms {
-                            if other.id == r.id || other.polygon.len() < 3 {
-                                continue;
-                            }
-                            for j in 0..other.polygon.len() {
-                                let o0 = other.polygon[j];
-                                let o1 = other.polygon[(j + 1) % other.polygon.len()];
-                                if segments_collinear_overlap_len_mm(e0, e1, o0, o1) >= 600 {
-                                    has_open_passage = true;
-                                }
-                            }
-                        }
+                    if shared {
+                        break;
                     }
                 }
-
-                if !has_door && !has_open_passage && !adjacent_wall_ids.is_empty() {
+                if shared {
                     issues.push(format!(
-                        "階 '{}' の「{}」に出入口ドアがありません（壁ID候補: {}）。隣接する部屋や廊下・ホールと行き来できるようドアを追加してください。",
-                        floor.name,
-                        r.name,
-                        adjacent_wall_ids.into_iter().take(2).collect::<Vec<_>>().join(", ")
+                        "階 '{}' で寝室「{}」と浴室「{}」が直接壁を接しており騒音・湿気懸念があります。間に収納(WIC)・洗面・廊下を挟むか配置を見直してください。",
+                        floor.name, ra.name, rb.name
                     ));
                 }
             }
         }
+
+        // 3. 部屋グラフ BFS 到達性チェック（孤立部屋・通り抜け個室検出）
+        if non_void_rooms.len() >= 3 {
+            let n = non_void_rooms.len();
+            let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+            let mut has_any_exit_per_room: Vec<bool> = vec![false; n];
+
+            for i in 0..n {
+                let ri = non_void_rooms[i];
+                if ri.polygon.len() < 3 {
+                    continue;
+                }
+                for e_idx in 0..ri.polygon.len() {
+                    let e0 = ri.polygon[e_idx];
+                    let e1 = ri.polygon[(e_idx + 1) % ri.polygon.len()];
+                    // 外周ドアチェック
+                    for w in &floor.walls {
+                        if segments_collinear_overlap_len_mm(e0, e1, w.start, w.end) >= 500
+                            && floor
+                                .openings
+                                .iter()
+                                .any(|o| wall_opening_overlaps_edge(w, o, e0, e1))
+                        {
+                            has_any_exit_per_room[i] = true;
+                        }
+                    }
+                }
+
+                for (j, rj) in non_void_rooms.iter().enumerate().skip(i + 1) {
+                    if rj.polygon.len() < 3 {
+                        continue;
+                    }
+                    let mut connected = false;
+                    for ei in 0..ri.polygon.len() {
+                        let a0 = ri.polygon[ei];
+                        let a1 = ri.polygon[(ei + 1) % ri.polygon.len()];
+                        for ej in 0..rj.polygon.len() {
+                            let b0 = rj.polygon[ej];
+                            let b1 = rj.polygon[(ej + 1) % rj.polygon.len()];
+                            if segments_collinear_overlap_len_mm(a0, a1, b0, b1) < 500 {
+                                continue;
+                            }
+                            let mut blocked_by_solid_wall = false;
+                            let mut has_connecting_door = false;
+                            for w in &floor.walls {
+                                if segments_collinear_overlap_len_mm(a0, a1, w.start, w.end) >= 500
+                                    && segments_collinear_overlap_len_mm(b0, b1, w.start, w.end)
+                                        >= 500
+                                {
+                                    blocked_by_solid_wall = true;
+                                    if floor.openings.iter().any(|o| {
+                                        wall_opening_overlaps_edge(w, o, a0, a1)
+                                            && wall_opening_overlaps_edge(w, o, b0, b1)
+                                    }) {
+                                        has_connecting_door = true;
+                                    }
+                                }
+                            }
+                            if !blocked_by_solid_wall || has_connecting_door {
+                                connected = true;
+                                break;
+                            }
+                        }
+                        if connected {
+                            break;
+                        }
+                    }
+                    if connected {
+                        adj[i].push(j);
+                        adj[j].push(i);
+                        has_any_exit_per_room[i] = true;
+                        has_any_exit_per_room[j] = true;
+                    }
+                }
+            }
+
+            // BFS 到達性確認
+            let root_idx = if floor.floor_index == 1 {
+                non_void_rooms
+                    .iter()
+                    .position(|r| r.kind == RoomKind::Entrance)
+                    .or_else(|| {
+                        non_void_rooms
+                            .iter()
+                            .position(|r| r.kind == RoomKind::Living)
+                    })
+            } else {
+                non_void_rooms
+                    .iter()
+                    .position(|r| r.kind == RoomKind::Hallway)
+            };
+
+            if let Some(root) = root_idx {
+                let mut visited = vec![false; n];
+                let mut queue = std::collections::VecDeque::new();
+                visited[root] = true;
+                queue.push_back(root);
+                while let Some(cur) = queue.pop_front() {
+                    let cur_kind = non_void_rooms[cur].kind;
+                    // 2F以上では他人の個室・収納・水回りを通り抜けて別の部屋へ移動する動線を禁止
+                    let can_transit = if floor.floor_index >= 2 {
+                        matches!(
+                            cur_kind,
+                            RoomKind::Hallway | RoomKind::Living | RoomKind::Other
+                        )
+                    } else {
+                        !matches!(
+                            cur_kind,
+                            RoomKind::Bathroom | RoomKind::Toilet | RoomKind::Storage
+                        )
+                    };
+                    if !can_transit {
+                        continue;
+                    }
+                    for &next in &adj[cur] {
+                        if !visited[next] {
+                            visited[next] = true;
+                            queue.push_back(next);
+                        }
+                    }
+                }
+
+                let unreachable: Vec<String> = non_void_rooms
+                    .iter()
+                    .enumerate()
+                    .filter(|(idx, r)| !visited[*idx] && r.kind != RoomKind::Balcony)
+                    .map(|(_, r)| r.name.clone())
+                    .collect();
+                if !unreachable.is_empty() {
+                    let origin = non_void_rooms[root].name.as_str();
+                    issues.push(format!(
+                        "階 '{}' で「{}」から他室を通り抜けずに到達できない部屋があります: [{}]。廊下/ホールに面する仕切り壁へ出入口ドアを追加して動線を接続してください。",
+                        floor.name,
+                        origin,
+                        unreachable.join(", ")
+                    ));
+                }
+            }
+
+            for (i, r) in non_void_rooms.iter().enumerate() {
+                if r.kind != RoomKind::Balcony && !has_any_exit_per_room[i] {
+                    issues.push(format!(
+                        "階 '{}' の「{}」に出入口ドアが1つもありません。隣接する壁にドアを追加してください。",
+                        floor.name, r.name
+                    ));
+                }
+            }
+        }
+    }
+
+    if storage_count == 0 {
+        issues.push(
+            "建物全体に収納（CL・WIC・納戸・パントリー・玄関土間収納など）が1つもありません。延床面積の10〜15%目安で収納室を追加してください。"
+                .to_string(),
+        );
     }
 
     issues
@@ -2496,21 +2687,28 @@ async fn execute_orchestrated_plan(
     }
 
     if !working_engine_is_empty(&accumulated_ops) {
-        let issues = check_ai_layout_quality(working_engine.document(), &accumulated_ops);
-        if !issues.is_empty() {
+        for polish_turn in 0..2u8 {
+            let issues = check_ai_layout_quality(working_engine.document(), &accumulated_ops);
+            if issues.is_empty() {
+                break;
+            }
             emit_progress(
-                0,
+                polish_turn,
                 "validating",
-                "間取りの動線・空白をチェック中 → 自動ブラッシュアップ...".to_string(),
+                format!(
+                    "間取りの建築品質・動線・空白・収納を監査中 ({}/2)...",
+                    polish_turn + 1
+                ),
             );
             let (polish_ctx, _) = build_sanitized_context(
                 working_engine.document(),
-                "Fix remaining layout connectivity or dead-space issues",
+                "Polish layout connectivity, dead-space, acoustic buffer, and storage",
                 &input.secrets,
             );
             let polish_prompt = format!(
-                "全体要望:\n{}\n\n【仕上げ品質ブラッシュアップ】\n設計は法規・構造チェックを通過しましたが、以下の動線または未割当空間の問題があります:\n- {}\n※不足している出入口ドアの追加（または空白領域の収納・居室等での充填）のみを propose_layout_patch で提案してください。既存部屋と重複したり OPEN-004 干渉を起こさないようにしてください。",
+                "全体要望:\n{}\n\n【プロ建築品質監査・ブラッシュアップ ({}/2)】\n法規・構造チェックは通過しましたが、居住性・動線・収納・防音の観点で以下の問題が検出されました:\n- {}\n※不足ドアの追加、未割当空白への収納/居室割り当て、寝室と浴室の緩衝調整（remove_room/add_room/update_room/add_opening等）を propose_layout_patch で提案してください。既存部屋重複や OPEN-004 干渉を起こさないようにしてください。",
                 input.safe_prompt,
+                polish_turn + 1,
                 issues.join("\n- ")
             );
             let req = LlmRequest {
@@ -2519,7 +2717,7 @@ async fn execute_orchestrated_plan(
                 user_prompt: polish_prompt,
                 context_json: polish_ctx,
                 feedback_diagnostics: None,
-                attempt: 0,
+                attempt: polish_turn,
                 conversation_history: input.conversation_history.clone(),
                 thinking_effort: input.thinking_effort,
             };
@@ -2538,48 +2736,46 @@ async fn execute_orchestrated_plan(
             let Some(resp_or_err) = polish_res else {
                 return make_cancelled(tool_calls, retries_used, validation_reports, total_usage);
             };
-            if let Ok(polish_resp) = resp_or_err {
-                total_usage.input_tokens += polish_resp.token_usage.input_tokens;
-                total_usage.output_tokens += polish_resp.token_usage.output_tokens;
-                if !polish_resp.raw_tool_json.trim().is_empty() {
-                    tool_calls.push("propose_layout_patch".to_string());
-                    let clean_json = strip_markdown_json_fence(&polish_resp.raw_tool_json);
-                    let filled_json =
-                        prefill_missing_patch_defaults(clean_json, working_engine.document());
-                    if let Ok(args) = serde_json::from_str::<ProposeLayoutPatchArgs>(&filled_json) {
-                        let safe_key = sanitize_secrets(&args.idempotency_key, &input.secrets);
-                        let safe_rat = sanitize_secrets(&args.rationale, &input.secrets);
-                        match try_apply_incremental(
-                            &mut working_engine,
-                            &args.patches,
-                            &safe_key,
-                            &safe_rat,
-                        ) {
-                            IncrementalApplyResult::AllAccepted {
-                                mut report,
-                                accepted_ops,
-                            } => {
-                                sanitize_validation_report(&mut report, &input.secrets);
-                                validation_reports.push(report);
-                                accumulated_ops.extend(accepted_ops);
-                                step_rationales.push(safe_rat);
-                            }
-                            IncrementalApplyResult::PartialAccepted {
-                                accepted_ops,
-                                mut reports,
-                                ..
-                            } => {
-                                for rep in &mut reports {
-                                    sanitize_validation_report(rep, &input.secrets);
-                                }
-                                validation_reports.extend(reports);
-                                accumulated_ops.extend(accepted_ops);
-                                step_rationales.push(safe_rat);
-                            }
-                            IncrementalApplyResult::NoneAccepted { .. }
-                            | IncrementalApplyResult::Fatal(_) => {}
-                        }
+            let Ok(polish_resp) = resp_or_err else {
+                break;
+            };
+            total_usage.input_tokens += polish_resp.token_usage.input_tokens;
+            total_usage.output_tokens += polish_resp.token_usage.output_tokens;
+            if polish_resp.raw_tool_json.trim().is_empty() {
+                break;
+            }
+            tool_calls.push("propose_layout_patch".to_string());
+            let clean_json = strip_markdown_json_fence(&polish_resp.raw_tool_json);
+            let filled_json = prefill_missing_patch_defaults(clean_json, working_engine.document());
+            let Ok(args) = serde_json::from_str::<ProposeLayoutPatchArgs>(&filled_json) else {
+                break;
+            };
+            let safe_key = sanitize_secrets(&args.idempotency_key, &input.secrets);
+            let safe_rat = sanitize_secrets(&args.rationale, &input.secrets);
+            match try_apply_incremental(&mut working_engine, &args.patches, &safe_key, &safe_rat) {
+                IncrementalApplyResult::AllAccepted {
+                    mut report,
+                    accepted_ops,
+                } => {
+                    sanitize_validation_report(&mut report, &input.secrets);
+                    validation_reports.push(report);
+                    accumulated_ops.extend(accepted_ops);
+                    step_rationales.push(safe_rat);
+                }
+                IncrementalApplyResult::PartialAccepted {
+                    accepted_ops,
+                    mut reports,
+                    ..
+                } => {
+                    for rep in &mut reports {
+                        sanitize_validation_report(rep, &input.secrets);
                     }
+                    validation_reports.extend(reports);
+                    accumulated_ops.extend(accepted_ops);
+                    step_rationales.push(safe_rat);
+                }
+                IncrementalApplyResult::NoneAccepted { .. } | IncrementalApplyResult::Fatal(_) => {
+                    break;
                 }
             }
         }
