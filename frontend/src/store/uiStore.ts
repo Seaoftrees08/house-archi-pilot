@@ -81,7 +81,7 @@ interface UiState {
   columnPreset: ColumnKind;
   stairPreset: StairPreset;
   previewFloorId: string | null;
-  aiProgressSteps: string[];
+  aiProgressStepsBySession: Record<string, string[]>;
 
   setActiveTool: (tool: ActiveTool) => void;
   setActiveMainTab: (tab: MainTab) => void;
@@ -109,8 +109,8 @@ interface UiState {
   setColumnPreset: (kind: ColumnKind) => void;
   setStairPreset: (preset: StairPreset) => void;
   setPreviewFloorId: (floorId: string | null) => void;
-  pushAiProgressStep: (detail: string) => void;
-  clearAiProgressSteps: () => void;
+  pushAiProgressStep: (detail: string, sessionId?: string) => void;
+  clearAiProgressSteps: (sessionId?: string) => void;
 }
 
 export const INITIAL_VIEWPORT: ViewportState = {
@@ -154,7 +154,7 @@ export const useUiStore = create<UiState>((set) => ({
   columnPreset: "post",
   stairPreset: { kind: "straight", createVoidOnToFloor: true },
   previewFloorId: null,
-  aiProgressSteps: [],
+  aiProgressStepsBySession: {},
 
   setActiveTool: (activeTool) => set({ activeTool }),
   setActiveMainTab: (activeMainTab) => set({ activeMainTab }),
@@ -188,12 +188,22 @@ export const useUiStore = create<UiState>((set) => ({
   setColumnPreset: (columnPreset) => set({ columnPreset }),
   setStairPreset: (stairPreset) => set({ stairPreset }),
   setPreviewFloorId: (previewFloorId) => set({ previewFloorId }),
-  pushAiProgressStep: (detail) =>
-    set((s) => ({
-      aiProgressSteps:
-        s.aiProgressSteps[s.aiProgressSteps.length - 1] === detail
-          ? s.aiProgressSteps
-          : [...s.aiProgressSteps, detail],
-    })),
-  clearAiProgressSteps: () => set({ aiProgressSteps: [] }),
+  pushAiProgressStep: (detail, sessionId = "default") =>
+    set((s) => {
+      const prev = s.aiProgressStepsBySession[sessionId] ?? [];
+      if (prev[prev.length - 1] === detail) return s;
+      return {
+        aiProgressStepsBySession: {
+          ...s.aiProgressStepsBySession,
+          [sessionId]: [...prev, detail],
+        },
+      };
+    }),
+  clearAiProgressSteps: (sessionId) =>
+    set((s) => {
+      if (!sessionId) return { aiProgressStepsBySession: {} };
+      const next = { ...s.aiProgressStepsBySession };
+      delete next[sessionId];
+      return { aiProgressStepsBySession: next };
+    }),
 }));

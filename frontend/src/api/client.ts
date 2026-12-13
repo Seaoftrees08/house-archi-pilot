@@ -1,14 +1,17 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
+  AiSessionSummaryDto,
   AiSettings,
   AiSettingsViewDto,
   DomainEvent,
   ModuleGrid,
+  ProviderKind,
   SecretRef,
   TauriDispatchResponse,
   ThinkingEffort,
   UiCommand,
+  VaultStatusMode,
   ViewModel,
 } from "./types";
 
@@ -18,12 +21,33 @@ export interface HapClient {
   submitAiPrompt(
     prompt: string,
     thinkingEffort?: ThinkingEffort,
+    sessionId?: string | null,
+    profileId?: string | null,
   ): Promise<TauriDispatchResponse>;
-  cancelAiPrompt(): Promise<boolean>;
+  cancelAiPrompt(sessionId?: string | null): Promise<boolean>;
+  createAiSession?(
+    title?: string | null,
+    profileId?: string | null,
+  ): Promise<TauriDispatchResponse>;
+  switchAiSession?(sessionId: string): Promise<TauriDispatchResponse>;
+  deleteAiSession?(sessionId: string): Promise<TauriDispatchResponse>;
+  updateAiSessionConfig?(
+    sessionId: string,
+    profileId?: string | null,
+    thinkingEffort?: ThinkingEffort | null,
+  ): Promise<TauriDispatchResponse>;
   getAiSettings(): Promise<AiSettingsViewDto>;
   updateAiSettings(settings: AiSettings): Promise<AiSettingsViewDto>;
   storeApiKey(keyId: string, apiKey: string): Promise<SecretRef>;
   deleteApiKey(keyId: string): Promise<void>;
+  fetchProviderModels?(
+    kind: ProviderKind,
+    endpointUrl?: string | null,
+    profileId?: string | null,
+    apiKey?: string | null,
+  ): Promise<string[]>;
+  setVaultPassphrase?(passphrase: string | null): Promise<AiSettingsViewDto>;
+  unlockSecretVault?(passphrase: string): Promise<AiSettingsViewDto>;
   pickOpenFile(): Promise<string | null>;
   pickSaveFile(defaultName?: string | null): Promise<string | null>;
   listenDomainEvents(handler: (ev: DomainEvent) => void): Promise<() => void>;
@@ -41,12 +65,34 @@ export function createTauriClient(): HapClient {
     getViewModel: () => invoke<ViewModel>("get_view_model"),
     dispatchCommand: (command) =>
       invoke<TauriDispatchResponse>("dispatch_command", { command }),
-    submitAiPrompt: (prompt, thinkingEffort) =>
+    submitAiPrompt: (prompt, thinkingEffort, sessionId = null, profileId = null) =>
       invoke<TauriDispatchResponse>("submit_ai_prompt", {
+        session_id: sessionId,
         prompt,
+        profile_id: profileId,
         thinking_effort: thinkingEffort ?? "medium",
       }),
-    cancelAiPrompt: () => invoke<boolean>("cancel_ai_prompt"),
+    cancelAiPrompt: (sessionId = null) =>
+      invoke<boolean>("cancel_ai_prompt", { session_id: sessionId }),
+    createAiSession: (title = null, profileId = null) =>
+      invoke<TauriDispatchResponse>("create_ai_session", {
+        title,
+        profile_id: profileId,
+      }),
+    switchAiSession: (sessionId) =>
+      invoke<TauriDispatchResponse>("switch_ai_session", {
+        session_id: sessionId,
+      }),
+    deleteAiSession: (sessionId) =>
+      invoke<TauriDispatchResponse>("delete_ai_session", {
+        session_id: sessionId,
+      }),
+    updateAiSessionConfig: (sessionId, profileId = null, thinkingEffort = null) =>
+      invoke<TauriDispatchResponse>("update_ai_session_config", {
+        session_id: sessionId,
+        profile_id: profileId,
+        thinking_effort: thinkingEffort,
+      }),
     getAiSettings: () => invoke<AiSettingsViewDto>("get_ai_settings"),
     updateAiSettings: (settings) =>
       invoke<AiSettingsViewDto>("update_ai_settings", { settings }),
@@ -54,6 +100,17 @@ export function createTauriClient(): HapClient {
       invoke<SecretRef>("store_api_key", { key_id: keyId, api_key: apiKey }),
     deleteApiKey: (keyId) =>
       invoke<void>("delete_api_key", { key_id: keyId }),
+    fetchProviderModels: (kind, endpointUrl = null, profileId = null, apiKey = null) =>
+      invoke<string[]>("fetch_provider_models", {
+        kind,
+        endpoint_url: endpointUrl,
+        profile_id: profileId,
+        api_key: apiKey,
+      }),
+    setVaultPassphrase: (passphrase) =>
+      invoke<AiSettingsViewDto>("set_vault_passphrase", { passphrase }),
+    unlockSecretVault: (passphrase) =>
+      invoke<AiSettingsViewDto>("unlock_secret_vault", { passphrase }),
     pickOpenFile: () => invoke<string | null>("pick_open_file"),
     pickSaveFile: (defaultName = null) =>
       invoke<string | null>("pick_save_file", { default_name: defaultName }),
@@ -66,11 +123,31 @@ export function createTauriClient(): HapClient {
   };
 }
 
+function makeDefaultSession(now = new Date().toISOString()): AiSessionSummaryDto {
+  return {
+    session_id: "default",
+    title: "新しいチャット",
+    created_at: now,
+    updated_at: now,
+    profile_id: null,
+    thinking_effort: "medium",
+    state_name: "idle",
+    message_count: 0,
+    has_pending_diff: false,
+    is_running: false,
+    messages: [],
+    pending_ai_diff: null,
+    ai_state: { state: "idle" },
+    last_ai_trace: null,
+  };
+}
+
 export function createDefaultMockViewModel(
   name = "Untitled Project",
   grid: ModuleGrid = { kind: "shaku910" },
 ): ViewModel {
   const floor1Id = "00000000-0000-4000-8000-000000000001";
+  const defaultSession = makeDefaultSession();
   return {
     floorplan: {
       floors: [
@@ -144,16 +221,55 @@ export function createDefaultMockViewModel(
     configured_secret_keys: [],
     last_ai_trace: null,
     ai_chat_history: [],
+    active_session_id: "default",
+    ai_sessions: [defaultSession],
+    vault_status: "os_master_key",
   };
 }
+
+const MOCK_RECOMMENDED_MODELS: Record<ProviderKind, string[]> = {
+  open_ai: ["gpt-5", "gpt-4.1", "o4-mini", "gpt-4o-mini"],
+  anthropic: ["claude-sonnet-4-5", "claude-opus-4-5", "claude-haiku-4-5"],
+  gemini: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-4-hydrogen"],
+  open_router: ["openai/gpt-5", "anthropic/claude-sonnet-4.5", "google/gemini-2.5-pro"],
+  antigravity: ["gemini-4-hydrogen", "gemini-2.5-pro", "claude-sonnet-4-5"],
+  open_code: ["gpt-5", "claude-sonnet-4-5", "gemini-2.5-pro"],
+  local_llm: ["qwen2.5-coder:14b", "llama3.3:70b", "gemma3:12b"],
+  cli: ["claude-sonnet-4-5", "gpt-5", "gemini-2.5-pro"],
+};
 
 /** ブラウザ単体プレビューおよびテスト用の最小インメモリクライアント。 */
 export function createInMemoryMockClient(initial?: ViewModel): HapClient {
   let vm: ViewModel = initial
     ? structuredClone(initial)
     : createDefaultMockViewModel();
+  if (!vm.ai_sessions || vm.ai_sessions.length === 0) {
+    vm.ai_sessions = [makeDefaultSession()];
+    vm.active_session_id = vm.ai_sessions[0].session_id;
+  }
+  if (
+    vm.ai_sessions.length === 1 &&
+    vm.ai_sessions[0].messages.length === 0 &&
+    vm.ai_chat_history.length > 0
+  ) {
+    vm.ai_sessions[0].messages = structuredClone(vm.ai_chat_history);
+    vm.ai_sessions[0].message_count = vm.ai_chat_history.length;
+  }
   const secretKeys = new Set<string>(vm.configured_secret_keys);
   const listeners = new Set<(ev: DomainEvent) => void>();
+  let vaultPassphrase: string | null = null;
+
+  const syncTopLevelFromActive = () => {
+    const active =
+      vm.ai_sessions.find((s) => s.session_id === vm.active_session_id) ??
+      vm.ai_sessions[0];
+    if (!active) return;
+    vm.active_session_id = active.session_id;
+    vm.ai_chat_history = structuredClone(active.messages);
+    vm.pending_ai_diff = structuredClone(active.pending_ai_diff);
+    vm.ai_state = structuredClone(active.ai_state);
+    vm.last_ai_trace = structuredClone(active.last_ai_trace);
+  };
 
   const emit = (ev: DomainEvent) => {
     for (const listener of listeners) {
@@ -213,24 +329,92 @@ export function createInMemoryMockClient(initial?: ViewModel): HapClient {
       for (const ev of events) emit(ev);
       return { events, view_model: structuredClone(vm) };
     },
-    async submitAiPrompt(prompt) {
-      vm.ai_chat_history.push({
+    async createAiSession(title = null, profileId = null) {
+      const now = new Date().toISOString();
+      const sessionId = `session-${crypto.randomUUID()}`;
+      const next: AiSessionSummaryDto = {
+        ...makeDefaultSession(now),
+        session_id: sessionId,
+        title: title?.trim() || `チャット ${vm.ai_sessions.length + 1}`,
+        profile_id: profileId ?? vm.ai_settings.active_profile_id,
+      };
+      vm.ai_sessions.push(next);
+      vm.active_session_id = sessionId;
+      syncTopLevelFromActive();
+      const ev: DomainEvent = { event: "ai_sessions_updated" };
+      emit(ev);
+      return { events: [ev], view_model: structuredClone(vm) };
+    },
+    async switchAiSession(sessionId) {
+      const found = vm.ai_sessions.find((s) => s.session_id === sessionId);
+      if (!found) {
+        throw new Error(`session not found: ${sessionId}`);
+      }
+      vm.active_session_id = sessionId;
+      syncTopLevelFromActive();
+      const ev: DomainEvent = { event: "ai_sessions_updated" };
+      emit(ev);
+      return { events: [ev], view_model: structuredClone(vm) };
+    },
+    async deleteAiSession(sessionId) {
+      const target = vm.ai_sessions.find((s) => s.session_id === sessionId);
+      if (target?.is_running) {
+        throw new Error("ai request is already running");
+      }
+      vm.ai_sessions = vm.ai_sessions.filter((s) => s.session_id !== sessionId);
+      if (vm.ai_sessions.length === 0) {
+        vm.ai_sessions.push(makeDefaultSession());
+      }
+      if (vm.active_session_id === sessionId) {
+        vm.active_session_id = vm.ai_sessions[0].session_id;
+      }
+      syncTopLevelFromActive();
+      const ev: DomainEvent = { event: "ai_sessions_updated" };
+      emit(ev);
+      return { events: [ev], view_model: structuredClone(vm) };
+    },
+    async updateAiSessionConfig(sessionId, profileId = null, thinkingEffort = null) {
+      const target = vm.ai_sessions.find((s) => s.session_id === sessionId);
+      if (!target) {
+        throw new Error(`session not found: ${sessionId}`);
+      }
+      if (profileId) {
+        target.profile_id = profileId;
+      }
+      if (thinkingEffort) {
+        target.thinking_effort = thinkingEffort;
+      }
+      const ev: DomainEvent = { event: "ai_sessions_updated" };
+      emit(ev);
+      return { events: [ev], view_model: structuredClone(vm) };
+    },
+    async submitAiPrompt(prompt, thinkingEffort = "medium", sessionId = null, profileId = null) {
+      const sid = sessionId ?? vm.active_session_id;
+      let target = vm.ai_sessions.find((s) => s.session_id === sid);
+      if (!target) {
+        target = vm.ai_sessions[0];
+      }
+      if (profileId) {
+        target.profile_id = profileId;
+      }
+      target.thinking_effort = thinkingEffort;
+      if (target.messages.length === 0 && (target.title === "新しいチャット" || target.title.startsWith("チャット "))) {
+        target.title = prompt.slice(0, 24);
+      }
+      target.messages.push({
         id: crypto.randomUUID(),
         role: "user",
         text: prompt,
         timestamp: new Date().toISOString(),
       });
-      const ev: DomainEvent = {
-        event: "ai_state_changed",
-        state_name: "escalated",
-      };
-      vm.ai_state = {
+      target.ai_state = {
         state: "escalated",
         run_id: "mock-run",
         reason: "モッククライアントでは実LLM通信を行いません",
         diagnostics: [],
       };
-      vm.ai_chat_history.push({
+      target.state_name = "escalated";
+      target.messages.push({
         id: crypto.randomUUID(),
         role: "assistant",
         text: "モッククライアントでは実LLM通信を行いません",
@@ -238,6 +422,15 @@ export function createInMemoryMockClient(initial?: ViewModel): HapClient {
         outcome: "escalated",
         timestamp: new Date().toISOString(),
       });
+      target.message_count = target.messages.length;
+      if (target.session_id === vm.active_session_id) {
+        syncTopLevelFromActive();
+      }
+      const ev: DomainEvent = {
+        event: "ai_state_changed",
+        session_id: target.session_id,
+        state_name: "escalated",
+      };
       emit(ev);
       return { events: [ev], view_model: structuredClone(vm) };
     },
@@ -248,6 +441,7 @@ export function createInMemoryMockClient(initial?: ViewModel): HapClient {
       return {
         settings: structuredClone(vm.ai_settings),
         configured_secret_keys: Array.from(secretKeys),
+        vault_status: vm.vault_status,
       };
     },
     async updateAiSettings(settings) {
@@ -256,9 +450,13 @@ export function createInMemoryMockClient(initial?: ViewModel): HapClient {
       return {
         settings: structuredClone(vm.ai_settings),
         configured_secret_keys: Array.from(secretKeys),
+        vault_status: vm.vault_status,
       };
     },
     async storeApiKey(keyId) {
+      if (vm.vault_status === "passphrase_locked") {
+        throw new Error("secret vault is locked; passphrase required");
+      }
       secretKeys.add(keyId);
       if (!vm.ai_settings.registered_secret_keys.includes(keyId)) {
         vm.ai_settings.registered_secret_keys.push(keyId);
@@ -268,11 +466,42 @@ export function createInMemoryMockClient(initial?: ViewModel): HapClient {
       return { key_id: keyId };
     },
     async deleteApiKey(keyId) {
+      if (vm.vault_status === "passphrase_locked") {
+        throw new Error("secret vault is locked; passphrase required");
+      }
       secretKeys.delete(keyId);
       vm.ai_settings.registered_secret_keys =
         vm.ai_settings.registered_secret_keys.filter((k) => k !== keyId);
       vm.configured_secret_keys = Array.from(secretKeys);
       emit({ event: "ai_settings_updated" });
+    },
+    async fetchProviderModels(kind) {
+      return [...(MOCK_RECOMMENDED_MODELS[kind] ?? [])];
+    },
+    async setVaultPassphrase(passphrase) {
+      vaultPassphrase = passphrase?.trim() || null;
+      const nextStatus: VaultStatusMode = vaultPassphrase
+        ? "passphrase_unlocked"
+        : "os_master_key";
+      vm.vault_status = nextStatus;
+      emit({ event: "vault_status_changed", status: nextStatus });
+      return {
+        settings: structuredClone(vm.ai_settings),
+        configured_secret_keys: Array.from(secretKeys),
+        vault_status: nextStatus,
+      };
+    },
+    async unlockSecretVault(passphrase) {
+      if (vaultPassphrase && passphrase !== vaultPassphrase) {
+        throw new Error("invalid vault passphrase");
+      }
+      vm.vault_status = "passphrase_unlocked";
+      emit({ event: "vault_status_changed", status: "passphrase_unlocked" });
+      return {
+        settings: structuredClone(vm.ai_settings),
+        configured_secret_keys: Array.from(secretKeys),
+        vault_status: "passphrase_unlocked",
+      };
     },
     async pickOpenFile() {
       return null;

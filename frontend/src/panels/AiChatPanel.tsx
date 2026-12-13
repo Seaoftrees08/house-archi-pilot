@@ -1,5 +1,10 @@
-import { Fragment, useEffect, useRef, useState } from "react";
-import type { QuestionCard, ThinkingEffort, ViewModel } from "../api/types";
+import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
+import type {
+  AiSessionSummaryDto,
+  QuestionCard,
+  ThinkingEffort,
+  ViewModel,
+} from "../api/types";
 import { useUiStore } from "../store/uiStore";
 import { AiDiffPreviewCard } from "./AiDiffPreviewCard";
 
@@ -11,13 +16,43 @@ function formatElapsedSeconds(totalSeconds: number): string {
   return `${m}m ${rem}s`;
 }
 
+function sessionStatusBadge(session: AiSessionSummaryDto): {
+  label: string;
+  tone: string;
+} {
+  if (session.is_running) {
+    return { label: "思考中", tone: "running" };
+  }
+  if (session.has_pending_diff) {
+    return { label: "承認待ち", tone: "pending" };
+  }
+  if (session.ai_state.state === "escalated") {
+    return { label: "停止", tone: "escalated" };
+  }
+  return { label: "アイドル", tone: "idle" };
+}
+
 interface AiChatPanelProps {
   viewModel: ViewModel;
   aiBusy: boolean;
+  runningSessionIds?: Record<string, boolean>;
   proposalBusy: boolean;
   aiError: string | null;
-  onSubmitPrompt: (prompt: string) => void;
-  onCancelPrompt: () => void;
+  onSubmitPrompt: (
+    prompt: string,
+    sessionId?: string,
+    profileId?: string | null,
+  ) => void;
+  onCancelPrompt: (sessionId?: string) => void;
+  onCreateSession?: () => void;
+  onSwitchSession?: (sessionId: string) => void;
+  onDeleteSession?: (sessionId: string) => void;
+  onUpdateSessionConfig?: (
+    sessionId: string,
+    profileId: string | null,
+    thinkingEffort: ThinkingEffort | null,
+  ) => void;
+  onUnlockSecretVault?: (passphrase: string) => Promise<void>;
   onApproveProposal: (
     runId: string,
     idempotencyKey: string,
@@ -98,10 +133,16 @@ function renderSafeMarkdown(text: string): React.ReactNode {
 export function AiChatPanel({
   viewModel,
   aiBusy,
+  runningSessionIds = {},
   proposalBusy,
   aiError,
   onSubmitPrompt,
   onCancelPrompt,
+  onCreateSession,
+  onSwitchSession,
+  onDeleteSession,
+  onUpdateSessionConfig,
+  onUnlockSecretVault,
   onApproveProposal,
   onRejectProposal,
   onOpenSettings,
@@ -117,17 +158,65 @@ export function AiChatPanel({
   >({});
   const [questionPages, setQuestionPages] = useState<Record<string, number>>({});
   const [elapsedSecs, setElapsedSecs] = useState(0);
-  const aiProgressSteps = useUiStore((s) => s.aiProgressSteps);
+  const [sessionsMenuOpen, setSessionsMenuOpen] = useState(false);
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [modelFilter, setModelFilter] = useState("");
+  const [vaultPassInput, setVaultPassInput] = useState("");
+  const [vaultUnlockErr, setVaultUnlockErr] = useState<string | null>(null);
+
+  const modelPickerId = useId();
+  const sessionsMenuId = useId();
+
+  const sessions = viewModel.ai_sessions ?? [];
+  const activeSessionId = viewModel.active_session_id || "default";
+  const activeSession = sessions.find((s) => s.session_id === activeSessionId);
+
+  const aiProgressSteps = useUiStore(
+    (s) => s.aiProgressStepsBySession[activeSessionId] ?? EMPTY_STEPS,
+  );
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const timelineRef = useRef<HTMLDivElement | null>(null);
-  const { ai_state, pending_ai_diff, ai_settings, ai_chat_history } = viewModel;
 
+  const {
+    ai_state,
+    pending_ai_diff,
+    ai_settings,
+    ai_chat_history,
+    vault_status,
+  } = viewModel;
+
+  const isActiveSessionRunning =
+    Boolean(runningSessionIds[activeSessionId]) ||
+    Boolean(activeSession?.is_running) ||
+    (aiBusy && !Object.keys(runningSessionIds).length);
+
+  const otherRunningCount = sessions.filter(
+    (s) =>
+      s.session_id !== activeSessionId &&
+      (s.is_running || Boolean(runningSessionIds[s.session_id])),
+  ).length;
+
+  const effectiveProfileId =
+    activeSession?.profile_id ?? ai_settings.active_profile_id;
   const activeProfile = ai_settings.profiles.find(
-    (p) => p.id === ai_settings.active_profile_id,
+    (p) => p.id === effectiveProfileId,
   );
+  const effectiveThinkingEffort =
+    activeSession?.thinking_effort ?? thinkingEffort;
+
+  const filteredProfiles = useMemo(() => {
+    const q = modelFilter.trim().toLowerCase();
+    if (!q) return ai_settings.profiles;
+    return ai_settings.profiles.filter(
+      (p) =>
+        p.model_name.toLowerCase().includes(q) ||
+        p.display_name.toLowerCase().includes(q) ||
+        p.kind.toLowerCase().includes(q),
+    );
+  }, [ai_settings.profiles, modelFilter]);
 
   useEffect(() => {
-    if (!aiBusy) {
+    if (!isActiveSessionRunning) {
       setElapsedSecs(0);
       return;
     }
@@ -136,13 +225,18 @@ export function AiChatPanel({
       setElapsedSecs((prev) => prev + 1);
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [aiBusy]);
+  }, [isActiveSessionRunning, activeSessionId]);
 
   useEffect(() => {
     const el = timelineRef.current;
     if (!el) return;
     el.scrollTop = el.scrollHeight;
-  }, [ai_chat_history.length, aiBusy, pending_ai_diff]);
+  }, [
+    ai_chat_history.length,
+    isActiveSessionRunning,
+    pending_ai_diff,
+    activeSessionId,
+  ]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -153,35 +247,155 @@ export function AiChatPanel({
 
   const submitCurrentPrompt = () => {
     const trimmed = prompt.trim();
-    if (!trimmed || aiBusy) return;
-    onSubmitPrompt(trimmed);
+    if (!trimmed || isActiveSessionRunning) return;
+    onSubmitPrompt(trimmed, activeSessionId, activeProfile?.id ?? null);
     setPrompt("");
   };
 
   return (
     <div className="panel-section ai-chat-panel">
-      <div className="panel-title-row">
-        <h3>AI アシスタント</h3>
-        <button type="button" onClick={onOpenSettings}>
-          BYOK設定
-        </button>
-      </div>
-
-      <div className="ai-profile-badge">
-        利用中:{" "}
-        {activeProfile
-          ? `${activeProfile.display_name} (${activeProfile.model_name})`
-          : "未設定"}
-      </div>
-
-      <div className="ai-status-box">
-        <span>状態: {ai_state.state}</span>
-        {aiBusy && (
-          <button type="button" onClick={onCancelPrompt}>
-            キャンセル
+      {/* VS Code Chat View Header */}
+      <div className="panel-title-row ai-chat-header">
+        <h3>AI チャット</h3>
+        <div className="ai-header-actions">
+          {onCreateSession && (
+            <button
+              type="button"
+              className="ai-header-btn"
+              aria-label="新しいチャット"
+              title="新しいチャットを開始"
+              onClick={() => {
+                setSessionsMenuOpen(false);
+                onCreateSession();
+              }}
+            >
+              + 新規
+            </button>
+          )}
+          <button
+            type="button"
+            className="ai-header-btn"
+            aria-label="BYOK設定"
+            title="プロバイダ・BYOK設定"
+            onClick={onOpenSettings}
+          >
+            ⚙
           </button>
+        </div>
+      </div>
+
+      {/* Sessions Switcher Bar */}
+      <div className="ai-session-bar">
+        <button
+          type="button"
+          className="ai-session-switcher-btn"
+          aria-expanded={sessionsMenuOpen}
+          aria-controls={sessionsMenuId}
+          aria-label="セッション切替"
+          onClick={() => setSessionsMenuOpen((v) => !v)}
+        >
+          <span className="ai-session-title-text">
+            ▾ {activeSession?.title ?? "新しいチャット"}
+          </span>
+          <span className="ai-session-badges">
+            {activeSession && (
+              <span
+                className={`ai-session-badge ${sessionStatusBadge(activeSession).tone}`}
+              >
+                {sessionStatusBadge(activeSession).label}
+              </span>
+            )}
+            {otherRunningCount > 0 && (
+              <span
+                className="ai-session-bg-badge"
+                title="他セッションがバックグラウンドで実行中"
+              >
+                ⏳ 他{otherRunningCount}件実行中
+              </span>
+            )}
+          </span>
+        </button>
+
+        {sessionsMenuOpen && (
+          <div
+            id={sessionsMenuId}
+            className="ai-session-dropdown"
+            aria-label="チャットセッション一覧"
+          >
+            {sessions.map((sess) => {
+              const badge = sessionStatusBadge(sess);
+              const isCurrent = sess.session_id === activeSessionId;
+              const isBusy =
+                sess.is_running || Boolean(runningSessionIds[sess.session_id]);
+              return (
+                <div
+                  key={sess.session_id}
+                  className={`ai-session-item ${isCurrent ? "active" : ""}`}
+                >
+                  <button
+                    type="button"
+                    className="ai-session-select-btn"
+                    onClick={() => {
+                      setSessionsMenuOpen(false);
+                      onSwitchSession?.(sess.session_id);
+                    }}
+                  >
+                    <span className="ai-session-item-title">{sess.title}</span>
+                    <span className={`ai-session-badge ${badge.tone}`}>
+                      {isBusy ? "思考中" : badge.label}
+                    </span>
+                  </button>
+                  {onDeleteSession && sessions.length > 1 && !isBusy && (
+                    <button
+                      type="button"
+                      className="ai-session-delete-btn"
+                      aria-label={`${sess.title} を削除`}
+                      onClick={() => onDeleteSession(sess.session_id)}
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         )}
       </div>
+
+      {vault_status === "passphrase_locked" && (
+        <div className="ai-vault-lock-banner" role="alert">
+          <div>暗号化ストアがロック中です。解除するとAPIキーを利用できます。</div>
+          {onUnlockSecretVault && (
+            <form
+              className="modal-inline-row"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const pass = vaultPassInput;
+                setVaultPassInput("");
+                setVaultUnlockErr(null);
+                if (!pass) return;
+                try {
+                  await onUnlockSecretVault(pass);
+                } catch (err) {
+                  setVaultUnlockErr(String(err));
+                }
+              }}
+            >
+              <input
+                type="password"
+                aria-label="Vaultロック解除パスフレーズ"
+                value={vaultPassInput}
+                onChange={(e) => setVaultPassInput(e.target.value)}
+                placeholder="パスフレーズを入力"
+              />
+              <button type="submit">解除</button>
+            </form>
+          )}
+          {vaultUnlockErr && (
+            <div className="muted-text">{vaultUnlockErr}</div>
+          )}
+        </div>
+      )}
 
       <div ref={timelineRef} className="ai-chat-timeline" aria-label="AI会話履歴">
         {ai_chat_history.length === 0 ? (
@@ -225,7 +439,7 @@ export function AiChatPanel({
                 <QuestionCardsWidget
                   msgId={msg.id}
                   questions={msg.questions}
-                  disabled={aiBusy}
+                  disabled={isActiveSessionRunning}
                   currentPage={questionPages[msg.id] ?? 0}
                   onPageChange={(page) =>
                     setQuestionPages((prev) => ({ ...prev, [msg.id]: page }))
@@ -242,9 +456,13 @@ export function AiChatPanel({
                     }));
                   }}
                   onToggleOption={(q: QuestionCard, label: string) => {
-                    if (aiBusy) return;
+                    if (isActiveSessionRunning) return;
                     if (msg.questions?.length === 1 && !q.multi_select) {
-                      onSubmitPrompt(`${q.question}: ${label}`);
+                      onSubmitPrompt(
+                        `${q.question}: ${label}`,
+                        activeSessionId,
+                        activeProfile?.id ?? null,
+                      );
                       return;
                     }
                     setSelectedAnswers((prev) => {
@@ -274,7 +492,7 @@ export function AiChatPanel({
                     }
                   }}
                   onSubmitAll={() => {
-                    if (aiBusy || !msg.questions) return;
+                    if (isActiveSessionRunning || !msg.questions) return;
                     const msgMap = selectedAnswers[msg.id] ?? {};
                     const customMap = customAnswers[msg.id] ?? {};
                     if (msg.questions.length === 1) {
@@ -286,7 +504,11 @@ export function AiChatPanel({
                         : picked.length > 0
                           ? picked.join(", ")
                           : "おまかせ";
-                      onSubmitPrompt(`${q.question}: ${ans}`);
+                      onSubmitPrompt(
+                        `${q.question}: ${ans}`,
+                        activeSessionId,
+                        activeProfile?.id ?? null,
+                      );
                       return;
                     }
                     const lines = msg.questions.map((q) => {
@@ -304,7 +526,11 @@ export function AiChatPanel({
                         parts.length > 0 ? parts.join(", ") : "おまかせ";
                       return `- ${q.question}: ${ans}`;
                     });
-                    onSubmitPrompt(lines.join("\n"));
+                    onSubmitPrompt(
+                      lines.join("\n"),
+                      activeSessionId,
+                      activeProfile?.id ?? null,
+                    );
                   }}
                 />
               )}
@@ -318,7 +544,7 @@ export function AiChatPanel({
             </div>
           ))
         )}
-        {aiBusy && (
+        {isActiveSessionRunning && (
           <div className="ai-thinking-card" role="status" aria-live="polite">
             <div className="ai-thinking-header">
               <span className="ai-thinking-dot" aria-hidden="true" />
@@ -394,7 +620,7 @@ export function AiChatPanel({
           placeholder="例: 1Fに6帖の和室を追加して (Enterで送信 / Shift+Enterで改行)"
           rows={1}
           value={prompt}
-          disabled={aiBusy}
+          disabled={isActiveSessionRunning}
           onChange={(e) => setPrompt(e.target.value)}
           onKeyDown={(e) => {
             if (
@@ -409,27 +635,101 @@ export function AiChatPanel({
           }}
         />
         <div className="ai-prompt-footer">
-          <div className="ai-effort-wrap">
-            <select
-              aria-label="思考の深さ"
-              className="ai-effort-select"
-              value={thinkingEffort}
-              disabled={aiBusy}
-              onChange={(e) =>
-                onChangeThinkingEffort?.(e.target.value as ThinkingEffort)
-              }
-            >
-              <option value="low">Low</option>
-              <option value="medium">Medium</option>
-              <option value="high">High</option>
-              <option value="extra_high">Extra High</option>
-            </select>
+          <div className="ai-footer-pickers">
+            <div className="ai-model-picker-wrap">
+              <button
+                type="button"
+                className="ai-model-picker-btn"
+                aria-label="モデルを選択"
+                aria-expanded={modelPickerOpen}
+                aria-controls={modelPickerId}
+                disabled={isActiveSessionRunning}
+                onClick={() => setModelPickerOpen((v) => !v)}
+              >
+                ▾{" "}
+                {activeProfile
+                  ? activeProfile.model_name
+                  : "モデル未設定"}
+              </button>
+              {modelPickerOpen && (
+                <div
+                  id={modelPickerId}
+                  className="ai-model-picker-popover"
+                  aria-label="モデルピッカー"
+                >
+                  <div role="search">
+                    <input
+                      type="search"
+                      aria-label="モデルを検索"
+                      value={modelFilter}
+                      onChange={(e) => setModelFilter(e.target.value)}
+                      placeholder="モデルを検索..."
+                    />
+                  </div>
+                  <div className="ai-model-picker-list">
+                    {filteredProfiles.length === 0 ? (
+                      <div className="muted-text ai-model-picker-empty">
+                        登録済みプロファイルがありません
+                      </div>
+                    ) : (
+                      filteredProfiles.map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          className={`ai-model-picker-option ${
+                            p.id === activeProfile?.id ? "selected" : ""
+                          }`}
+                          onClick={() => {
+                            setModelPickerOpen(false);
+                            setModelFilter("");
+                            onUpdateSessionConfig?.(activeSessionId, p.id, null);
+                          }}
+                        >
+                          <span className="ai-model-name">{p.model_name}</span>
+                          <span className="ai-model-provider">{p.display_name}</span>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className="ai-model-manage-btn"
+                    onClick={() => {
+                      setModelPickerOpen(false);
+                      onOpenSettings();
+                    }}
+                  >
+                    モデル・BYOK設定を管理...
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="ai-effort-wrap">
+              <select
+                aria-label="思考の深さ"
+                className="ai-effort-select"
+                value={effectiveThinkingEffort}
+                disabled={isActiveSessionRunning}
+                onChange={(e) => {
+                  const next = e.target.value as ThinkingEffort;
+                  onChangeThinkingEffort?.(next);
+                  onUpdateSessionConfig?.(activeSessionId, null, next);
+                }}
+              >
+                <option value="low">Low</option>
+                <option value="medium">Medium</option>
+                <option value="high">High</option>
+                <option value="extra_high">Extra High</option>
+              </select>
+            </div>
           </div>
-          {aiBusy ? (
+
+          {isActiveSessionRunning ? (
             <button
               type="button"
               className="ai-stop-btn"
-              onClick={onCancelPrompt}
+              onClick={() => onCancelPrompt(activeSessionId)}
             >
               ■ 生成を停止
             </button>
@@ -443,6 +743,8 @@ export function AiChatPanel({
     </div>
   );
 }
+
+const EMPTY_STEPS: string[] = [];
 
 interface QuestionCardsWidgetProps {
   msgId: string;
