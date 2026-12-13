@@ -20,7 +20,8 @@ import {
   buildRemoveSelectionBatch,
   findFloorReferencedStairs,
 } from "../canvas/patchBuilder";
-import { useUiStore } from "../store/uiStore";
+import { formatArea, polygonAreaM2 } from "../canvas/coords";
+import { type AreaUnit, useUiStore } from "../store/uiStore";
 
 interface PropertiesPanelProps {
   viewModel: ViewModel;
@@ -55,6 +56,8 @@ export function PropertiesPanel({
   onSetLock,
 }: PropertiesPanelProps) {
   const setStatusMessage = useUiStore((s) => s.setStatusMessage);
+  const areaUnit = useUiStore((s) => s.areaUnit);
+  const setAreaUnit = useUiStore((s) => s.setAreaUnit);
   const sel = viewModel.properties.selected_properties;
   const revision = viewModel.properties.revision;
   const selectionKey = JSON.stringify(viewModel.properties.selection);
@@ -288,6 +291,17 @@ export function PropertiesPanel({
                 <option value="wood_two_by_four">2×4 (枠組壁)</option>
                 <option value="light_steel">軽量鉄骨</option>
                 <option value="rc">RC造</option>
+              </select>
+            </label>
+            <label>
+              面積表示単位
+              <select
+                value={areaUnit}
+                onChange={(e) => setAreaUnit(e.target.value as AreaUnit)}
+              >
+                <option value="tatami">畳（初期設定）</option>
+                <option value="m2">平米 (m²)</option>
+                <option value="tsubo">坪</option>
               </select>
             </label>
             <label>
@@ -757,6 +771,14 @@ export function PropertiesPanel({
               });
             }}
           >
+            <label>
+              面積
+              <input
+                type="text"
+                readOnly
+                value={`${formatArea(polygonAreaM2(sel.room.polygon), areaUnit, viewModel.properties.module_grid)} (${polygonAreaM2(sel.room.polygon).toFixed(2)} m²)`}
+              />
+            </label>
             <label>
               室名
               <input

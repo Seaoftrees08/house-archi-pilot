@@ -24,6 +24,8 @@ export function TopToolbar({
 }: TopToolbarProps) {
   const gridSnapEnabled = useUiStore((s) => s.gridSnapEnabled);
   const setGridSnapEnabled = useUiStore((s) => s.setGridSnapEnabled);
+  const areaUnit = useUiStore((s) => s.areaUnit);
+  const setAreaUnit = useUiStore((s) => s.setAreaUnit);
   const rightSidebarOpen = useUiStore((s) => s.rightSidebarOpen);
   const setRightSidebarOpen = useUiStore((s) => s.setRightSidebarOpen);
   const bottomPanelOpen = useUiStore((s) => s.bottomPanelOpen);
@@ -97,6 +99,20 @@ export function TopToolbar({
         >
           Grid {gridSnapEnabled ? "ON" : "OFF"}
         </button>
+
+        <label htmlFor="area-unit-selector">単位:</label>
+        <select
+          id="area-unit-selector"
+          aria-label="面積表示単位"
+          value={areaUnit}
+          onChange={(e) =>
+            setAreaUnit(e.target.value as "tatami" | "m2" | "tsubo")
+          }
+        >
+          <option value="tatami">畳</option>
+          <option value="m2">m²</option>
+          <option value="tsubo">坪</option>
+        </select>
       </div>
 
       <div className="toolbar-group">

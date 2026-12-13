@@ -344,4 +344,26 @@ describe("Phase 17: AIチャットUI・Layer 8建具/複数階プレビュー", 
       expect(submitSpy).toHaveBeenCalledWith("2階建てを提案して", "high"),
     );
   });
+
+  it("面積表示単位の初期値が畳であり、ツールバーから m²・坪 へ切り替えられる", async () => {
+    const user = userEvent.setup();
+    const client = createInMemoryMockClient();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+
+    render(<App client={client} />);
+    const unitSelect = await screen.findByLabelText("面積表示単位");
+    expect(unitSelect).toHaveValue("tatami");
+
+    // 初期状態では畳表記が表示され、m²/坪へ切替可能
+    await user.selectOptions(unitSelect, "m2");
+    expect(unitSelect).toHaveValue("m2");
+    await user.selectOptions(unitSelect, "tsubo");
+    expect(unitSelect).toHaveValue("tsubo");
+  });
 });

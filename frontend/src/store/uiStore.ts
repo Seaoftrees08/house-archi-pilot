@@ -17,6 +17,7 @@ export type ActiveTool =
   | "place_stair";
 
 export type MainTab = "floorplan" | "site";
+export type AreaUnit = "tatami" | "m2" | "tsubo";
 export type LeftSidebarTab = "outline" | "palette";
 export type RightSidebarTab = "ai_chat" | "properties";
 export type BottomPanelTab = "diagnostics" | "ai_trace";
@@ -68,6 +69,7 @@ interface UiState {
   bottomPanelHeightPx: number;
   settingsOpen: boolean;
   gridSnapEnabled: boolean;
+  areaUnit: AreaUnit;
   viewport: ViewportState;
   ghostPreview: GhostPreview;
   highlightedTargetId: string | null;
@@ -94,6 +96,7 @@ interface UiState {
   setBottomPanelHeightPx: (height: number) => void;
   setSettingsOpen: (open: boolean) => void;
   setGridSnapEnabled: (enabled: boolean) => void;
+  setAreaUnit: (unit: AreaUnit) => void;
   setViewport: (patch: Partial<ViewportState>) => void;
   panToMm: (center: Point2) => void;
   setGhostPreview: (ghost: GhostPreview) => void;
@@ -135,6 +138,7 @@ export const useUiStore = create<UiState>((set) => ({
   bottomPanelHeightPx: 170,
   settingsOpen: false,
   gridSnapEnabled: true,
+  areaUnit: "tatami",
   viewport: INITIAL_VIEWPORT,
   ghostPreview: { kind: "none" },
   highlightedTargetId: null,
@@ -168,6 +172,7 @@ export const useUiStore = create<UiState>((set) => ({
     set({ bottomPanelHeightPx: clamp(h, 90, 380) }),
   setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
   setGridSnapEnabled: (gridSnapEnabled) => set({ gridSnapEnabled }),
+  setAreaUnit: (areaUnit) => set({ areaUnit }),
   setViewport: (patch) =>
     set((s) => ({ viewport: { ...s.viewport, ...patch } })),
   panToMm: (centerMm) =>

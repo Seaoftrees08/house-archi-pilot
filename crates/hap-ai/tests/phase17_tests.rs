@@ -539,3 +539,98 @@ async fn incremental_step_validation_commits_valid_ops_and_fixes_only_failed_sub
     assert!(retry_feedback.contains("PARTIAL PROGRESS: 1 valid operations were already accepted"));
     assert!(retry_feedback.contains("1F existing wall segments for alignment"));
 }
+
+#[tokio::test]
+async fn quality_polish_detects_missing_door_and_dead_space_on_multi_room_plan() {
+    let mut doc = hap_model::fixtures::starter_project("test", hap_model::ModuleGrid::Shaku910 {});
+    doc.site.boundary = vec![
+        hap_model::Point2::new(0, 0),
+        hap_model::Point2::new(12000, 0),
+        hap_model::Point2::new(12000, 12000),
+        hap_model::Point2::new(0, 12000),
+    ];
+    let f1_id = doc.building.floors[0].id;
+    let engine = PatchEngine::new(doc);
+    let store = Arc::new(InMemoryCredentialStore::default());
+
+    let plan_resp = LlmResponse {
+        raw_plan_json: Some(
+            r#"{
+                "summary": "1F間取り構築",
+                "steps": [
+                    {"title": "1F構築", "instruction": "1Fの部屋と壁を作成する"}
+                ]
+            }"#
+            .to_string(),
+        ),
+        ..Default::default()
+    };
+
+    // 4室と外周・仕切り壁（ドアなし）を追加 → 品質チェックがドア欠落＋空白を検知し仕上げターンが呼ばれる
+    let r1 = uuid::Uuid::new_v4();
+    let r2 = uuid::Uuid::new_v4();
+    let r3 = uuid::Uuid::new_v4();
+    let r4 = uuid::Uuid::new_v4();
+    let w1 = uuid::Uuid::new_v4();
+    let w2 = uuid::Uuid::new_v4();
+    let w3 = uuid::Uuid::new_v4();
+    let w4 = uuid::Uuid::new_v4();
+    let w_div = uuid::Uuid::new_v4();
+
+    let step1_resp = LlmResponse {
+        raw_tool_json: format!(
+            r#"{{
+                "patches": [
+                    {{"op":"add_room","floor_id":"{f1_id}","room":{{"id":"{r1}","name":"LDK","kind":"living","polygon":[{{"x":0,"y":0}},{{"x":3640,"y":0}},{{"x":3640,"y":3640}},{{"x":0,"y":3640}}],"is_void":false,"notes":""}}}},
+                    {{"op":"add_room","floor_id":"{f1_id}","room":{{"id":"{r2}","name":"玄関","kind":"entrance","polygon":[{{"x":3640,"y":0}},{{"x":5460,"y":0}},{{"x":5460,"y":1820}},{{"x":3640,"y":1820}}],"is_void":false,"notes":""}}}},
+                    {{"op":"add_room","floor_id":"{f1_id}","room":{{"id":"{r3}","name":"和室","kind":"bedroom","polygon":[{{"x":0,"y":3640}},{{"x":3640,"y":3640}},{{"x":3640,"y":5460}},{{"x":0,"y":5460}}],"is_void":false,"notes":""}}}},
+                    {{"op":"add_room","floor_id":"{f1_id}","room":{{"id":"{r4}","name":"廊下","kind":"hallway","polygon":[{{"x":3640,"y":1820}},{{"x":5460,"y":1820}},{{"x":5460,"y":3640}},{{"x":3640,"y":3640}}],"is_void":false,"notes":""}}}},
+                    {{"op":"add_wall","floor_id":"{f1_id}","wall":{{"id":"{w1}","start":{{"x":0,"y":0}},"end":{{"x":5460,"y":0}},"thickness":150,"height":2900,"role":"exterior","is_load_bearing":true}}}},
+                    {{"op":"add_wall","floor_id":"{f1_id}","wall":{{"id":"{w2}","start":{{"x":5460,"y":0}},"end":{{"x":5460,"y":5460}},"thickness":150,"height":2900,"role":"exterior","is_load_bearing":true}}}},
+                    {{"op":"add_wall","floor_id":"{f1_id}","wall":{{"id":"{w3}","start":{{"x":5460,"y":5460}},"end":{{"x":0,"y":5460}},"thickness":150,"height":2900,"role":"exterior","is_load_bearing":true}}}},
+                    {{"op":"add_wall","floor_id":"{f1_id}","wall":{{"id":"{w4}","start":{{"x":0,"y":5460}},"end":{{"x":0,"y":0}},"thickness":150,"height":2900,"role":"exterior","is_load_bearing":true}}}},
+                    {{"op":"add_wall","floor_id":"{f1_id}","wall":{{"id":"{w_div}","start":{{"x":3640,"y":0}},"end":{{"x":3640,"y":5460}},"thickness":120,"height":2900,"role":"interior_partition","is_load_bearing":false}}}}
+                ],
+                "idempotency_key": "q-step1",
+                "rationale": "1F4室追加"
+            }}"#
+        ),
+        ..Default::default()
+    };
+
+    let d1 = uuid::Uuid::new_v4();
+    let polish_resp = LlmResponse {
+        raw_tool_json: format!(
+            r#"{{
+                "patches": [
+                    {{"op":"add_opening","floor_id":"{f1_id}","opening":{{"id":"{d1}","wall_id":"{w_div}","kind":"hinged_door","offset_from_start":2000,"width":800,"height":2000,"sill_height":0,"swing_side":"left","swing_direction":"push"}}}}
+                ],
+                "idempotency_key": "q-polish",
+                "rationale": "LDKと廊下の間にドアを追加"
+            }}"#
+        ),
+        ..Default::default()
+    };
+
+    let mock = MockLlmProvider::new(
+        "openai",
+        vec![Ok(plan_resp), Ok(step1_resp), Ok(polish_resp)],
+    );
+    let mut orch = AiOrchestrator::new(store);
+    let input = orch.prepare_detached_run(&engine, "gpt-test", "1Fの間取りを作成して");
+    let (_tx, rx) = tokio::sync::watch::channel(false);
+    let outcome = execute_detached_ai(&input, &mock, rx).await;
+
+    assert!(
+        matches!(outcome.next_state, AiWorkflowState::WaitingForApproval(ref p) if p.batch.operations.len() == 10),
+        "expected WaitingForApproval with 9 + 1 polish op, got {:?}",
+        outcome.next_state
+    );
+    let recorded = mock.recorded_requests();
+    assert_eq!(recorded.len(), 3);
+    assert!(
+        recorded[2]
+            .user_prompt
+            .contains("仕上げ品質ブラッシュアップ")
+    );
+}

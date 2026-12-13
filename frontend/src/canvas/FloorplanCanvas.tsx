@@ -14,8 +14,11 @@ import { useUiStore } from "../store/uiStore";
 import {
   computeFitViewport,
   computeGridLines,
+  formatArea,
   gridPitchMm,
   mmToScreen,
+  polygonAreaM2,
+  safeRoomLabelPointMm,
   screenToMm,
   snapMmToGrid,
 } from "./coords";
@@ -61,17 +64,6 @@ type DragSession =
       wall: WallViewDto;
       endpoint: "start" | "end";
     };
-
-function polygonAreaM2(pts: Point2[]): number {
-  if (pts.length < 3) return 0;
-  let sum = 0;
-  for (let i = 0; i < pts.length; i++) {
-    const a = pts[i];
-    const b = pts[(i + 1) % pts.length];
-    sum += a.x * b.y - b.x * a.y;
-  }
-  return Math.abs(sum) / 2_000_000;
-}
 
 function rectCornersFromBounds(pts: Point2[]): Point2[] {
   if (pts.length === 0) return [];
@@ -187,6 +179,7 @@ export function FloorplanCanvas({
 
   const activeTool = useUiStore((s) => s.activeTool);
   const gridSnapEnabled = useUiStore((s) => s.gridSnapEnabled);
+  const areaUnit = useUiStore((s) => s.areaUnit);
   const viewport = useUiStore((s) => s.viewport);
   const ghostPreview = useUiStore((s) => s.ghostPreview);
   const highlightedTargetId = useUiStore((s) => s.highlightedTargetId);
@@ -727,79 +720,92 @@ export function FloorplanCanvas({
 
         {/* Layer 3: 部屋 */}
         <g data-layer="rooms">
-          {displayFloor?.rooms.map((room) => {
-            const pts = room.polygon
-              .map((p) => {
-                const s = mmToScreen(p, viewport);
-                return `${s.sx},${s.sy}`;
-              })
-              .join(" ");
-            const center = mmToScreen(polygonCenterMm(room.polygon), viewport);
-            const isSelected =
-              selection.kind === "room" && selection.id === room.id;
-            const isHighlighted = highlightedTargetId === room.id;
+          {(() => {
+            const voidPolys =
+              displayFloor?.rooms
+                .filter((r) => r.is_void)
+                .map((r) => r.polygon) ?? [];
+            return displayFloor?.rooms.map((room) => {
+              const pts = room.polygon
+                .map((p) => {
+                  const s = mmToScreen(p, viewport);
+                  return `${s.sx},${s.sy}`;
+                })
+                .join(" ");
+              const center = mmToScreen(
+                safeRoomLabelPointMm(room.polygon, room.is_void, voidPolys),
+                viewport,
+              );
+              const isSelected =
+                selection.kind === "room" && selection.id === room.id;
+              const isHighlighted = highlightedTargetId === room.id;
 
-            return (
-              <g
-                key={room.id}
-                onPointerDown={(e) => {
-                  if (activeTool !== "select" || e.button !== 0 || e.altKey) {
-                    return;
-                  }
-                  e.stopPropagation();
-                  onSelectElement({ kind: "room", id: room.id });
-                  if (!room.is_locked) {
-                    capturePointer(e.pointerId);
-                    const mm = clientToMmSnapped(e.clientX, e.clientY);
-                    setDrag({
-                      kind: "move_room",
-                      pointerId: e.pointerId,
-                      room,
-                      startMm: mm,
-                    });
-                  }
-                }}
-              >
-                <polygon
-                  points={pts}
-                  fill={
-                    room.is_void
-                      ? "url(#void-hatch)"
-                      : isSelected
-                        ? "rgba(59, 130, 246, 0.32)"
-                        : "rgba(56, 189, 248, 0.16)"
-                  }
-                  stroke={
-                    isHighlighted
-                      ? "#ef4444"
-                      : isSelected
-                        ? "#60a5fa"
-                        : "#38bdf8"
-                  }
-                  strokeWidth={isSelected || isHighlighted ? 2.5 : 1}
-                />
-                <text
-                  x={center.sx}
-                  y={center.sy}
-                  textAnchor="middle"
-                  fill="#e2e8f0"
-                  fontSize={12}
+              return (
+                <g
+                  key={room.id}
+                  onPointerDown={(e) => {
+                    if (activeTool !== "select" || e.button !== 0 || e.altKey) {
+                      return;
+                    }
+                    e.stopPropagation();
+                    onSelectElement({ kind: "room", id: room.id });
+                    if (!room.is_locked) {
+                      capturePointer(e.pointerId);
+                      const mm = clientToMmSnapped(e.clientX, e.clientY);
+                      setDrag({
+                        kind: "move_room",
+                        pointerId: e.pointerId,
+                        room,
+                        startMm: mm,
+                      });
+                    }
+                  }}
                 >
-                  {room.name}
-                  {room.is_locked ? " 🔒" : ""}
-                </text>
-                <text
-                  x={center.sx}
-                  y={center.sy + 14}
-                  textAnchor="middle"
-                  fill="#94a3b8"
-                  fontSize={10}
-                >
-                  {polygonAreaM2(room.polygon).toFixed(2)}m²
-                </text>
-              </g>
-            );
-          })}
+                  <polygon
+                    points={pts}
+                    fill={
+                      room.is_void
+                        ? "url(#void-hatch)"
+                        : isSelected
+                          ? "rgba(59, 130, 246, 0.32)"
+                          : "rgba(56, 189, 248, 0.16)"
+                    }
+                    stroke={
+                      isHighlighted
+                        ? "#ef4444"
+                        : isSelected
+                          ? "#60a5fa"
+                          : "#38bdf8"
+                    }
+                    strokeWidth={isSelected || isHighlighted ? 2.5 : 1}
+                  />
+                  <text
+                    x={center.sx}
+                    y={center.sy}
+                    textAnchor="middle"
+                    fill="#e2e8f0"
+                    fontSize={12}
+                  >
+                    {room.name}
+                    {room.is_locked ? " 🔒" : ""}
+                  </text>
+                  <text
+                    x={center.sx}
+                    y={center.sy + 14}
+                    textAnchor="middle"
+                    fill="#94a3b8"
+                    fontSize={10}
+                  >
+                    {formatArea(
+                      polygonAreaM2(room.polygon),
+                      areaUnit,
+                      viewModel.properties.module_grid,
+                    )}
+                  </text>
+                </g>
+              );
+            });
+          })()}
         </g>
 
         {/* Layer 4: 階段 */}

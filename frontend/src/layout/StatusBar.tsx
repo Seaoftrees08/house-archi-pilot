@@ -1,4 +1,5 @@
 import type { ViewModel } from "../api/types";
+import { formatArea } from "../canvas/coords";
 import { useUiStore } from "../store/uiStore";
 
 interface StatusBarProps {
@@ -7,6 +8,7 @@ interface StatusBarProps {
 
 export function StatusBar({ viewModel }: StatusBarProps) {
   const statusMessage = useUiStore((s) => s.statusMessage);
+  const areaUnit = useUiStore((s) => s.areaUnit);
   const summary = viewModel.estimate.summary;
   const { is_dirty, revision, module_grid } = viewModel.properties;
 
@@ -23,8 +25,17 @@ export function StatusBar({ viewModel }: StatusBarProps) {
         {summary ? (
           <>
             <span>
-              延床: {summary.total_floor_area_m2.toFixed(2)} m² (
-              {summary.tsubo.toFixed(2)}坪)
+              延床:{" "}
+              {formatArea(
+                summary.total_floor_area_m2,
+                areaUnit,
+                module_grid,
+              )}{" "}
+              (
+              {areaUnit === "tsubo"
+                ? `${summary.total_floor_area_m2.toFixed(2)} m²`
+                : `${summary.tsubo.toFixed(2)}坪`}
+              )
             </span>
             <span>
               概算: {summary.estimated_price_jpy.toLocaleString("ja-JP")}円
