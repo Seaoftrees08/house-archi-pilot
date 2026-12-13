@@ -25,8 +25,9 @@ pub use credentials::{
     CredentialError, ManagedCredentialStore, OsKeyringCredentialStore, VaultStatusMode,
 };
 pub use providers::{
-    AnthropicProvider, CliSubprocessProvider, GeminiProvider, OpenAiCompatibleProvider,
-    ProviderFactory, fetch_provider_models, validate_local_endpoint,
+    AgyCliProvider, AnthropicProvider, CliSubprocessProvider, GeminiProvider,
+    OpenAiCompatibleProvider, ProviderFactory, fetch_agy_cli_models, fetch_provider_models,
+    validate_local_endpoint,
 };
 pub use settings::{
     AiSettings, AiSettingsError, DEFAULT_PROVIDER_TIMEOUT_SECS, ProviderKind, ProviderProfile,

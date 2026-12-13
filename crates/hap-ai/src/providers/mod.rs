@@ -1,3 +1,4 @@
+pub mod agy;
 pub mod anthropic;
 pub mod cli;
 pub mod gemini;
@@ -14,6 +15,7 @@ use crate::{
     sanitize_secrets,
 };
 
+pub use agy::{AgyCliProvider, fetch_agy_cli_models};
 pub use anthropic::AnthropicProvider;
 pub use cli::CliSubprocessProvider;
 pub use gemini::GeminiProvider;
@@ -543,8 +545,36 @@ impl ProviderFactory {
                 effective_timeout_secs,
                 credentials,
             )?)),
-            ProviderKind::Antigravity | ProviderKind::OpenCode => {
-                if let Some(endpoint) = profile.endpoint_url.clone() {
+            ProviderKind::Antigravity => {
+                if profile
+                    .endpoint_url
+                    .as_deref()
+                    .is_some_and(|u| !u.trim().is_empty())
+                {
+                    return Err(AiProviderError::Other(
+                        "antigravity uses official 'agy' CLI only; HTTP endpoints are disallowed"
+                            .to_string(),
+                    ));
+                }
+                let cmd = profile
+                    .cli_command
+                    .clone()
+                    .filter(|c| !c.trim().is_empty())
+                    .unwrap_or_else(|| "agy".to_string());
+                Ok(Arc::new(AgyCliProvider::new(
+                    profile.id.clone(),
+                    cmd,
+                    profile.cli_args.clone(),
+                    effective_timeout_secs,
+                    credentials,
+                )?))
+            }
+            ProviderKind::OpenCode => {
+                if let Some(endpoint) = profile
+                    .endpoint_url
+                    .clone()
+                    .filter(|u| !u.trim().is_empty())
+                {
                     Ok(Arc::new(OpenAiCompatibleProvider::gateway(
                         profile.id.clone(),
                         endpoint,
@@ -552,24 +582,16 @@ impl ProviderFactory {
                         effective_timeout_secs,
                         credentials,
                     )?))
-                } else if let Some(cmd) = profile.cli_command.clone() {
+                } else {
+                    let cmd = profile
+                        .cli_command
+                        .clone()
+                        .filter(|c| !c.trim().is_empty())
+                        .unwrap_or_else(|| "opencode".to_string());
                     Ok(Arc::new(CliSubprocessProvider::new(
                         profile.id.clone(),
                         cmd,
                         profile.cli_args.clone(),
-                        effective_timeout_secs,
-                        credentials,
-                    )?))
-                } else {
-                    let default_ep = profile
-                        .kind
-                        .default_endpoint_url()
-                        .unwrap_or("http://localhost:8080/v1")
-                        .to_string();
-                    Ok(Arc::new(OpenAiCompatibleProvider::gateway(
-                        profile.id.clone(),
-                        default_ep,
-                        profile.secret_ref.clone(),
                         effective_timeout_secs,
                         credentials,
                     )?))
@@ -608,6 +630,28 @@ pub async fn fetch_provider_models(
     let secrets: Vec<String> = api_key.iter().filter(|s| !s.is_empty()).cloned().collect();
 
     if kind == ProviderKind::Cli {
+        return Ok(kind
+            .recommended_models()
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect());
+    }
+
+    if kind == ProviderKind::Antigravity {
+        if endpoint_url
+            .as_deref()
+            .is_some_and(|u| !u.trim().is_empty())
+        {
+            return Err(AiProviderError::Other(
+                "antigravity uses official 'agy models' CLI only; HTTP endpoints are disallowed"
+                    .to_string(),
+            ));
+        }
+        return agy::fetch_agy_cli_models("agy", timeout_secs).await;
+    }
+
+    if kind == ProviderKind::OpenCode && endpoint_url.as_deref().is_none_or(|u| u.trim().is_empty())
+    {
         return Ok(kind
             .recommended_models()
             .iter()

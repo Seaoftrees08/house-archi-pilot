@@ -5,8 +5,9 @@ use std::sync::Arc;
 use hap_ai::{
     AiOrchestrator, AiProviderError, AiSettings, AiWorkflowState, CredentialError, CredentialStore,
     EncryptedVaultCredentialStore, InMemoryCredentialStore, InMemoryVaultBackend, LlmResponse,
-    ManagedCredentialStore, MockLlmProvider, ProposeLayoutPatchArgs, ProviderKind, ProviderProfile,
-    SecretRef, TokenUsage, VaultStatusMode, fetch_provider_models,
+    ManagedCredentialStore, MockLlmProvider, ProposeLayoutPatchArgs, ProviderFactory, ProviderKind,
+    ProviderProfile, SecretRef, TokenUsage, VaultStatusMode, fetch_agy_cli_models,
+    fetch_provider_models, validate_cli_command,
 };
 use hap_engine::{PatchEngine, PatchOp};
 use hap_model::fixtures::sample_two_story_house;
@@ -229,15 +230,16 @@ async fn t_18_02_fetch_provider_models_and_secret_redaction() {
     .expect("openai fetch models");
     assert_eq!(openai_models, vec!["gpt-5", "gemini-4-hydrogen"]);
 
-    let ag_models = fetch_provider_models(
+    // Antigravity は公式 agy CLI のみ許可し、HTTP エンドポイント指定を拒否する（BAN防止）
+    let ag_http_err = fetch_provider_models(
         ProviderKind::Antigravity,
         Some(format!("{}/v1", server.uri())),
-        Some(secret.to_string()),
+        None,
         10,
     )
     .await
-    .expect("antigravity fetch models");
-    assert_eq!(ag_models, vec!["gpt-5", "gemini-4-hydrogen"]);
+    .expect_err("antigravity HTTP endpoint must be rejected");
+    assert!(ag_http_err.to_string().contains("agy"));
 
     // Gemini /v1beta/models
     Mock::given(method("GET"))
@@ -312,14 +314,33 @@ async fn t_18_02_fetch_provider_models_and_secret_redaction() {
     assert!(!msg.contains(secret), "secret leaked in error: {msg}");
     assert!(msg.contains("[REDACTED]"));
 
-    // Antigravity/OpenCode の非ループバック http は拒否されること
-    let settings = AiSettings {
+    // Antigravity の HTTP エンドポイントは設定検証でも拒否されること
+    let ag_bad_settings = AiSettings {
         active_profile_id: Some("ag-bad".to_string()),
         profiles: vec![ProviderProfile {
             id: "ag-bad".to_string(),
             kind: ProviderKind::Antigravity,
             display_name: "Bad".to_string(),
-            model_name: "gemini-4-hydrogen".to_string(),
+            model_name: "gemini-4-hydrogen-medium".to_string(),
+            endpoint_url: Some("http://localhost:8080/v1".to_string()),
+            cli_command: Some("agy".to_string()),
+            cli_args: vec![],
+            secret_ref: None,
+            timeout_secs: 60,
+        }],
+        registered_secret_keys: vec![],
+        max_retries: 2,
+    };
+    assert!(ag_bad_settings.validate().is_err());
+
+    // OpenCode の非ループバック http は拒否されること
+    let opencode_bad = AiSettings {
+        active_profile_id: Some("oc-bad".to_string()),
+        profiles: vec![ProviderProfile {
+            id: "oc-bad".to_string(),
+            kind: ProviderKind::OpenCode,
+            display_name: "Bad".to_string(),
+            model_name: "gpt-5".to_string(),
             endpoint_url: Some("http://example.com/v1".to_string()),
             cli_command: None,
             cli_args: vec![],
@@ -329,11 +350,10 @@ async fn t_18_02_fetch_provider_models_and_secret_redaction() {
         registered_secret_keys: vec![],
         max_retries: 2,
     };
-    assert!(settings.validate().is_err());
+    assert!(opencode_bad.validate().is_err());
 
-    // ローカルループバックは許可されること
     let err_local = fetch_provider_models(
-        ProviderKind::Antigravity,
+        ProviderKind::OpenCode,
         Some("http://example.com/v1".to_string()),
         None,
         10,
@@ -341,6 +361,128 @@ async fn t_18_02_fetch_provider_models_and_secret_redaction() {
     .await
     .expect_err("non-loopback http must be rejected");
     assert!(matches!(err_local, AiProviderError::NetworkBlockedForLocal));
+
+    // 公式 agy CLI の allow-list・agy models・stream-json ヘッドレス実行アダプタ検証（モックバイナリ）
+    assert!(validate_cli_command("agy").is_ok());
+    let helper_dir = TempDirGuard::new("hap-agy-cli-mock");
+    let src_path = helper_dir.path.join("agy_mock.rs");
+    let bin_path = helper_dir.path.join(if cfg!(windows) {
+        "agy_mock.exe"
+    } else {
+        "agy_mock"
+    });
+    let doc = sample_two_story_house();
+    let f1_id = doc.building.floors[0].id;
+    let wall_json = serde_json::to_string(&ProposeLayoutPatchArgs {
+        patches: vec![PatchOp::AddWall {
+            floor_id: f1_id,
+            wall: Wall {
+                id: WallId::new_v4(),
+                start: Point2::new(5_460, 3_640),
+                end: Point2::new(7_280, 3_640),
+                thickness: Mm(120),
+                height: Mm(2_900),
+                role: WallRole::InteriorPartition,
+                is_load_bearing: false,
+                material_ref_id: None,
+            },
+        }],
+        idempotency_key: "agy-cli-test".to_string(),
+        rationale: "agy CLI 経由で間仕切壁を提案".to_string(),
+    })
+    .unwrap();
+    let envelope_json = serde_json::json!({
+        "tool": "propose_layout_patch",
+        "args": serde_json::from_str::<serde_json::Value>(&wall_json).unwrap()
+    })
+    .to_string();
+    let result_event = serde_json::json!({
+        "event": "result",
+        "result": {
+            "conversation_id": "conv-1",
+            "status": "SUCCESS",
+            "response": envelope_json,
+            "usage": { "input_tokens": 120, "output_tokens": 60 }
+        }
+    })
+    .to_string();
+    let helper_src = format!(
+        r#"use std::io::Read;
+fn main() {{
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|s| s.as_str()) == Some("models") {{
+        println!("gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)");
+        println!("claude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)");
+        return;
+    }}
+    assert!(args.contains(&"--input-format".to_string()));
+    assert!(args.contains(&"stream-json".to_string()));
+    assert!(args.contains(&"--output-format".to_string()));
+    assert!(args.contains(&"--disable-slash-commands".to_string()));
+    assert!(args.contains(&"--sandbox".to_string()));
+    assert!(!args.contains(&"--dangerously-skip-permissions".to_string()));
+    let mut stdin_buf = String::new();
+    let _ = std::io::stdin().read_to_string(&mut stdin_buf);
+    assert!(stdin_buf.contains("\"event\":\"user\""));
+    println!("{{}}", {result_literal:?});
+}}
+"#,
+        result_literal = result_event
+    );
+    fs::write(&src_path, helper_src).unwrap();
+    let compile_status = std::process::Command::new("rustc")
+        .arg(&src_path)
+        .arg("-O")
+        .arg("-o")
+        .arg(&bin_path)
+        .status()
+        .expect("rustc must compile mock agy binary");
+    assert!(compile_status.success());
+
+    let fetched = fetch_agy_cli_models(bin_path.to_str().unwrap(), 10)
+        .await
+        .expect("fetch_agy_cli_models");
+    assert_eq!(
+        fetched,
+        vec!["gemini-4-hydrogen-medium", "claude-sonnet-5-5-medium"]
+    );
+
+    let ag_profile = ProviderProfile {
+        id: "ag-cli".to_string(),
+        kind: ProviderKind::Antigravity,
+        display_name: "Antigravity".to_string(),
+        model_name: "gemini-4-hydrogen-medium".to_string(),
+        endpoint_url: None,
+        cli_command: Some(bin_path.to_str().unwrap().to_string()),
+        cli_args: vec![],
+        secret_ref: None,
+        timeout_secs: 30,
+    };
+    let ag_settings = AiSettings {
+        active_profile_id: Some("ag-cli".to_string()),
+        profiles: vec![ag_profile.clone()],
+        registered_secret_keys: vec![],
+        max_retries: 2,
+    };
+    ag_settings.validate().expect("valid agy profile");
+
+    let store = Arc::new(InMemoryCredentialStore::default());
+    let provider =
+        ProviderFactory::build(&ag_profile, store.clone()).expect("build AgyCliProvider");
+    let engine = PatchEngine::new(doc);
+    let mut orch = AiOrchestrator::new(store);
+    orch.submit_prompt(
+        &engine,
+        provider.as_ref(),
+        "gemini-4-hydrogen-medium",
+        None,
+        "間仕切壁を追加して",
+    )
+    .await;
+    assert!(matches!(
+        orch.state(),
+        AiWorkflowState::WaitingForApproval(_)
+    ));
 }
 
 #[tokio::test]

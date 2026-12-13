@@ -28,13 +28,14 @@ describe("Phase 18-D: Cline式BYOK UI・VS Code準拠マルチセッション・
     });
   });
 
-  it("T-18-05: AiSettingsModal でプロバイダ選択の自動補完・動的モデル取得・キーID手入力不要保存ができる", async () => {
+  it("T-18-05: AiSettingsModal でプロバイダ選択の自動補完・動的モデル取得・キーID手入力不要保存・公式 agy CLI 設定ができる", async () => {
     const user = userEvent.setup();
     const baseClient = createInMemoryMockClient();
-    const fetchSpy = vi.fn(async () => [
-      "gemini-4-hydrogen",
-      "custom-antigravity-pro",
-    ]);
+    const fetchSpy = vi.fn(async (kind) =>
+      kind === "antigravity"
+        ? ["gemini-4-hydrogen-medium", "claude-sonnet-5-5-medium"]
+        : ["gemini-2.5-pro", "custom-gemini-model"],
+    );
     const storeSpy = vi.fn(baseClient.storeApiKey);
     const updateSpy = vi.fn(baseClient.updateAiSettings);
 
@@ -48,13 +49,16 @@ describe("Phase 18-D: Cline式BYOK UI・VS Code準拠マルチセッション・
     render(<App client={client} />);
     await user.click(await screen.findByRole("button", { name: "BYOK設定" }));
 
+    // 1. Google Gemini: APIキーID手入力なしで保存＋モデル一覧取得＋有効化
     const kindSelect = await screen.findByLabelText("プロバイダ種別");
-    await user.selectOptions(kindSelect, "antigravity");
+    await user.selectOptions(kindSelect, "gemini");
 
     const endpointInput = screen.getByPlaceholderText(
-      "http://localhost:8080/v1",
+      "https://generativelanguage.googleapis.com",
     ) as HTMLInputElement;
-    expect(endpointInput.value).toBe("http://localhost:8080/v1");
+    expect(endpointInput.value).toBe(
+      "https://generativelanguage.googleapis.com",
+    );
 
     await user.click(screen.getByRole("button", { name: "一覧を取得" }));
     await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
@@ -65,27 +69,50 @@ describe("Phase 18-D: Cline式BYOK UI・VS Code準拠マルチセッション・
     await waitFor(() => {
       expect(
         Array.from(modelSelect.options).some(
-          (o) => o.value === "custom-antigravity-pro",
+          (o) => o.value === "custom-gemini-model",
         ),
       ).toBe(true);
     });
-    await user.selectOptions(modelSelect, "custom-antigravity-pro");
+    await user.selectOptions(modelSelect, "custom-gemini-model");
 
-    const dummyToken = ["dummy", "ag", "token", "xyz"].join("-");
+    const dummyToken = ["dummy", "gem", "token", "xyz"].join("-");
     const apiKeyInput = screen.getByLabelText("APIキー値") as HTMLInputElement;
     await user.type(apiKeyInput, dummyToken);
     await user.click(screen.getByRole("button", { name: "保存して有効化" }));
 
     await waitFor(() => expect(storeSpy).toHaveBeenCalled());
-    expect(storeSpy).toHaveBeenCalledWith("antigravity_key", dummyToken);
+    expect(storeSpy).toHaveBeenCalledWith("gemini_key", dummyToken);
     expect(apiKeyInput.value).toBe("");
     await waitFor(() => expect(updateSpy).toHaveBeenCalled());
 
-    const vmAfter = await client.getViewModel();
-    expect(vmAfter.ai_settings.active_profile_id).toBe("antigravity-default");
-    expect(vmAfter.ai_settings.profiles[0]?.model_name).toBe(
-      "custom-antigravity-pro",
+    // 2. Antigravity: 公式 agy CLI モード（APIキー・URL不要）
+    await user.selectOptions(kindSelect, "antigravity");
+    expect(screen.queryByLabelText("APIキー値")).not.toBeInTheDocument();
+    const cliInput = screen.getByLabelText(/CLIコマンド/) as HTMLInputElement;
+    expect(cliInput.value).toBe("agy");
+
+    await user.click(screen.getByRole("button", { name: "一覧を取得" }));
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith("antigravity", null, null, null),
     );
+    await user.click(screen.getByRole("button", { name: "保存して有効化" }));
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          active_profile_id: "antigravity-default",
+          profiles: expect.arrayContaining([
+            expect.objectContaining({
+              id: "antigravity-default",
+              kind: "antigravity",
+              endpoint_url: null,
+              cli_command: "agy",
+              secret_ref: null,
+            }),
+          ]),
+        }),
+      );
+    });
   });
 
   it("T-18-06: AiChatPanel で入力欄下部モデルピッカー切替・新規チャット・セッション一覧・バックグラウンド実行バッジを表示する", async () => {

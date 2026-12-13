@@ -73,8 +73,8 @@
 | **Anthropic (Claude)** | `anthropic` | `https://api.anthropic.com` | `claude-sonnet-4-5`, `claude-opus-4-5`, `claude-haiku-4-5` |
 | **Google Gemini** | `gemini` | `https://generativelanguage.googleapis.com` | `gemini-2.5-pro`, `gemini-2.5-flash`, `gemini-4-hydrogen` |
 | **OpenRouter** | `open_router` | `https://openrouter.ai/api/v1` | `openai/gpt-5`, `anthropic/claude-sonnet-4.5`, `google/gemini-2.5-pro` 等＋動的取得 |
-| **Antigravity** | `antigravity`（互換ゲートウェイ / CLI） | `http://localhost:8080/v1`（可変）または CLI | ゲートウェイ `/v1/models` 動的取得 + `gemini-4-hydrogen` 等 |
-| **OpenCode** | `open_code`（互換エンドポイント / CLI） | `http://localhost:4096/v1`（可変）または `opencode` | `/v1/models` 動的取得 + ユーザー入力 |
+| **Antigravity** | `antigravity`（公式 `agy` CLI ヘッドレス） | `agy`（`--input-format stream-json --output-format stream-json --sandbox`、APIキー不要・非公式プロキシ禁止） | `agy models` 動的取得 + `gemini-4-hydrogen-medium` 等 |
+| **OpenCode** | `open_code`（`opencode` CLI / ローカルサーバー） | `opencode` またはローカルサーバー URL | ユーザー設定またはエンドポイント `/models` |
 | **ローカルLLM (Ollama / LM Studio)** | `local_llm` | `http://localhost:11434/v1` / `1234/v1` | `/v1/models` / `/api/tags` 動的取得 |
 | **ローカルCLI** | `cli` | `claude` / `codex` / `gemini` / `ollama` | プロファイルごと設定 |
 

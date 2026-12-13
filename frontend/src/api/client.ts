@@ -232,7 +232,12 @@ const MOCK_RECOMMENDED_MODELS: Record<ProviderKind, string[]> = {
   anthropic: ["claude-sonnet-4-5", "claude-opus-4-5", "claude-haiku-4-5"],
   gemini: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-4-hydrogen"],
   open_router: ["openai/gpt-5", "anthropic/claude-sonnet-4.5", "google/gemini-2.5-pro"],
-  antigravity: ["gemini-4-hydrogen", "gemini-2.5-pro", "claude-sonnet-4-5"],
+  antigravity: [
+    "gemini-4-hydrogen-medium",
+    "gemini-4-hydrogen-high",
+    "gemini-4-neon-medium",
+    "claude-sonnet-5-5-medium",
+  ],
   open_code: ["gpt-5", "claude-sonnet-4-5", "gemini-2.5-pro"],
   local_llm: ["qwen2.5-coder:14b", "llama3.3:70b", "gemma3:12b"],
   cli: ["claude-sonnet-4-5", "gpt-5", "gemini-2.5-pro"],

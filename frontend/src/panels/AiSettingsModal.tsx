@@ -72,23 +72,24 @@ const PROVIDER_PRESETS: Record<ProviderKind, ProviderPreset> = {
   },
   antigravity: {
     kind: "antigravity",
-    label: "Antigravity (ゲートウェイ / CLI)",
-    defaultDisplayName: "Antigravity",
-    defaultEndpoint: "http://localhost:8080/v1",
-    defaultCliCommand: "antigravity",
+    label: "Antigravity (公式 agy CLI)",
+    defaultDisplayName: "Antigravity (agy CLI)",
+    defaultEndpoint: "",
+    defaultCliCommand: "agy",
     defaultKeyId: "antigravity_key",
     requiresKey: false,
     recommendedModels: [
-      "gemini-4-hydrogen",
-      "gemini-2.5-pro",
-      "claude-sonnet-4-5",
+      "gemini-4-hydrogen-medium",
+      "gemini-4-hydrogen-high",
+      "gemini-4-neon-medium",
+      "claude-sonnet-5-5-medium",
     ],
   },
   open_code: {
     kind: "open_code",
-    label: "OpenCode (互換API / CLI)",
+    label: "OpenCode (CLI / ローカルサーバー)",
     defaultDisplayName: "OpenCode",
-    defaultEndpoint: "http://localhost:4096/v1",
+    defaultEndpoint: "",
     defaultCliCommand: "opencode",
     defaultKeyId: "opencode_key",
     requiresKey: false,
@@ -426,20 +427,20 @@ export function AiSettingsModal({
                   display_name: displayName.trim() || preset.defaultDisplayName,
                   model_name: modelName.trim(),
                   endpoint_url:
-                    kind === "cli"
+                    kind === "cli" || kind === "antigravity"
                       ? null
                       : endpointUrl.trim()
                         ? endpointUrl.trim()
                         : null,
                   cli_command:
-                    kind === "cli" ||
-                    ((kind === "antigravity" || kind === "open_code") &&
-                      !endpointUrl.trim())
+                    kind === "cli" || kind === "antigravity"
                       ? cliCommand.trim() || preset.defaultCliCommand || null
-                      : null,
+                      : kind === "open_code" && !endpointUrl.trim()
+                        ? cliCommand.trim() || preset.defaultCliCommand || null
+                        : null,
                   cli_args: [],
                   secret_ref:
-                    kind === "cli" || !needsSecret
+                    kind === "cli" || kind === "antigravity" || !needsSecret
                       ? null
                       : { key_id: resolvedKeyId },
                   timeout_secs: Math.min(
@@ -495,7 +496,13 @@ export function AiSettingsModal({
               </select>
             </div>
 
-            {kind !== "cli" && (
+            {kind === "antigravity" && (
+              <div className="info-banner">
+                公式 <code>agy</code> CLI（事前に <code>agy</code> でサインイン済みのアカウント）を公式ヘッドレスモード（<code>--sandbox</code> / <code>stream-json</code>）で呼び出します。APIキーや非公式プロキシURLは不要です。
+              </div>
+            )}
+
+            {kind !== "cli" && kind !== "antigravity" && (
               <div className="form-field">
                 <label htmlFor={apiKeyInputId}>
                   2. APIキー{" "}
@@ -583,7 +590,7 @@ export function AiSettingsModal({
               </div>
             </div>
 
-            {kind !== "cli" && (
+            {kind !== "cli" && kind !== "antigravity" && (
               <div className="form-field">
                 <label>
                   エンドポイントURL
@@ -602,14 +609,14 @@ export function AiSettingsModal({
               kind === "open_code") && (
               <div className="form-field">
                 <label>
-                  CLIコマンド（CLI実行時のみ）
+                  CLIコマンド{kind === "antigravity" ? "（既定: agy）" : "（CLI実行時のみ）"}
                   <input
                     type="text"
                     value={cliCommand}
                     onChange={(e) => setCliCommand(e.target.value)}
                     placeholder={
                       preset.defaultCliCommand ||
-                      "claude / codex / gemini / ollama / opencode"
+                      "agy / claude / codex / gemini / ollama / opencode"
                     }
                   />
                 </label>
