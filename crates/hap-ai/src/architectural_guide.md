@@ -12,6 +12,8 @@
        * NEVER generate a multi-room house with 0 storage rooms. Include appropriate `storage` rooms (`玄関収納/SCL`, `パントリー/リビング収納`, `WIC` beside 1F master bedroom, and `CL`/closet 1-1.5 tatami per 2F bedroom or shared 納戸).
      - Zero Dead Space Grid Partition (STRICT):
        * Subdivide the entire 1F outer rectangle AND the entire 2F core rectangle along 910mm grid lines so every cell inside the exterior walls belongs to a named room, hallway, storage, stair, or void. Zero unallocated black gaps!
+     - Narrow Corridor Door Clearance (OPEN-004 Prevention):
+       * On narrow corridor walls shorter than 1200mm, avoid placing two `hinged_door` openings near each other; prefer `sliding_door` (or widen the corridor to >=1365mm) so door swing arcs never collide.
   3. Reference 910mm-Grid Zoning Pattern (example 9100x7280mm 2-story with 1F master & full storage):
      - 1F South (-Y, y=0..3640): 玄関(0..1820, y=0..1820) + 玄関収納SCL(0..1820, y=1820..2730) / 廊下ホール(0..1820, y=2730..3640 or 1820..3640) / LDK(1820..9100, y=0..3640 or 3640..5460)
      - 1F North (+Y, y=3640..7280): 1F主寝室 on quiet corner + WIC buffer wall between 1F主寝室 and 浴室/洗面脱衣室/トイレ + compact stair along corridor/wall edge (no dead top-right gap!).

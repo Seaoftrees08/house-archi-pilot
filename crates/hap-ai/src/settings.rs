@@ -13,7 +13,14 @@ use crate::{DEFAULT_MAX_RETRIES, SecretRef};
 pub const MIN_PROVIDER_TIMEOUT_SECS: u64 = 1;
 pub const MAX_PROVIDER_TIMEOUT_SECS: u64 = 600;
 pub const DEFAULT_PROVIDER_TIMEOUT_SECS: u64 = 180;
-pub const ALLOWED_CLI_COMMANDS: &[&str] = &["claude", "codex", "gemini", "ollama"];
+pub const ALLOWED_CLI_COMMANDS: &[&str] = &[
+    "claude",
+    "codex",
+    "gemini",
+    "ollama",
+    "opencode",
+    "antigravity",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -22,8 +29,42 @@ pub enum ProviderKind {
     Anthropic,
     Gemini,
     OpenRouter,
+    Antigravity,
+    OpenCode,
     LocalLlm,
     Cli,
+}
+
+impl ProviderKind {
+    pub fn default_endpoint_url(self) -> Option<&'static str> {
+        match self {
+            Self::OpenAi => Some("https://api.openai.com/v1"),
+            Self::Anthropic => Some("https://api.anthropic.com/v1"),
+            Self::Gemini => Some("https://generativelanguage.googleapis.com"),
+            Self::OpenRouter => Some("https://openrouter.ai/api/v1"),
+            Self::Antigravity => Some("http://localhost:8080/v1"),
+            Self::OpenCode => Some("http://localhost:4096/v1"),
+            Self::LocalLlm => Some("http://localhost:11434/v1"),
+            Self::Cli => None,
+        }
+    }
+
+    pub fn recommended_models(self) -> &'static [&'static str] {
+        match self {
+            Self::OpenAi => &["gpt-5", "gpt-4.1", "o4-mini", "gpt-4o-mini"],
+            Self::Anthropic => &["claude-sonnet-4-5", "claude-opus-4-5", "claude-haiku-4-5"],
+            Self::Gemini => &["gemini-2.5-pro", "gemini-2.5-flash", "gemini-4-hydrogen"],
+            Self::OpenRouter => &[
+                "openai/gpt-5",
+                "anthropic/claude-sonnet-4.5",
+                "google/gemini-2.5-pro",
+            ],
+            Self::Antigravity => &["gemini-4-hydrogen", "gemini-2.5-pro", "claude-sonnet-4-5"],
+            Self::OpenCode => &["gpt-5", "claude-sonnet-4-5", "gemini-2.5-pro"],
+            Self::LocalLlm => &["qwen2.5-coder:14b", "llama3.3:70b", "gemma3:12b"],
+            Self::Cli => &["claude-sonnet-4-5", "gpt-5", "gemini-2.5-pro"],
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,6 +236,31 @@ impl AiSettings {
                     validate_cli_command(cmd).map_err(|reason| {
                         AiSettingsError::InvalidCliCommand(profile.id.clone(), reason)
                     })?;
+                }
+                ProviderKind::Antigravity | ProviderKind::OpenCode => {
+                    if let Some(raw) = &profile.endpoint_url {
+                        let parsed = url::Url::parse(raw).map_err(|e| {
+                            AiSettingsError::InvalidEndpointUrl(profile.id.clone(), e.to_string())
+                        })?;
+                        if !matches!(parsed.scheme(), "http" | "https") {
+                            return Err(AiSettingsError::InvalidEndpointUrl(
+                                profile.id.clone(),
+                                "scheme must be http or https".to_string(),
+                            ));
+                        }
+                        if parsed.scheme() == "http" {
+                            validate_local_endpoint(raw).map_err(|e| {
+                                AiSettingsError::InvalidLocalEndpoint(
+                                    profile.id.clone(),
+                                    e.to_string(),
+                                )
+                            })?;
+                        }
+                    } else if let Some(cmd) = &profile.cli_command {
+                        validate_cli_command(cmd).map_err(|reason| {
+                            AiSettingsError::InvalidCliCommand(profile.id.clone(), reason)
+                        })?;
+                    }
                 }
                 ProviderKind::OpenAi
                 | ProviderKind::Anthropic

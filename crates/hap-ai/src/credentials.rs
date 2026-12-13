@@ -1,9 +1,19 @@
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{CredentialStore, InMemoryCredentialStore, SecretRef};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultStatusMode {
+    OsMasterKey,
+    PassphraseUnlocked,
+    PassphraseLocked,
+    Unavailable,
+}
 
 #[derive(Debug, Error)]
 pub enum CredentialError {
@@ -15,6 +25,21 @@ pub enum CredentialError {
 
     #[error("os keyring error: {0}")]
     Keyring(String),
+
+    #[error("secret vault is locked; passphrase required")]
+    VaultLocked,
+
+    #[error("secret vault unavailable: {0}")]
+    VaultUnavailable(String),
+
+    #[error("secret vault corrupted or tampered: {0}")]
+    VaultCorrupted(String),
+
+    #[error("invalid vault passphrase")]
+    InvalidPassphrase,
+
+    #[error("vault io error: {0}")]
+    Io(#[from] std::io::Error),
 }
 
 /// 登録・削除・一覧復元まで含む管理可能な資格情報ストアトレイト。
@@ -23,6 +48,28 @@ pub trait ManagedCredentialStore: CredentialStore + Send + Sync {
     fn delete_secret(&self, secret_ref: &SecretRef) -> Result<(), CredentialError>;
     fn list_known_key_ids(&self) -> Vec<String>;
     fn hydrate_known_key_ids(&self, key_ids: &[String]);
+
+    fn vault_status(&self) -> VaultStatusMode {
+        VaultStatusMode::OsMasterKey
+    }
+
+    fn is_vault_locked(&self) -> bool {
+        matches!(self.vault_status(), VaultStatusMode::PassphraseLocked)
+    }
+
+    fn unlock_with_passphrase(&self, _passphrase: &str) -> Result<(), CredentialError> {
+        Ok(())
+    }
+
+    fn set_passphrase(&self, _passphrase: Option<&str>) -> Result<(), CredentialError> {
+        Err(CredentialError::VaultUnavailable(
+            "passphrase protection is not supported by this credential store".to_string(),
+        ))
+    }
+
+    fn migrate_legacy_keys(&self, _key_ids: &[String]) -> Result<usize, CredentialError> {
+        Ok(0)
+    }
 }
 
 impl ManagedCredentialStore for InMemoryCredentialStore {
