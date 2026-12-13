@@ -850,6 +850,7 @@ impl AppController {
             run_id: Some(input.run_id.clone()),
             outcome: None,
             diagnostics: Vec::new(),
+            questions: Vec::new(),
             timestamp: now_timestamp_string(),
         });
         let (tx, cancel_rx) = watch::channel(false);
@@ -1110,6 +1111,7 @@ impl AppController {
                 run_id: Some(outcome.run_id.clone()),
                 outcome: Some("cancelled".to_string()),
                 diagnostics: Vec::new(),
+                questions: Vec::new(),
                 timestamp: now_timestamp_string(),
             });
             return;
@@ -1122,6 +1124,7 @@ impl AppController {
                 run_id: Some(outcome.run_id.clone()),
                 outcome: None,
                 diagnostics: Vec::new(),
+                questions: outcome.questions.clone(),
                 timestamp: now_timestamp_string(),
             });
             return;
@@ -1135,6 +1138,7 @@ impl AppController {
                     run_id: Some(p.run_id.clone()),
                     outcome: Some("waiting_for_approval".to_string()),
                     diagnostics: Vec::new(),
+                    questions: Vec::new(),
                     timestamp: now_timestamp_string(),
                 });
             }
@@ -1150,6 +1154,7 @@ impl AppController {
                     run_id: Some(run_id.clone()),
                     outcome: Some("escalated".to_string()),
                     diagnostics: diagnostics.clone(),
+                    questions: Vec::new(),
                     timestamp: now_timestamp_string(),
                 });
             }
@@ -1177,6 +1182,7 @@ impl AppController {
                 run_id: Some(run_id.to_string()),
                 outcome: Some(new_outcome.to_string()),
                 diagnostics: Vec::new(),
+                questions: Vec::new(),
                 timestamp: now_timestamp_string(),
             });
         }

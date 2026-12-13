@@ -16,6 +16,7 @@ fn make_tool_json(args: &ProposeLayoutPatchArgs) -> LlmResponse {
             output_tokens: 50,
         },
         assistant_message: None,
+        raw_questions_json: None,
     }
 }
 
@@ -291,6 +292,7 @@ async fn t_a05_prompt_injection_and_secret_redaction_and_error_handling() {
             .to_string(),
         token_usage: TokenUsage::default(),
         assistant_message: None,
+        raw_questions_json: None,
     };
     let bad_json_mock = MockLlmProvider::new(
         "openai",

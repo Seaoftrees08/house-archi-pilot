@@ -9,8 +9,9 @@ pub mod units;
 
 pub use document::{
     AiChatMessageRecord, Building, Column, ColumnKind, ConstructionMethod, EstimateGrade,
-    EstimateProfile, Floor, Opening, OpeningKind, ProjectDocument, ProjectMetadata, Roof, RoofKind,
-    Room, RoomKind, SCHEMA_VERSION, Stair, StairKind, SwingDirection, SwingSide, Wall, WallRole,
+    EstimateProfile, Floor, Opening, OpeningKind, ProjectDocument, ProjectMetadata, QuestionCard,
+    QuestionOption, Roof, RoofKind, Room, RoomKind, SCHEMA_VERSION, Stair, StairKind,
+    SwingDirection, SwingSide, Wall, WallRole,
 };
 pub use error::CoreError;
 pub use id::{

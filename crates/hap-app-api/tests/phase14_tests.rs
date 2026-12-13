@@ -95,6 +95,7 @@ async fn t_r06_ai_chat_history_persisted_in_hap_savefile() {
         raw_tool_json: String::new(),
         token_usage: TokenUsage::default(),
         assistant_message: Some("何帖のLDKをご希望ですか？".to_string()),
+        raw_questions_json: None,
     };
     let provider = Arc::new(MockLlmProvider::new("openai", vec![Ok(reply)]));
     let (prepared, _cancel) = ctrl

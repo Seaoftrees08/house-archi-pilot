@@ -185,4 +185,73 @@ describe("Phase 17: AIチャットUI・Layer 8建具/複数階プレビュー", 
     await user.keyboard("{Enter}");
     await waitFor(() => expect(submitSpy).toHaveBeenCalledTimes(1));
   });
+
+  it("質問カード UI: 単一質問はワンクリック即送信、複数質問は選択後にまとめて送信できる", async () => {
+    const user = userEvent.setup();
+    const vm = createDefaultMockViewModel();
+    vm.ai_chat_history = [
+      {
+        id: "m-q-single",
+        role: "assistant",
+        text: "階数を選んでください。",
+        questions: [
+          {
+            id: "q1",
+            question: "建物の階数",
+            options: [{ label: "2階建て" }, { label: "平屋" }],
+            multi_select: false,
+          },
+        ],
+        timestamp: "2026-12-13T00:00:00Z",
+      },
+      {
+        id: "m-q-multi",
+        role: "assistant",
+        text: "詳細を選択してください。",
+        questions: [
+          {
+            id: "qa",
+            question: "LDKのスタイル",
+            options: [{ label: "一体型" }, { label: "独立キッチン" }],
+            multi_select: false,
+          },
+          {
+            id: "qb",
+            question: "ベランダ階",
+            options: [{ label: "2階" }, { label: "不要" }],
+            multi_select: false,
+          },
+        ],
+        timestamp: "2026-12-13T00:00:01Z",
+      },
+    ];
+    const client = createInMemoryMockClient(vm);
+    const submitSpy = vi.spyOn(client, "submitAiPrompt");
+
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+
+    render(<App client={client} />);
+    const singleBtn = await screen.findByRole("button", { name: "2階建て" });
+    await user.click(singleBtn);
+    await waitFor(() =>
+      expect(submitSpy).toHaveBeenCalledWith("建物の階数: 2階建て"),
+    );
+
+    await user.click(screen.getByRole("button", { name: "一体型" }));
+    await user.click(screen.getByRole("button", { name: "2階" }));
+    await user.click(
+      screen.getByRole("button", { name: "選択した回答を送信" }),
+    );
+    await waitFor(() =>
+      expect(submitSpy).toHaveBeenCalledWith(
+        "- LDKのスタイル: 一体型\n- ベランダ階: 2階",
+      ),
+    );
+  });
 });

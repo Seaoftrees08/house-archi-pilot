@@ -759,6 +759,61 @@ dialog.modal-dialog::backdrop {
   height: 4px;
 }
 
+.question-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.question-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.question-card-title {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.question-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.question-option-btn {
+  padding: 5px 10px;
+  font-size: 12.5px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.question-option-btn.selected {
+  border-color: var(--accent);
+  background: rgba(59, 130, 246, 0.24);
+  font-weight: 600;
+}
+
+.question-submit-btn {
+  align-self: flex-start;
+  padding: 6px 12px;
+  font-size: 12.5px;
+  background: var(--accent);
+  color: #ffffff;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
 .ai-chat-msg.user {
   background: rgba(59, 130, 246, 0.14);
 }

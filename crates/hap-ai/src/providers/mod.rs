@@ -424,6 +424,43 @@ pub fn propose_layout_patch_parameters_schema() -> Value {
     })
 }
 
+pub fn ask_user_questions_parameters_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["message", "questions"],
+        "properties": {
+            "message": {
+                "type": "string",
+                "description": "Brief introductory message explaining what is being asked."
+            },
+            "questions": {
+                "type": "array",
+                "description": "List of multiple-choice questions for the user.",
+                "items": {
+                    "type": "object",
+                    "required": ["id", "question", "options"],
+                    "properties": {
+                        "id": { "type": "string", "description": "Short unique question ID" },
+                        "question": { "type": "string", "description": "Clear question text in user's language" },
+                        "multi_select": { "type": "boolean", "description": "True if user can select multiple options" },
+                        "options": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "required": ["label"],
+                                "properties": {
+                                    "label": { "type": "string" },
+                                    "description": { "type": "string" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
+
 /// プロファイルと資格情報ストアから実 `LlmProvider` を構築するファクトリ。
 pub struct ProviderFactory;
 

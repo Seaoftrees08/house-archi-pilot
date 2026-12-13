@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from "react";
-import type { ViewModel } from "../api/types";
+import type { QuestionCard, ViewModel } from "../api/types";
 import { AiDiffPreviewCard } from "./AiDiffPreviewCard";
 
 interface AiChatPanelProps {
@@ -96,6 +96,9 @@ export function AiChatPanel({
   onOpenSettings,
 }: AiChatPanelProps) {
   const [prompt, setPrompt] = useState("");
+  const [selectedAnswers, setSelectedAnswers] = useState<
+    Record<string, Record<string, string[]>>
+  >({});
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const { ai_state, pending_ai_diff, ai_settings, ai_chat_history } = viewModel;
 
@@ -180,6 +183,50 @@ export function AiChatPanel({
                   ? renderSafeMarkdown(msg.text)
                   : msg.text}
               </div>
+              {msg.questions && msg.questions.length > 0 && (
+                <QuestionCardsWidget
+                  msgId={msg.id}
+                  questions={msg.questions}
+                  disabled={aiBusy}
+                  selections={selectedAnswers[msg.id] ?? {}}
+                  onToggleOption={(q: QuestionCard, label: string) => {
+                    if (aiBusy) return;
+                    if (msg.questions?.length === 1 && !q.multi_select) {
+                      onSubmitPrompt(`${q.question}: ${label}`);
+                      return;
+                    }
+                    setSelectedAnswers((prev) => {
+                      const msgMap = prev[msg.id] ?? {};
+                      const cur = msgMap[q.id] ?? [];
+                      const nextForQ = q.multi_select
+                        ? cur.includes(label)
+                          ? cur.filter((x) => x !== label)
+                          : [...cur, label]
+                        : [label];
+                      return {
+                        ...prev,
+                        [msg.id]: {
+                          ...msgMap,
+                          [q.id]: nextForQ,
+                        },
+                      };
+                    });
+                  }}
+                  onSubmitAll={() => {
+                    if (aiBusy || !msg.questions) return;
+                    const msgMap = selectedAnswers[msg.id] ?? {};
+                    const lines = msg.questions.map((q) => {
+                      const picked = msgMap[q.id];
+                      const ans =
+                        picked && picked.length > 0
+                          ? picked.join(", ")
+                          : "おまかせ";
+                      return `- ${q.question}: ${ans}`;
+                    });
+                    onSubmitPrompt(lines.join("\n"));
+                  }}
+                />
+              )}
               {msg.diagnostics && msg.diagnostics.length > 0 && (
                 <ul className="ai-chat-diagnostics">
                   {msg.diagnostics.map((d, idx) => (
@@ -251,6 +298,71 @@ export function AiChatPanel({
           {aiBusy ? "生成中..." : "AI提案を生成"}
         </button>
       </form>
+    </div>
+  );
+}
+
+interface QuestionCardsWidgetProps {
+  msgId: string;
+  questions: QuestionCard[];
+  disabled: boolean;
+  selections: Record<string, string[]>;
+  onToggleOption: (q: QuestionCard, label: string) => void;
+  onSubmitAll: () => void;
+}
+
+function QuestionCardsWidget({
+  msgId,
+  questions,
+  disabled,
+  selections,
+  onToggleOption,
+  onSubmitAll,
+}: QuestionCardsWidgetProps) {
+  const isSingleInstant = questions.length === 1 && !questions[0].multi_select;
+  return (
+    <div className="question-cards" aria-label="AIからの選択質問">
+      {questions.map((q) => {
+        const picked = selections[q.id] ?? [];
+        const optionsWithFallback = q.options.some((o) =>
+          o.label.includes("おまかせ"),
+        )
+          ? q.options
+          : [...q.options, { label: "おまかせ", description: null }];
+        return (
+          <div key={`${msgId}-${q.id}`} className="question-card">
+            <div className="question-card-title">{q.question}</div>
+            <div className="question-options">
+              {optionsWithFallback.map((opt) => {
+                const active = picked.includes(opt.label);
+                return (
+                  <button
+                    key={opt.label}
+                    type="button"
+                    disabled={disabled}
+                    aria-pressed={active}
+                    className={`question-option-btn ${active ? "selected" : ""}`}
+                    title={opt.description ?? undefined}
+                    onClick={() => onToggleOption(q, opt.label)}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })}
+      {!isSingleInstant && (
+        <button
+          type="button"
+          className="question-submit-btn"
+          disabled={disabled}
+          onClick={onSubmitAll}
+        >
+          選択した回答を送信
+        </button>
+      )}
     </div>
   );
 }

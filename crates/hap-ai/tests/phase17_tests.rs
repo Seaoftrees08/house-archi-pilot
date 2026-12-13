@@ -28,7 +28,7 @@ async fn t_r03_json_parse_failure_retries_up_to_max_retries_and_succeeds() {
     let bad = LlmResponse {
         raw_tool_json: "{invalid json".to_string(),
         token_usage: TokenUsage::default(),
-        assistant_message: None,
+        ..Default::default()
     };
     let good = LlmResponse {
         raw_tool_json: format!(
@@ -38,7 +38,7 @@ async fn t_r03_json_parse_failure_retries_up_to_max_retries_and_succeeds() {
             input_tokens: 10,
             output_tokens: 5,
         },
-        assistant_message: None,
+        ..Default::default()
     };
     let mock = MockLlmProvider::new("openai", vec![Ok(bad), Ok(good)]);
     let mut orch = AiOrchestrator::new(store);
@@ -85,6 +85,7 @@ async fn t_r05_conversation_history_and_hearing_reply_without_mutating_model() {
         assistant_message: Some(
             "ご家族の人数とご希望の間取り（例：3LDK）を教えてください。".to_string(),
         ),
+        raw_questions_json: None,
     };
     let mock = MockLlmProvider::new("openai", vec![Ok(reply)]);
     let mut orch = AiOrchestrator::new(store);
@@ -254,4 +255,50 @@ fn review_fix_optional_fields_not_required_and_deserialize_when_omitted() {
     let parsed: hap_ai::ProposeLayoutPatchArgs =
         serde_json::from_str(raw).expect("deserialize with omitted Option<T> fields");
     assert_eq!(parsed.patches.len(), 3);
+}
+
+#[tokio::test]
+async fn question_card_ask_user_questions_schema_and_outcome() {
+    let q_schema = hap_ai::providers::ask_user_questions_parameters_schema();
+    assert_no_empty_object_schema(&q_schema, "ask_user_questions");
+
+    let doc = sample_two_story_house();
+    let initial_rev = doc.revision;
+    let engine = PatchEngine::new(doc);
+    let store = Arc::new(InMemoryCredentialStore::default());
+
+    let resp = LlmResponse {
+        raw_questions_json: Some(
+            r#"{
+                "message": "間取りを具体化するため、以下の点を選択してください。",
+                "questions": [
+                    {
+                        "id": "stories",
+                        "question": "建物の階数は？",
+                        "options": [
+                            {"label": "2階建て（推奨）"},
+                            {"label": "平屋"}
+                        ],
+                        "multi_select": false
+                    }
+                ]
+            }"#
+            .to_string(),
+        ),
+        ..Default::default()
+    };
+    let mock = MockLlmProvider::new("openai", vec![Ok(resp)]);
+    let mut orch = AiOrchestrator::new(store);
+    let input = orch.prepare_detached_run(&engine, "gpt-test", "4人家族の間取り");
+    let (_tx, rx) = tokio::sync::watch::channel(false);
+    let outcome = execute_detached_ai(&input, &mock, rx).await;
+
+    assert!(matches!(outcome.next_state, AiWorkflowState::Idle));
+    assert_eq!(
+        outcome.assistant_message.as_deref(),
+        Some("間取りを具体化するため、以下の点を選択してください。")
+    );
+    assert_eq!(outcome.questions.len(), 1);
+    assert_eq!(outcome.questions[0].options.len(), 2);
+    assert_eq!(engine.document().revision, initial_rev);
 }

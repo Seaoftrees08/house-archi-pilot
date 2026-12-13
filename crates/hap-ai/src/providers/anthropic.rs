@@ -4,8 +4,9 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use crate::providers::{
-    build_http_client, format_user_payload, map_http_status_error, map_reqwest_error,
-    normalize_turns_with_user, propose_layout_patch_parameters_schema, resolve_api_key,
+    ask_user_questions_parameters_schema, build_http_client, format_user_payload,
+    map_http_status_error, map_reqwest_error, normalize_turns_with_user,
+    propose_layout_patch_parameters_schema, resolve_api_key,
 };
 use crate::{
     AiProviderError, CredentialStore, LlmProvider, LlmRequest, LlmResponse, SecretRef, TokenUsage,
@@ -84,6 +85,11 @@ impl LlmProvider for AnthropicProvider {
                     "name": "propose_layout_patch",
                     "description": "Propose structured architectural layout patches.",
                     "input_schema": propose_layout_patch_parameters_schema()
+                },
+                {
+                    "name": "ask_user_questions",
+                    "description": "Ask the user structured multiple-choice questions to clarify floorplan requirements.",
+                    "input_schema": ask_user_questions_parameters_schema()
                 }
             ],
             "tool_choice": {
@@ -120,14 +126,20 @@ impl LlmProvider for AnthropicProvider {
             .ok_or_else(|| AiProviderError::Other("missing Anthropic content array".to_string()))?;
 
         let mut raw_tool_json = None;
+        let mut raw_questions_json = None;
         let mut text_parts = Vec::new();
         for block in content {
             if block.get("type").and_then(Value::as_str) == Some("tool_use")
-                && block.get("name").and_then(Value::as_str) == Some("propose_layout_patch")
                 && let Some(input) = block.get("input")
             {
-                raw_tool_json = Some(input.to_string());
-                break;
+                let name = block.get("name").and_then(Value::as_str);
+                if name == Some("propose_layout_patch") {
+                    raw_tool_json = Some(input.to_string());
+                    break;
+                } else if name == Some("ask_user_questions") {
+                    raw_questions_json = Some(input.to_string());
+                    break;
+                }
             }
             if block.get("type").and_then(Value::as_str) == Some("text")
                 && let Some(txt) = block.get("text").and_then(Value::as_str)
@@ -135,15 +147,18 @@ impl LlmProvider for AnthropicProvider {
                 text_parts.push(txt.to_string());
             }
         }
-        let (raw_tool_json, assistant_message) = if let Some(json_str) = raw_tool_json {
-            (json_str, None)
-        } else if !text_parts.is_empty() {
-            (String::new(), Some(text_parts.join("\n")))
-        } else {
-            return Err(AiProviderError::Other(
-                "Anthropic response missing propose_layout_patch tool_use and text".to_string(),
-            ));
-        };
+        let (raw_tool_json, assistant_message, raw_questions_json) =
+            if let Some(json_str) = raw_tool_json {
+                (json_str, None, None)
+            } else if let Some(q_str) = raw_questions_json {
+                (String::new(), None, Some(q_str))
+            } else if !text_parts.is_empty() {
+                (String::new(), Some(text_parts.join("\n")), None)
+            } else {
+                return Err(AiProviderError::Other(
+                    "Anthropic response missing tool_use and text".to_string(),
+                ));
+            };
 
         let input_tokens = parsed
             .pointer("/usage/input_tokens")
@@ -161,6 +176,7 @@ impl LlmProvider for AnthropicProvider {
                 output_tokens,
             },
             assistant_message,
+            raw_questions_json,
         })
     }
 }

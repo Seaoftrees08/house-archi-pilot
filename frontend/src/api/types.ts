@@ -505,6 +505,18 @@ export interface AiRunTrace {
   latency_ms: number;
 }
 
+export interface QuestionOption {
+  label: string;
+  description?: string | null;
+}
+
+export interface QuestionCard {
+  id: string;
+  question: string;
+  options: QuestionOption[];
+  multi_select?: boolean;
+}
+
 export interface AiChatMessageRecord {
   id: string;
   role: "user" | "assistant" | string;
@@ -512,6 +524,7 @@ export interface AiChatMessageRecord {
   run_id?: string | null;
   outcome?: string | null;
   diagnostics?: string[];
+  questions?: QuestionCard[];
   timestamp: string;
 }
 

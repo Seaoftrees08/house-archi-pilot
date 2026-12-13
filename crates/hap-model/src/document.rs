@@ -10,6 +10,26 @@ use crate::{
 /// 現行プロジェクトスキーマバージョン。
 pub const SCHEMA_VERSION: u32 = 1;
 
+/// 質問カードの選択肢。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuestionOption {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// AI ヒアリング時のワンクリック質問カード。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuestionCard {
+    pub id: String,
+    pub question: String,
+    pub options: Vec<QuestionOption>,
+    #[serde(default)]
+    pub multi_select: bool,
+}
+
 /// `.hap-savefile` に永続化される AI チャット履歴レコード（秘密情報は一切保持しない）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -24,6 +44,8 @@ pub struct AiChatMessageRecord {
     pub outcome: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<QuestionCard>,
     pub timestamp: String,
 }
 
