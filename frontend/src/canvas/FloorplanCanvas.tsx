@@ -267,9 +267,10 @@ export function FloorplanCanvas({
 
   const effectivePreviewFloorId =
     (viewModel.pending_ai_diff && previewFloorId) || activeFloor?.id || null;
-  const previewFloor =
-    viewModel.floorplan.floors.find((f) => f.id === effectivePreviewFloorId) ??
-    activeFloor;
+  const previewFloor: FloorViewDto | undefined = viewModel.pending_ai_diff
+    ? viewModel.floorplan.floors.find((f) => f.id === effectivePreviewFloorId)
+    : activeFloor;
+  const displayFloor = previewFloor;
 
   const diffFloorTabs: { id: string; label: string }[] = (() => {
     if (!viewModel.pending_ai_diff) return [];
@@ -726,7 +727,7 @@ export function FloorplanCanvas({
 
         {/* Layer 3: 部屋 */}
         <g data-layer="rooms">
-          {activeFloor?.rooms.map((room) => {
+          {displayFloor?.rooms.map((room) => {
             const pts = room.polygon
               .map((p) => {
                 const s = mmToScreen(p, viewport);
@@ -803,7 +804,7 @@ export function FloorplanCanvas({
 
         {/* Layer 4: 階段 */}
         <g data-layer="stairs">
-          {activeFloor?.stairs.map((stair) => {
+          {displayFloor?.stairs.map((stair) => {
             const pts = stair.footprint
               .map((p) => {
                 const s = mmToScreen(p, viewport);
@@ -831,7 +832,7 @@ export function FloorplanCanvas({
 
         {/* Layer 5: 壁・柱 */}
         <g data-layer="walls-columns">
-          {activeFloor?.walls.map((wall: WallViewDto) => {
+          {displayFloor?.walls.map((wall: WallViewDto) => {
             const a = mmToScreen(wall.start, viewport);
             const b = mmToScreen(wall.end, viewport);
             const strokeWidthPx = Math.max(
@@ -884,7 +885,7 @@ export function FloorplanCanvas({
             );
           })}
 
-          {activeFloor?.columns.map((col) => {
+          {displayFloor?.columns.map((col) => {
             const c = mmToScreen(col.position, viewport);
             const wPx = Math.max(6, col.width_mm * viewport.pxPerMm);
             const dPx = Math.max(6, col.depth_mm * viewport.pxPerMm);
@@ -926,7 +927,7 @@ export function FloorplanCanvas({
 
         {/* Layer 6: 建具 */}
         <g data-layer="openings">
-          {activeFloor?.openings.map((opening) => {
+          {displayFloor?.openings.map((opening) => {
             const s = mmToScreen(opening.start, viewport);
             const e = mmToScreen(opening.end, viewport);
             const paths =
@@ -1318,6 +1319,44 @@ export function FloorplanCanvas({
                         />
                       );
                     })}
+                    {op.floor.openings.map((opening) => {
+                      const hostWall = op.floor.walls.find(
+                        (w) => w.id === opening.wall_id,
+                      );
+                      if (!hostWall) return null;
+                      const dx = hostWall.end.x - hostWall.start.x;
+                      const dy = hostWall.end.y - hostWall.start.y;
+                      const len = Math.hypot(dx, dy);
+                      if (len <= 0) return null;
+                      const ux = dx / len;
+                      const uy = dy / len;
+                      const startPt = {
+                        x: Math.round(hostWall.start.x + ux * opening.offset_from_start),
+                        y: Math.round(hostWall.start.y + uy * opening.offset_from_start),
+                      };
+                      const endPt = {
+                        x: Math.round(
+                          hostWall.start.x + ux * (opening.offset_from_start + opening.width),
+                        ),
+                        y: Math.round(
+                          hostWall.start.y + uy * (opening.offset_from_start + opening.width),
+                        ),
+                      };
+                      const a = mmToScreen(startPt, viewport);
+                      const b = mmToScreen(endPt, viewport);
+                      return (
+                        <line
+                          key={`ai-newfloor-opening-${opening.id}`}
+                          x1={a.sx}
+                          y1={a.sy}
+                          x2={b.sx}
+                          y2={b.sy}
+                          stroke="#22c55e"
+                          strokeWidth={5}
+                          strokeDasharray="4 2"
+                        />
+                      );
+                    })}
                   </g>
                 );
               }
@@ -1561,11 +1600,16 @@ export function FloorplanCanvas({
               }
               if (op.op === "add_opening" || op.op === "update_opening") {
                 const opening: Opening = op.opening;
-                const wallFromBatch = viewModel.pending_ai_diff?.operations.find(
-                  (wop): wop is Extract<typeof wop, { op: "add_wall" | "update_wall" }> =>
-                    (wop.op === "add_wall" || wop.op === "update_wall") &&
-                    wop.wall.id === opening.wall_id,
-                )?.wall;
+                const wallFromBatch =
+                  viewModel.pending_ai_diff?.operations.find(
+                    (wop): wop is Extract<typeof wop, { op: "add_wall" | "update_wall" }> =>
+                      (wop.op === "add_wall" || wop.op === "update_wall") &&
+                      wop.wall.id === opening.wall_id,
+                  )?.wall ??
+                  viewModel.pending_ai_diff?.operations
+                    .filter((fop): fop is Extract<typeof fop, { op: "add_floor" }> => fop.op === "add_floor")
+                    .flatMap((fop) => fop.floor.walls)
+                    .find((w) => w.id === opening.wall_id);
                 const targetWall =
                   wallFromBatch ??
                   previewFloor?.walls.find((w) => w.id === opening.wall_id);

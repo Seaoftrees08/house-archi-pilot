@@ -38,24 +38,6 @@ export interface StairPreset {
   createVoidOnToFloor: boolean;
 }
 
-export type AiChatMessage =
-  | { id: string; role: "user"; text: string; timestamp: string }
-  | {
-      id: string;
-      role: "assistant";
-      text: string;
-      runId?: string;
-      outcome?:
-        | "waiting_for_approval"
-        | "applied"
-        | "rejected"
-        | "escalated"
-        | "cancelled"
-        | "error";
-      diagnostics?: string[];
-      timestamp: string;
-    };
-
 export interface ViewportState {
   centerMm: Point2;
   pxPerMm: number;
@@ -96,7 +78,6 @@ interface UiState {
   openingPreset: OpeningKind;
   columnPreset: ColumnKind;
   stairPreset: StairPreset;
-  aiChatMessages: AiChatMessage[];
   previewFloorId: string | null;
 
   setActiveTool: (tool: ActiveTool) => void;
@@ -123,9 +104,6 @@ interface UiState {
   setOpeningPreset: (kind: OpeningKind) => void;
   setColumnPreset: (kind: ColumnKind) => void;
   setStairPreset: (preset: StairPreset) => void;
-  setAiChatMessages: (
-    messages: AiChatMessage[] | ((prev: AiChatMessage[]) => AiChatMessage[]),
-  ) => void;
   setPreviewFloorId: (floorId: string | null) => void;
 }
 
@@ -168,7 +146,6 @@ export const useUiStore = create<UiState>((set) => ({
   openingPreset: "hinged_door",
   columnPreset: "post",
   stairPreset: { kind: "straight", createVoidOnToFloor: true },
-  aiChatMessages: [],
   previewFloorId: null,
 
   setActiveTool: (activeTool) => set({ activeTool }),
@@ -201,10 +178,5 @@ export const useUiStore = create<UiState>((set) => ({
   setOpeningPreset: (openingPreset) => set({ openingPreset }),
   setColumnPreset: (columnPreset) => set({ columnPreset }),
   setStairPreset: (stairPreset) => set({ stairPreset }),
-  setAiChatMessages: (updater) =>
-    set((s) => ({
-      aiChatMessages:
-        typeof updater === "function" ? updater(s.aiChatMessages) : updater,
-    })),
   setPreviewFloorId: (previewFloorId) => set({ previewFloorId }),
 }));

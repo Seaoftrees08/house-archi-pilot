@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use crate::providers::{
     build_http_client, format_user_payload, map_http_status_error, map_reqwest_error,
-    propose_layout_patch_parameters_schema, resolve_api_key,
+    normalize_turns_with_user, propose_layout_patch_parameters_schema, resolve_api_key,
 };
 use crate::{
     AiProviderError, CredentialStore, LlmProvider, LlmRequest, LlmResponse, SecretRef, TokenUsage,
@@ -84,20 +84,16 @@ impl LlmProvider for GeminiProvider {
             self.base_url, request.model_name
         );
 
-        let mut contents: Vec<Value> = request
-            .conversation_history
-            .iter()
-            .map(|t| {
-                json!({
-                    "role": if t.role == "assistant" { "model" } else { "user" },
-                    "parts": [{ "text": t.content }]
+        let contents: Vec<Value> =
+            normalize_turns_with_user(&request.conversation_history, format_user_payload(&request))
+                .into_iter()
+                .map(|t| {
+                    json!({
+                        "role": if t.role == "assistant" { "model" } else { "user" },
+                        "parts": [{ "text": t.content }]
+                    })
                 })
-            })
-            .collect();
-        contents.push(json!({
-            "role": "user",
-            "parts": [{ "text": format_user_payload(&request) }]
-        }));
+                .collect();
 
         let payload = json!({
             "systemInstruction": {
@@ -171,9 +167,9 @@ impl LlmProvider for GeminiProvider {
             (json_str, None)
         } else if !text_parts.is_empty() {
             let joined = text_parts.join("\n");
-            let trimmed = joined.trim();
+            let trimmed = crate::strip_markdown_json_fence(&joined);
             if trimmed.starts_with('{') && trimmed.contains("\"patches\"") {
-                (joined, None)
+                (trimmed.to_string(), None)
             } else {
                 (String::new(), Some(joined))
             }

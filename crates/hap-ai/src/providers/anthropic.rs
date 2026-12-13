@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use crate::providers::{
     build_http_client, format_user_payload, map_http_status_error, map_reqwest_error,
-    propose_layout_patch_parameters_schema, resolve_api_key,
+    normalize_turns_with_user, propose_layout_patch_parameters_schema, resolve_api_key,
 };
 use crate::{
     AiProviderError, CredentialStore, LlmProvider, LlmRequest, LlmResponse, SecretRef, TokenUsage,
@@ -63,20 +63,16 @@ impl LlmProvider for AnthropicProvider {
         }
 
         let url = format!("{}/messages", self.base_url);
-        let mut messages: Vec<Value> = request
-            .conversation_history
-            .iter()
-            .map(|t| {
-                json!({
-                    "role": if t.role == "assistant" { "assistant" } else { "user" },
-                    "content": t.content
+        let messages: Vec<Value> =
+            normalize_turns_with_user(&request.conversation_history, format_user_payload(&request))
+                .into_iter()
+                .map(|t| {
+                    json!({
+                        "role": t.role,
+                        "content": t.content
+                    })
                 })
-            })
-            .collect();
-        messages.push(json!({
-            "role": "user",
-            "content": format_user_payload(&request)
-        }));
+                .collect();
 
         let payload = json!({
             "model": request.model_name,

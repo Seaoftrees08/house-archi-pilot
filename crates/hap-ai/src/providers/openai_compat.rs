@@ -193,9 +193,9 @@ impl LlmProvider for OpenAiCompatibleProvider {
                 };
                 (raw, None)
             } else if let Some(Value::String(content)) = message.get("content") {
-                let trimmed = content.trim();
+                let trimmed = crate::strip_markdown_json_fence(content);
                 if trimmed.starts_with('{') && trimmed.contains("\"patches\"") {
-                    (content.clone(), None)
+                    (trimmed.to_string(), None)
                 } else {
                     (String::new(), Some(content.clone()))
                 }

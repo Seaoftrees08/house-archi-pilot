@@ -814,6 +814,14 @@ fn core_v2_system_instruction() -> &'static str {
         "- NEVER modify or remove any element listed in locked_elements.\n",
         "- When clarifying requirements or answering questions without modifying the model, reply in natural language WITHOUT calling propose_layout_patch.\n",
         "- When proposing floorplan edits, call propose_layout_patch with {patches, idempotency_key, rationale}.\n",
+        "- Entity schemas (strict, NO unknown fields; do NOT use *_mm suffixes from FloorplanSummary):\n",
+        "  * Point2: {\"x\": i64, \"y\": i64}\n",
+        "  * Room: {\"id\": uuid, \"name\": str, \"kind\": RoomKind, \"polygon\": [Point2...], \"ceiling_height_override\": i64|null, \"is_void\": bool, \"finish_ref_id\": uuid|null, \"notes\": str}\n",
+        "  * Wall: {\"id\": uuid, \"start\": Point2, \"end\": Point2, \"thickness\": i64, \"height\": i64, \"role\": WallRole, \"is_load_bearing\": bool, \"material_ref_id\": uuid|null}\n",
+        "  * Opening: {\"id\": uuid, \"wall_id\": uuid, \"kind\": OpeningKind, \"offset_from_start\": i64, \"width\": i64, \"height\": i64, \"sill_height\": i64, \"swing_side\": SwingSide, \"swing_direction\": SwingDirection}\n",
+        "  * Column: {\"id\": uuid, \"position\": Point2, \"width\": i64, \"depth\": i64, \"kind\": ColumnKind}\n",
+        "  * Stair: {\"id\": uuid, \"kind\": StairKind, \"footprint\": [Point2...], \"width\": i64, \"step_count\": u16, \"riser_height\": i64, \"tread_depth\": i64, \"from_floor\": uuid, \"to_floor\": uuid}\n",
+        "  * Floor: {\"id\": uuid, \"floor_index\": i32, \"name\": str, \"fl_elevation\": i64, \"floor_height\": i64, \"default_ceiling_height\": i64, \"rooms\": [], \"walls\": [], \"columns\": [], \"openings\": [], \"stairs\": []}\n",
         "- PatchOp variants (tagged by \"op\"): update_site, update_building_meta, update_roof, ",
         "add_floor/update_floor/remove_floor, add_room/update_room/remove_room, ",
         "add_wall/update_wall/remove_wall, add_column/update_column/remove_column, ",
@@ -824,6 +832,8 @@ fn core_v2_system_instruction() -> &'static str {
         "SwingSide(left|right), SwingDirection(pull|push|slide_positive|slide_negative|none), ",
         "StairKind(straight|l_shaped|u_shaped), RoofKind(gable|hip|shed|flat), ",
         "ConstructionMethod(wood_post_and_beam|wood_two_by_four|light_steel|rc).\n",
+        "- Minimal JSON example for add_room + add_wall + add_opening:\n",
+        "  {\"patches\":[{\"op\":\"add_room\",\"floor_id\":\"<F1_UUID>\",\"room\":{\"id\":\"<R1_UUID>\",\"name\":\"LDK\",\"kind\":\"living\",\"polygon\":[{\"x\":0,\"y\":0},{\"x\":5460,\"y\":0},{\"x\":5460,\"y\":3640},{\"x\":0,\"y\":3640}],\"ceiling_height_override\":null,\"is_void\":false,\"finish_ref_id\":null,\"notes\":\"\"}},{\"op\":\"add_wall\",\"floor_id\":\"<F1_UUID>\",\"wall\":{\"id\":\"<W1_UUID>\",\"start\":{\"x\":0,\"y\":0},\"end\":{\"x\":5460,\"y\":0},\"thickness\":150,\"height\":2900,\"role\":\"exterior\",\"is_load_bearing\":true,\"material_ref_id\":null}},{\"op\":\"add_opening\",\"floor_id\":\"<F1_UUID>\",\"opening\":{\"id\":\"<O1_UUID>\",\"wall_id\":\"<W1_UUID>\",\"kind\":\"window\",\"offset_from_start\":1820,\"width\":1650,\"height\":1100,\"sill_height\":900,\"swing_side\":\"left\",\"swing_direction\":\"none\"}}],\"idempotency_key\":\"<UUID>\",\"rationale\":\"LDKと南側窓を追加\"}\n",
         "- Consistency: avoid duplicate walls on identical endpoints, ensure opening.wall_id references an existing/added wall, and ensure stair.from_floor != stair.to_floor."
     )
 }

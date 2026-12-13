@@ -115,3 +115,67 @@ async fn t_r05_conversation_history_and_hearing_reply_without_mutating_model() {
     assert!(matches!(orch.state(), AiWorkflowState::Idle));
     assert_eq!(engine.document().revision, initial_rev);
 }
+
+fn assert_no_empty_object_schema(val: &serde_json::Value, path: &str) {
+    match val {
+        serde_json::Value::Object(map) => {
+            if map.get("type").and_then(|v| v.as_str()) == Some("object") {
+                let props = map
+                    .get("properties")
+                    .and_then(|v| v.as_object())
+                    .unwrap_or_else(|| panic!("object schema at {path} missing properties"));
+                assert!(
+                    !props.is_empty(),
+                    "object schema at {path} has empty properties"
+                );
+            }
+            for (k, v) in map {
+                assert_no_empty_object_schema(v, &format!("{path}.{k}"));
+            }
+        }
+        serde_json::Value::Array(arr) => {
+            for (i, v) in arr.iter().enumerate() {
+                assert_no_empty_object_schema(v, &format!("{path}[{i}]"));
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn review_fix_schema_has_no_empty_object_and_history_alternates() {
+    let schema = hap_ai::providers::propose_layout_patch_parameters_schema();
+    assert_no_empty_object_schema(&schema, "root");
+
+    let history = vec![
+        ChatTurn {
+            role: "assistant".to_string(),
+            content: "leading assistant".to_string(),
+        },
+        ChatTurn {
+            role: "user".to_string(),
+            content: "u1".to_string(),
+        },
+        ChatTurn {
+            role: "user".to_string(),
+            content: "u2_retry".to_string(),
+        },
+        ChatTurn {
+            role: "assistant".to_string(),
+            content: "a1".to_string(),
+        },
+        ChatTurn {
+            role: "user".to_string(),
+            content: "u3_failed".to_string(),
+        },
+    ];
+    let normalized =
+        hap_ai::providers::normalize_turns_with_user(&history, "u4_current".to_string());
+    assert_eq!(normalized.len(), 3);
+    assert_eq!(normalized[0].role, "user");
+    assert_eq!(normalized[0].content, "u1\n\nu2_retry");
+    assert_eq!(normalized[1].role, "assistant");
+    assert_eq!(normalized[1].content, "a1");
+    assert_eq!(normalized[2].role, "user");
+    assert_eq!(normalized[2].content, "u3_failed\n\nu4_current");
+}

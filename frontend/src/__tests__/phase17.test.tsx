@@ -125,17 +125,19 @@ describe("Phase 17: AIチャットUI・Layer 8建具/複数階プレビュー", 
     render(<App client={client} />);
     const svg = await screen.findByTestId("floorplan-svg");
 
-    // 1F では add_opening の緑破線とドア軌跡が Layer 8 に描画される
+    // 1F では 1F 壁が Layer 5 に描画され、add_opening の緑破線とドア軌跡が Layer 8 に描画される
+    expect(svg.querySelectorAll('[data-layer="walls-columns"] line').length).toBe(1);
     const overlay = svg.querySelector('[data-layer="ai-diff-overlay"]');
     expect(overlay).not.toBeNull();
     expect(overlay?.querySelector("line")).not.toBeNull();
     expect(overlay?.querySelector("path")).not.toBeNull();
 
-    // プレビュー階切替バーで 2F (新規提案) に切り替えると 2F の部屋ポリゴンが描画される
+    // プレビュー階切替バーで 2F (新規提案) に切り替えると 1F 背景は消え、2F の部屋ポリゴンが描画される
     const f2Tab = await screen.findByRole("button", { name: "2F (新規提案)" });
     await user.click(f2Tab);
 
     await waitFor(() => {
+      expect(svg.querySelectorAll('[data-layer="walls-columns"] line').length).toBe(0);
       const updatedOverlay = svg.querySelector('[data-layer="ai-diff-overlay"]');
       expect(updatedOverlay?.querySelector("polygon")).not.toBeNull();
     });
