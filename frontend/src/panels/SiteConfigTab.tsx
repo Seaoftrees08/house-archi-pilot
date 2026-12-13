@@ -150,58 +150,60 @@ export function SiteConfigTab({
           </button>
         </div>
 
-        <table className="site-table">
-          <thead>
-            <tr>
-              <th>#</th>
-              <th>X (mm)</th>
-              <th>Y (mm)</th>
-              <th>操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            {boundary.map((pt, idx) => (
-              <tr key={`pt-${idx}`}>
-                <td>{idx}</td>
-                <td>
-                  <input
-                    type="number"
-                    disabled={site.is_locked}
-                    value={pt.x}
-                    onChange={(e) => {
-                      const next = [...boundary];
-                      next[idx] = { ...pt, x: Math.round(Number(e.target.value)) };
-                      setBoundary(next);
-                    }}
-                  />
-                </td>
-                <td>
-                  <input
-                    type="number"
-                    disabled={site.is_locked}
-                    value={pt.y}
-                    onChange={(e) => {
-                      const next = [...boundary];
-                      next[idx] = { ...pt, y: Math.round(Number(e.target.value)) };
-                      setBoundary(next);
-                    }}
-                  />
-                </td>
-                <td>
-                  <button
-                    type="button"
-                    disabled={site.is_locked || boundary.length <= 3}
-                    onClick={() =>
-                      setBoundary(boundary.filter((_, i) => i !== idx))
-                    }
-                  >
-                    削除
-                  </button>
-                </td>
+        <div className="site-table-wrap">
+          <table className="site-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>X (mm)</th>
+                <th>Y (mm)</th>
+                <th>操作</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {boundary.map((pt, idx) => (
+                <tr key={`pt-${idx}`}>
+                  <td>{idx}</td>
+                  <td>
+                    <input
+                      type="number"
+                      disabled={site.is_locked}
+                      value={pt.x}
+                      onChange={(e) => {
+                        const next = [...boundary];
+                        next[idx] = { ...pt, x: Math.round(Number(e.target.value)) };
+                        setBoundary(next);
+                      }}
+                    />
+                  </td>
+                  <td>
+                    <input
+                      type="number"
+                      disabled={site.is_locked}
+                      value={pt.y}
+                      onChange={(e) => {
+                        const next = [...boundary];
+                        next[idx] = { ...pt, y: Math.round(Number(e.target.value)) };
+                        setBoundary(next);
+                      }}
+                    />
+                  </td>
+                  <td>
+                    <button
+                      type="button"
+                      disabled={site.is_locked || boundary.length <= 3}
+                      onClick={() =>
+                        setBoundary(boundary.filter((_, i) => i !== idx))
+                      }
+                    >
+                      削除
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
         <div className="inline-row">
           <button
             type="button"
@@ -217,81 +219,83 @@ export function SiteConfigTab({
 
       <h2>道路付け（接道辺）</h2>
       <div className="site-form">
-        <table className="site-table">
-          <thead>
-            <tr>
-              <th>辺Index</th>
-              <th>道路幅員 (mm)</th>
-              <th>セットバック</th>
-              <th>操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            {roadEdges.map((edge, idx) => (
-              <tr key={`edge-${idx}`}>
-                <td>
-                  <input
-                    type="number"
-                    min={0}
-                    max={Math.max(0, boundary.length - 1)}
-                    disabled={site.is_locked}
-                    value={edge.edge_index}
-                    onChange={(e) => {
-                      const next = [...roadEdges];
-                      next[idx] = {
-                        ...edge,
-                        edge_index: Math.max(0, Math.round(Number(e.target.value))),
-                      };
-                      setRoadEdges(next);
-                    }}
-                  />
-                </td>
-                <td>
-                  <input
-                    type="number"
-                    min={1000}
-                    disabled={site.is_locked}
-                    value={edge.width}
-                    onChange={(e) => {
-                      const next = [...roadEdges];
-                      next[idx] = {
-                        ...edge,
-                        width: Math.max(1000, Math.round(Number(e.target.value))),
-                      };
-                      setRoadEdges(next);
-                    }}
-                  />
-                </td>
-                <td>
-                  <input
-                    type="checkbox"
-                    disabled={site.is_locked}
-                    checked={edge.setback_required}
-                    onChange={(e) => {
-                      const next = [...roadEdges];
-                      next[idx] = {
-                        ...edge,
-                        setback_required: e.target.checked,
-                      };
-                      setRoadEdges(next);
-                    }}
-                  />
-                </td>
-                <td>
-                  <button
-                    type="button"
-                    disabled={site.is_locked}
-                    onClick={() =>
-                      setRoadEdges(roadEdges.filter((_, i) => i !== idx))
-                    }
-                  >
-                    削除
-                  </button>
-                </td>
+        <div className="site-table-wrap">
+          <table className="site-table">
+            <thead>
+              <tr>
+                <th>辺Index</th>
+                <th>道路幅員 (mm)</th>
+                <th>セットバック</th>
+                <th>操作</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {roadEdges.map((edge, idx) => (
+                <tr key={`edge-${idx}`}>
+                  <td>
+                    <input
+                      type="number"
+                      min={0}
+                      max={Math.max(0, boundary.length - 1)}
+                      disabled={site.is_locked}
+                      value={edge.edge_index}
+                      onChange={(e) => {
+                        const next = [...roadEdges];
+                        next[idx] = {
+                          ...edge,
+                          edge_index: Math.max(0, Math.round(Number(e.target.value))),
+                        };
+                        setRoadEdges(next);
+                      }}
+                    />
+                  </td>
+                  <td>
+                    <input
+                      type="number"
+                      min={1000}
+                      disabled={site.is_locked}
+                      value={edge.width}
+                      onChange={(e) => {
+                        const next = [...roadEdges];
+                        next[idx] = {
+                          ...edge,
+                          width: Math.max(1000, Math.round(Number(e.target.value))),
+                        };
+                        setRoadEdges(next);
+                      }}
+                    />
+                  </td>
+                  <td>
+                    <input
+                      type="checkbox"
+                      disabled={site.is_locked}
+                      checked={edge.setback_required}
+                      onChange={(e) => {
+                        const next = [...roadEdges];
+                        next[idx] = {
+                          ...edge,
+                          setback_required: e.target.checked,
+                        };
+                        setRoadEdges(next);
+                      }}
+                    />
+                  </td>
+                  <td>
+                    <button
+                      type="button"
+                      disabled={site.is_locked}
+                      onClick={() =>
+                        setRoadEdges(roadEdges.filter((_, i) => i !== idx))
+                      }
+                    >
+                      削除
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
         <div className="inline-row">
           <button
             type="button"

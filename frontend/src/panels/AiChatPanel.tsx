@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import type { ViewModel } from "../api/types";
 import { AiDiffPreviewCard } from "./AiDiffPreviewCard";
 
@@ -23,6 +23,67 @@ const QUICK_PROMPTS = [
   "1F に 16 帖の LDK と水回りを配置",
 ];
 
+function renderInlineMarkdown(text: string): React.ReactNode[] {
+  const tokens = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return tokens.map((tok, i) => {
+    if (tok.startsWith("**") && tok.endsWith("**") && tok.length > 4) {
+      return <strong key={i}>{tok.slice(2, -2)}</strong>;
+    }
+    if (tok.startsWith("`") && tok.endsWith("`") && tok.length > 2) {
+      return (
+        <code key={i} className="md-inline-code">
+          {tok.slice(1, -1)}
+        </code>
+      );
+    }
+    return <Fragment key={i}>{tok}</Fragment>;
+  });
+}
+
+function renderSafeMarkdown(text: string): React.ReactNode {
+  const lines = text.split(/\r?\n/);
+  return (
+    <div className="md-body">
+      {lines.map((line, idx) => {
+        const headingMatch = line.match(/^(#{1,3})\s+(.*)$/);
+        if (headingMatch) {
+          return (
+            <div key={idx} className="md-heading">
+              {renderInlineMarkdown(headingMatch[2])}
+            </div>
+          );
+        }
+        const bulletMatch = line.match(/^\s*[-*]\s+(.*)$/);
+        if (bulletMatch) {
+          return (
+            <div key={idx} className="md-list-item">
+              <span aria-hidden="true">• </span>
+              <span>{renderInlineMarkdown(bulletMatch[1])}</span>
+            </div>
+          );
+        }
+        const orderedMatch = line.match(/^\s*(\d+)\.\s+(.*)$/);
+        if (orderedMatch) {
+          return (
+            <div key={idx} className="md-list-item">
+              <span>{orderedMatch[1]}. </span>
+              <span>{renderInlineMarkdown(orderedMatch[2])}</span>
+            </div>
+          );
+        }
+        if (line.trim() === "") {
+          return <div key={idx} className="md-spacer" />;
+        }
+        return (
+          <div key={idx} className="md-paragraph">
+            {renderInlineMarkdown(line)}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 export function AiChatPanel({
   viewModel,
   aiBusy,
@@ -35,11 +96,19 @@ export function AiChatPanel({
   onOpenSettings,
 }: AiChatPanelProps) {
   const [prompt, setPrompt] = useState("");
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const { ai_state, pending_ai_diff, ai_settings, ai_chat_history } = viewModel;
 
   const activeProfile = ai_settings.profiles.find(
     (p) => p.id === ai_settings.active_profile_id,
   );
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+  }, [prompt]);
 
   const submitCurrentPrompt = () => {
     const trimmed = prompt.trim();
@@ -106,7 +175,11 @@ export function AiChatPanel({
                   </span>
                 )}
               </div>
-              <div className="ai-chat-text">{msg.text}</div>
+              <div className="ai-chat-text">
+                {msg.role === "assistant"
+                  ? renderSafeMarkdown(msg.text)
+                  : msg.text}
+              </div>
               {msg.diagnostics && msg.diagnostics.length > 0 && (
                 <ul className="ai-chat-diagnostics">
                   {msg.diagnostics.map((d, idx) => (
@@ -155,14 +228,20 @@ export function AiChatPanel({
         }}
       >
         <textarea
+          ref={textareaRef}
           aria-label="AIへの設計指示"
-          placeholder="例: 1Fに6帖の和室を追加して (Ctrl+Enterで送信)"
-          rows={3}
+          placeholder="例: 1Fに6帖の和室を追加して (Enterで送信 / Shift+Enterで改行)"
+          rows={1}
           value={prompt}
           disabled={aiBusy}
           onChange={(e) => setPrompt(e.target.value)}
           onKeyDown={(e) => {
-            if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+            if (
+              e.key === "Enter" &&
+              !e.shiftKey &&
+              !e.nativeEvent.isComposing &&
+              e.keyCode !== 229
+            ) {
               e.preventDefault();
               submitCurrentPrompt();
             }

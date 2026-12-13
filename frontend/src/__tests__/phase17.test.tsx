@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import App from "../App";
 import {
@@ -141,5 +141,48 @@ describe("Phase 17: AIチャットUI・Layer 8建具/複数階プレビュー", 
       const updatedOverlay = svg.querySelector('[data-layer="ai-diff-overlay"]');
       expect(updatedOverlay?.querySelector("polygon")).not.toBeNull();
     });
+  });
+
+  it("レビュー修正: Enter送信 / Shift+Enter改行 / IME保護 および 安全Markdownレンダリング", async () => {
+    const user = userEvent.setup();
+    const vm = createDefaultMockViewModel();
+    vm.ai_chat_history = [
+      {
+        id: "m-md-1",
+        role: "assistant",
+        text: "### ヒアリング\n**希望部屋数**を教えてください\n- 3LDK\n- 4LDK",
+        timestamp: "2026-12-13T00:00:00Z",
+      },
+    ];
+    const client = createInMemoryMockClient(vm);
+    const submitSpy = vi.spyOn(client, "submitAiPrompt");
+
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+
+    render(<App client={client} />);
+    const timeline = await screen.findByLabelText("AI会話履歴");
+    expect(timeline.querySelector(".md-heading")?.textContent).toBe("ヒアリング");
+    expect(timeline.querySelector("strong")?.textContent).toBe("希望部屋数");
+    expect(timeline.querySelectorAll(".md-list-item").length).toBe(2);
+
+    const textarea = screen.getByLabelText("AIへの設計指示") as HTMLTextAreaElement;
+    await user.type(textarea, "1行目");
+    // IME 変換中は Enter で送信されない
+    fireEvent.keyDown(textarea, { key: "Enter", isComposing: true });
+    expect(submitSpy).not.toHaveBeenCalled();
+
+    // Shift+Enter は送信されない
+    await user.keyboard("{Shift>}{Enter}{/Shift}");
+    expect(submitSpy).not.toHaveBeenCalled();
+
+    // Enter で送信される
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(submitSpy).toHaveBeenCalledTimes(1));
   });
 });

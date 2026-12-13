@@ -710,10 +710,53 @@ dialog.modal-dialog::backdrop {
 }
 
 .ai-chat-msg {
-  padding: 6px 8px;
+  padding: 8px 10px;
   border-radius: 6px;
-  font-size: 12px;
+  font-size: 13.5px;
+  line-height: 1.55;
   border: 1px solid var(--border-color);
+}
+
+.ai-prompt-form textarea {
+  resize: none;
+  overflow-y: auto;
+  min-height: 36px;
+  max-height: 200px;
+  line-height: 1.45;
+  font-size: 13.5px;
+}
+
+.site-table-wrap {
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.md-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.md-heading {
+  font-weight: 700;
+  font-size: 14px;
+  margin-top: 4px;
+}
+
+.md-list-item {
+  padding-left: 6px;
+}
+
+.md-inline-code {
+  background: rgba(148, 163, 184, 0.18);
+  padding: 1px 4px;
+  border-radius: 3px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+}
+
+.md-spacer {
+  height: 4px;
 }
 
 .ai-chat-msg.user {
