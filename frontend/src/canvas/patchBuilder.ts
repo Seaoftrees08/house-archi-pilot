@@ -573,3 +573,122 @@ export function buildAddOpeningWithPresetBatch(
     ],
   };
 }
+
+export function buildAddWallWithPresetBatch(
+  floorId: string,
+  start: Point2,
+  end: Point2,
+  floorHeightMm: number,
+  preset: WallPresetInput,
+): PatchBatch {
+  return {
+    idempotency_key: crypto.randomUUID(),
+    source: "human",
+    description: "壁を追加",
+    operations: [
+      {
+        op: "add_wall",
+        floor_id: floorId,
+        wall: {
+          id: crypto.randomUUID(),
+          start,
+          end,
+          thickness: preset.thickness > 0 ? preset.thickness : 120,
+          height: Math.round(floorHeightMm > 0 ? floorHeightMm : 2900),
+          role: preset.role,
+          is_load_bearing: preset.is_load_bearing,
+          material_ref_id: null,
+        },
+      },
+    ],
+  };
+}
+
+export function buildAddColumnWithPresetBatch(
+  floorId: string,
+  position: Point2,
+  kind: "post" | "through",
+): PatchBatch {
+  return {
+    idempotency_key: crypto.randomUUID(),
+    source: "human",
+    description: "柱を追加",
+    operations: [
+      {
+        op: "add_column",
+        floor_id: floorId,
+        column: {
+          id: crypto.randomUUID(),
+          position,
+          width: 120,
+          depth: 120,
+          kind,
+        },
+      },
+    ],
+  };
+}
+
+export function buildResizeRoomBatch(
+  floorId: string,
+  room: Room | RoomViewDto,
+  polygon: Point2[],
+): PatchBatch {
+  const fullRoom: Room =
+    "ceiling_height_override" in room
+      ? {
+          ...room,
+          polygon,
+        }
+      : {
+          id: room.id,
+          name: room.name,
+          kind: room.kind,
+          polygon,
+          ceiling_height_override: room.ceiling_height_override_mm,
+          is_void: room.is_void,
+          finish_ref_id: room.finish_ref_id,
+          notes: room.notes,
+        };
+  return {
+    idempotency_key: crypto.randomUUID(),
+    source: "human",
+    description: `部屋「${room.name}」をリサイズ`,
+    operations: [
+      {
+        op: "update_room",
+        floor_id: floorId,
+        room: fullRoom,
+      },
+    ],
+  };
+}
+
+export function buildUpdateWallEndpointsBatch(
+  floorId: string,
+  wall: WallViewDto,
+  start: Point2,
+  end: Point2,
+): PatchBatch {
+  return {
+    idempotency_key: crypto.randomUUID(),
+    source: "human",
+    description: "壁端点を更新",
+    operations: [
+      {
+        op: "update_wall",
+        floor_id: floorId,
+        wall: {
+          id: wall.id,
+          start,
+          end,
+          thickness: wall.thickness_mm,
+          height: wall.height_mm,
+          role: wall.role,
+          is_load_bearing: wall.is_load_bearing,
+          material_ref_id: wall.material_ref_id,
+        },
+      },
+    ],
+  };
+}

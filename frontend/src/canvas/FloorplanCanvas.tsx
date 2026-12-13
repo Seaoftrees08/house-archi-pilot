@@ -19,11 +19,14 @@ import {
   snapMmToGrid,
 } from "./coords";
 import {
-  buildAddColumnBatch,
-  buildAddOpeningBatch,
-  buildAddRoomBatch,
-  buildAddWallBatch,
+  buildAddColumnWithPresetBatch,
+  buildAddOpeningWithPresetBatch,
+  buildAddRoomWithWallsBatch,
+  buildAddStairBatch,
+  buildAddWallWithPresetBatch,
   buildMoveRoomBatch,
+  buildResizeRoomBatch,
+  buildUpdateWallEndpointsBatch,
 } from "./patchBuilder";
 
 interface FloorplanCanvasProps {
@@ -43,7 +46,64 @@ type DragSession =
     }
   | { kind: "draw_wall"; pointerId: number; startMm: Point2 }
   | { kind: "draw_room"; pointerId: number; startMm: Point2 }
-  | { kind: "move_room"; pointerId: number; room: RoomViewDto; startMm: Point2 };
+  | { kind: "place_stair"; pointerId: number; startMm: Point2 }
+  | { kind: "move_room"; pointerId: number; room: RoomViewDto; startMm: Point2 }
+  | {
+      kind: "resize_room";
+      pointerId: number;
+      room: RoomViewDto;
+      fixedCornerMm: Point2;
+    }
+  | {
+      kind: "resize_wall";
+      pointerId: number;
+      wall: WallViewDto;
+      endpoint: "start" | "end";
+    };
+
+function polygonAreaM2(pts: Point2[]): number {
+  if (pts.length < 3) return 0;
+  let sum = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    sum += a.x * b.y - b.x * a.y;
+  }
+  return Math.abs(sum) / 2_000_000;
+}
+
+function rectCornersFromBounds(pts: Point2[]): Point2[] {
+  if (pts.length === 0) return [];
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const p of pts) {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+  return [
+    { x: minX, y: minY },
+    { x: maxX, y: minY },
+    { x: maxX, y: maxY },
+    { x: minX, y: maxY },
+  ];
+}
+
+function buildRectPolygon(p0: Point2, p1: Point2): Point2[] {
+  const minX = Math.min(p0.x, p1.x);
+  const maxX = Math.max(p0.x, p1.x);
+  const minY = Math.min(p0.y, p1.y);
+  const maxY = Math.max(p0.y, p1.y);
+  return [
+    { x: minX, y: minY },
+    { x: maxX, y: minY },
+    { x: maxX, y: maxY },
+    { x: minX, y: maxY },
+  ];
+}
 
 function polygonCenterMm(pts: Point2[]): Point2 {
   if (pts.length === 0) return { x: 0, y: 0 };
@@ -119,14 +179,25 @@ export function FloorplanCanvas({
   const svgRef = useRef<SVGSVGElement | null>(null);
   const lastFittedSiteRef = useRef<string | null>(null);
   const [drag, setDrag] = useState<DragSession>({ kind: "none" });
+  const [hoverOpeningGhost, setHoverOpeningGhost] = useState<{
+    start: Point2;
+    end: Point2;
+  } | null>(null);
 
   const activeTool = useUiStore((s) => s.activeTool);
   const gridSnapEnabled = useUiStore((s) => s.gridSnapEnabled);
   const viewport = useUiStore((s) => s.viewport);
   const ghostPreview = useUiStore((s) => s.ghostPreview);
   const highlightedTargetId = useUiStore((s) => s.highlightedTargetId);
+  const roomPreset = useUiStore((s) => s.roomPreset);
+  const includeWallsOnRoomDraw = useUiStore((s) => s.includeWallsOnRoomDraw);
+  const wallPreset = useUiStore((s) => s.wallPreset);
+  const openingPreset = useUiStore((s) => s.openingPreset);
+  const columnPreset = useUiStore((s) => s.columnPreset);
+  const stairPreset = useUiStore((s) => s.stairPreset);
   const setViewport = useUiStore((s) => s.setViewport);
   const setGhostPreview = useUiStore((s) => s.setGhostPreview);
+  const setStatusMessage = useUiStore((s) => s.setStatusMessage);
 
   // 実測コンテナサイズと SVG viewBox を同期し、クリック座標・パン倍率のズレを防ぐ
   useEffect(() => {
@@ -253,13 +324,90 @@ export function FloorplanCanvas({
       capturePointer(e.pointerId);
       setDrag({ kind: "draw_room", pointerId: e.pointerId, startMm: mm });
       setGhostPreview({ kind: "room", start: mm, end: mm });
+    } else if (activeTool === "place_stair") {
+      if (viewModel.floorplan.floors.length < 2) {
+        setStatusMessage(
+          "2F が未作成のため STRUCT-003 エラーが発生し AI 提案がブロックされます。先に [+階追加] で 2F を作成してください。",
+        );
+        return;
+      }
+      capturePointer(e.pointerId);
+      setDrag({ kind: "place_stair", pointerId: e.pointerId, startMm: mm });
+      setGhostPreview({ kind: "stair", start: mm, end: mm });
     } else if (activeTool === "place_column") {
-      onApplyHumanPatch(buildAddColumnBatch(activeFloor.id, mm));
+      onApplyHumanPatch(
+        buildAddColumnWithPresetBatch(activeFloor.id, mm, columnPreset),
+      );
     }
   };
 
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (drag.kind === "none" || e.pointerId !== drag.pointerId) return;
+    if (drag.kind === "none") {
+      if (activeTool === "place_opening" && activeFloor) {
+        const mm = clientToMmSnapped(e.clientX, e.clientY);
+        let bestWall: WallViewDto | null = null;
+        let bestDist = 450;
+        for (const w of activeFloor.walls) {
+          const dx = w.end.x - w.start.x;
+          const dy = w.end.y - w.start.y;
+          const lenSq = dx * dx + dy * dy;
+          if (lenSq <= 0) continue;
+          const t = Math.max(
+            0,
+            Math.min(
+              1,
+              ((mm.x - w.start.x) * dx + (mm.y - w.start.y) * dy) / lenSq,
+            ),
+          );
+          const px = w.start.x + t * dx;
+          const py = w.start.y + t * dy;
+          const dist = Math.hypot(mm.x - px, mm.y - py);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestWall = w;
+          }
+        }
+        if (bestWall) {
+          const dx = bestWall.end.x - bestWall.start.x;
+          const dy = bestWall.end.y - bestWall.start.y;
+          const wallLen = Math.hypot(dx, dy);
+          const openW =
+            openingPreset === "double_door"
+              ? 1600
+              : openingPreset === "window" || openingPreset === "fixed_window"
+                ? 1650
+                : 800;
+          const t =
+            ((mm.x - bestWall.start.x) * dx + (mm.y - bestWall.start.y) * dy) /
+            (wallLen * wallLen);
+          const off = Math.max(
+            0,
+            Math.min(
+              Math.round(t * wallLen - openW / 2),
+              Math.max(0, Math.round(wallLen) - openW),
+            ),
+          );
+          const ux = dx / wallLen;
+          const uy = dy / wallLen;
+          setHoverOpeningGhost({
+            start: {
+              x: Math.round(bestWall.start.x + ux * off),
+              y: Math.round(bestWall.start.y + uy * off),
+            },
+            end: {
+              x: Math.round(bestWall.start.x + ux * (off + openW)),
+              y: Math.round(bestWall.start.y + uy * (off + openW)),
+            },
+          });
+        } else if (hoverOpeningGhost) {
+          setHoverOpeningGhost(null);
+        }
+      } else if (hoverOpeningGhost) {
+        setHoverOpeningGhost(null);
+      }
+      return;
+    }
+    if (e.pointerId !== drag.pointerId) return;
     if (drag.kind === "pan") {
       const rect = svgRef.current?.getBoundingClientRect();
       const scaleX =
@@ -282,11 +430,26 @@ export function FloorplanCanvas({
       setGhostPreview({ kind: "wall", start: drag.startMm, end: mm });
     } else if (drag.kind === "draw_room") {
       setGhostPreview({ kind: "room", start: drag.startMm, end: mm });
+    } else if (drag.kind === "place_stair") {
+      setGhostPreview({ kind: "stair", start: drag.startMm, end: mm });
     } else if (drag.kind === "move_room") {
       setGhostPreview({
         kind: "move_room",
         roomId: drag.room.id,
         deltaMm: { x: mm.x - drag.startMm.x, y: mm.y - drag.startMm.y },
+      });
+    } else if (drag.kind === "resize_room") {
+      setGhostPreview({
+        kind: "resize_room",
+        roomId: drag.room.id,
+        polygon: buildRectPolygon(drag.fixedCornerMm, mm),
+      });
+    } else if (drag.kind === "resize_wall") {
+      setGhostPreview({
+        kind: "resize_wall",
+        wallId: drag.wall.id,
+        start: drag.endpoint === "start" ? mm : drag.wall.start,
+        end: drag.endpoint === "end" ? mm : drag.wall.end,
       });
     }
   };
@@ -300,17 +463,54 @@ export function FloorplanCanvas({
       if (drag.kind === "draw_wall") {
         if (mm.x !== drag.startMm.x || mm.y !== drag.startMm.y) {
           onApplyHumanPatch(
-            buildAddWallBatch(
+            buildAddWallWithPresetBatch(
               activeFloor.id,
               drag.startMm,
               mm,
               activeFloor.floor_height_mm,
+              wallPreset,
             ),
           );
         }
       } else if (drag.kind === "draw_room") {
         if (mm.x !== drag.startMm.x && mm.y !== drag.startMm.y) {
-          onApplyHumanPatch(buildAddRoomBatch(activeFloor.id, drag.startMm, mm));
+          onApplyHumanPatch(
+            buildAddRoomWithWallsBatch(
+              activeFloor.id,
+              drag.startMm,
+              mm,
+              roomPreset,
+              activeFloor.floor_height_mm,
+              activeFloor.walls,
+              includeWallsOnRoomDraw,
+            ),
+          );
+        }
+      } else if (drag.kind === "place_stair") {
+        if (
+          mm.x !== drag.startMm.x &&
+          mm.y !== drag.startMm.y &&
+          viewModel.floorplan.floors.length >= 2
+        ) {
+          const sorted = [...viewModel.floorplan.floors].sort(
+            (a, b) => a.floor_index - b.floor_index,
+          );
+          const curIdx = sorted.findIndex((f) => f.id === activeFloor.id);
+          const nextFloor =
+            sorted[curIdx + 1] ??
+            sorted.find((f) => f.id !== activeFloor.id);
+          if (nextFloor) {
+            onApplyHumanPatch(
+              buildAddStairBatch(
+                activeFloor.id,
+                drag.startMm,
+                mm,
+                stairPreset.kind,
+                nextFloor.id,
+                stairPreset.createVoidOnToFloor,
+              ),
+            );
+          }
         }
       } else if (drag.kind === "move_room") {
         const delta = { x: mm.x - drag.startMm.x, y: mm.y - drag.startMm.y };
@@ -322,6 +522,45 @@ export function FloorplanCanvas({
               ? selectedProps.room
               : drag.room;
           onApplyHumanPatch(buildMoveRoomBatch(activeFloor.id, fullRoom, delta));
+        }
+      } else if (drag.kind === "resize_room") {
+        if (
+          mm.x !== drag.fixedCornerMm.x &&
+          mm.y !== drag.fixedCornerMm.y
+        ) {
+          const selectedProps = viewModel.properties.selected_properties;
+          const fullRoom =
+            selectedProps?.kind === "room" &&
+            selectedProps.room.id === drag.room.id
+              ? selectedProps.room
+              : drag.room;
+          onApplyHumanPatch(
+            buildResizeRoomBatch(
+              activeFloor.id,
+              fullRoom,
+              buildRectPolygon(drag.fixedCornerMm, mm),
+            ),
+          );
+        }
+      } else if (drag.kind === "resize_wall") {
+        const newStart =
+          drag.endpoint === "start" ? mm : drag.wall.start;
+        const newEnd = drag.endpoint === "end" ? mm : drag.wall.end;
+        if (
+          (newStart.x !== drag.wall.start.x ||
+            newStart.y !== drag.wall.start.y ||
+            newEnd.x !== drag.wall.end.x ||
+            newEnd.y !== drag.wall.end.y) &&
+          (newStart.x !== newEnd.x || newStart.y !== newEnd.y)
+        ) {
+          onApplyHumanPatch(
+            buildUpdateWallEndpointsBatch(
+              activeFloor.id,
+              drag.wall,
+              newStart,
+              newEnd,
+            ),
+          );
         }
       }
     }
@@ -518,6 +757,15 @@ export function FloorplanCanvas({
                   {room.name}
                   {room.is_locked ? " 🔒" : ""}
                 </text>
+                <text
+                  x={center.sx}
+                  y={center.sy + 14}
+                  textAnchor="middle"
+                  fill="#94a3b8"
+                  fontSize={10}
+                >
+                  {polygonAreaM2(room.polygon).toFixed(2)}m²
+                </text>
               </g>
             );
           })}
@@ -588,7 +836,12 @@ export function FloorplanCanvas({
                     e.stopPropagation();
                     const mm = clientToMmSnapped(e.clientX, e.clientY);
                     onApplyHumanPatch(
-                      buildAddOpeningBatch(activeFloor.id, wall, mm),
+                      buildAddOpeningWithPresetBatch(
+                        activeFloor.id,
+                        wall,
+                        mm,
+                        openingPreset,
+                      ),
                     );
                     return;
                   }
@@ -702,16 +955,35 @@ export function FloorplanCanvas({
             (() => {
               const s = mmToScreen(ghostPreview.start, viewport);
               const e = mmToScreen(ghostPreview.end, viewport);
+              const lenMm = Math.round(
+                Math.hypot(
+                  ghostPreview.end.x - ghostPreview.start.x,
+                  ghostPreview.end.y - ghostPreview.start.y,
+                ),
+              );
               return (
-                <line
-                  x1={s.sx}
-                  y1={s.sy}
-                  x2={e.sx}
-                  y2={e.sy}
-                  stroke="#60a5fa"
-                  strokeWidth={4}
-                  strokeDasharray="5 3"
-                />
+                <>
+                  <line
+                    x1={s.sx}
+                    y1={s.sy}
+                    x2={e.sx}
+                    y2={e.sy}
+                    stroke="#60a5fa"
+                    strokeWidth={4}
+                    strokeDasharray="5 3"
+                  />
+                  {lenMm > 0 && (
+                    <text
+                      x={(s.sx + e.sx) / 2}
+                      y={(s.sy + e.sy) / 2 - 8}
+                      textAnchor="middle"
+                      fill="#93c5fd"
+                      fontSize={11}
+                    >
+                      {lenMm} mm
+                    </text>
+                  )}
+                </>
               );
             })()}
 
@@ -719,18 +991,232 @@ export function FloorplanCanvas({
             (() => {
               const a = mmToScreen(ghostPreview.start, viewport);
               const b = mmToScreen(ghostPreview.end, viewport);
+              const wMm = Math.abs(ghostPreview.end.x - ghostPreview.start.x);
+              const dMm = Math.abs(ghostPreview.end.y - ghostPreview.start.y);
+              const rx = Math.min(a.sx, b.sx);
+              const ry = Math.min(a.sy, b.sy);
+              const rw = Math.abs(b.sx - a.sx);
+              const rh = Math.abs(b.sy - a.sy);
               return (
-                <rect
-                  x={Math.min(a.sx, b.sx)}
-                  y={Math.min(a.sy, b.sy)}
-                  width={Math.abs(b.sx - a.sx)}
-                  height={Math.abs(b.sy - a.sy)}
-                  fill="rgba(59, 130, 246, 0.18)"
-                  stroke="#60a5fa"
-                  strokeDasharray="5 3"
+                <>
+                  <rect
+                    x={rx}
+                    y={ry}
+                    width={rw}
+                    height={rh}
+                    fill="rgba(59, 130, 246, 0.18)"
+                    stroke="#60a5fa"
+                    strokeDasharray="5 3"
+                  />
+                  {wMm > 0 && dMm > 0 && (
+                    <text
+                      x={rx + rw / 2}
+                      y={ry - 6}
+                      textAnchor="middle"
+                      fill="#93c5fd"
+                      fontSize={11}
+                    >
+                      {wMm} × {dMm} mm
+                    </text>
+                  )}
+                </>
+              );
+            })()}
+
+          {ghostPreview.kind === "stair" &&
+            (() => {
+              const a = mmToScreen(ghostPreview.start, viewport);
+              const b = mmToScreen(ghostPreview.end, viewport);
+              const wMm = Math.abs(ghostPreview.end.x - ghostPreview.start.x);
+              const dMm = Math.abs(ghostPreview.end.y - ghostPreview.start.y);
+              const rx = Math.min(a.sx, b.sx);
+              const ry = Math.min(a.sy, b.sy);
+              const rw = Math.abs(b.sx - a.sx);
+              const rh = Math.abs(b.sy - a.sy);
+              return (
+                <>
+                  <rect
+                    x={rx}
+                    y={ry}
+                    width={rw}
+                    height={rh}
+                    fill="rgba(168, 85, 247, 0.22)"
+                    stroke="#c084fc"
+                    strokeDasharray="5 3"
+                  />
+                  {wMm > 0 && dMm > 0 && (
+                    <text
+                      x={rx + rw / 2}
+                      y={ry - 6}
+                      textAnchor="middle"
+                      fill="#d8b4fe"
+                      fontSize={11}
+                    >
+                      階段 {wMm} × {dMm} mm
+                    </text>
+                  )}
+                </>
+              );
+            })()}
+
+          {ghostPreview.kind === "resize_room" &&
+            (() => {
+              const pts = ghostPreview.polygon
+                .map((p) => {
+                  const s = mmToScreen(p, viewport);
+                  return `${s.sx},${s.sy}`;
+                })
+                .join(" ");
+              const bounds = rectCornersFromBounds(ghostPreview.polygon);
+              const wMm = bounds[1].x - bounds[0].x;
+              const dMm = bounds[2].y - bounds[0].y;
+              const topLeft = mmToScreen(bounds[3], viewport);
+              return (
+                <>
+                  <polygon
+                    points={pts}
+                    fill="rgba(59, 130, 246, 0.22)"
+                    stroke="#60a5fa"
+                    strokeDasharray="4 4"
+                  />
+                  <text
+                    x={topLeft.sx}
+                    y={topLeft.sy - 6}
+                    fill="#93c5fd"
+                    fontSize={11}
+                  >
+                    {wMm} × {dMm} mm
+                  </text>
+                </>
+              );
+            })()}
+
+          {ghostPreview.kind === "resize_wall" &&
+            (() => {
+              const s = mmToScreen(ghostPreview.start, viewport);
+              const e = mmToScreen(ghostPreview.end, viewport);
+              const lenMm = Math.round(
+                Math.hypot(
+                  ghostPreview.end.x - ghostPreview.start.x,
+                  ghostPreview.end.y - ghostPreview.start.y,
+                ),
+              );
+              return (
+                <>
+                  <line
+                    x1={s.sx}
+                    y1={s.sy}
+                    x2={e.sx}
+                    y2={e.sy}
+                    stroke="#60a5fa"
+                    strokeWidth={4}
+                    strokeDasharray="4 4"
+                  />
+                  <text
+                    x={(s.sx + e.sx) / 2}
+                    y={(s.sy + e.sy) / 2 - 8}
+                    textAnchor="middle"
+                    fill="#93c5fd"
+                    fontSize={11}
+                  >
+                    {lenMm} mm
+                  </text>
+                </>
+              );
+            })()}
+
+          {activeTool === "place_opening" &&
+            hoverOpeningGhost &&
+            (() => {
+              const s = mmToScreen(hoverOpeningGhost.start, viewport);
+              const e = mmToScreen(hoverOpeningGhost.end, viewport);
+              return (
+                <line
+                  x1={s.sx}
+                  y1={s.sy}
+                  x2={e.sx}
+                  y2={e.sy}
+                  stroke="#fb923c"
+                  strokeWidth={5}
+                  strokeDasharray="3 2"
+                  opacity={0.75}
                 />
               );
             })()}
+
+          {activeTool === "select" &&
+            selection.kind === "room" &&
+            activeFloor?.rooms
+              .filter((r) => r.id === selection.id && !r.is_locked)
+              .flatMap((room) => {
+                const corners = rectCornersFromBounds(room.polygon);
+                return corners.map((corner, idx) => {
+                  const opposite = corners[(idx + 2) % 4];
+                  const sc = mmToScreen(corner, viewport);
+                  return (
+                    <circle
+                      key={`room-handle-${room.id}-${idx}`}
+                      data-testid={`room-resize-handle-${idx}`}
+                      cx={sc.sx}
+                      cy={sc.sy}
+                      r={5}
+                      fill="#60a5fa"
+                      stroke="#0f172a"
+                      strokeWidth={1.5}
+                      style={{ cursor: "nwse-resize" }}
+                      onPointerDown={(e) => {
+                        if (e.button !== 0 || e.altKey) return;
+                        e.stopPropagation();
+                        capturePointer(e.pointerId);
+                        setDrag({
+                          kind: "resize_room",
+                          pointerId: e.pointerId,
+                          room,
+                          fixedCornerMm: opposite,
+                        });
+                      }}
+                    />
+                  );
+                });
+              })}
+
+          {activeTool === "select" &&
+            selection.kind === "wall" &&
+            activeFloor?.walls
+              .filter((w) => w.id === selection.id && !w.is_locked)
+              .flatMap((wall) => {
+                const sa = mmToScreen(wall.start, viewport);
+                const sb = mmToScreen(wall.end, viewport);
+                return (
+                  [
+                    ["start", sa] as const,
+                    ["end", sb] as const,
+                  ] as const
+                ).map(([endpoint, pt]) => (
+                  <circle
+                    key={`wall-handle-${wall.id}-${endpoint}`}
+                    data-testid={`wall-resize-handle-${endpoint}`}
+                    cx={pt.sx}
+                    cy={pt.sy}
+                    r={5}
+                    fill="#60a5fa"
+                    stroke="#0f172a"
+                    strokeWidth={1.5}
+                    style={{ cursor: "crosshair" }}
+                    onPointerDown={(e) => {
+                      if (e.button !== 0 || e.altKey) return;
+                      e.stopPropagation();
+                      capturePointer(e.pointerId);
+                      setDrag({
+                        kind: "resize_wall",
+                        pointerId: e.pointerId,
+                        wall,
+                        endpoint,
+                      });
+                    }}
+                  />
+                ));
+              })}
 
           {ghostPreview.kind === "move_room" &&
             activeFloor?.rooms
@@ -1027,6 +1513,11 @@ export function FloorplanCanvas({
           </g>
         )}
       </svg>
+      {activeTool === "place_stair" && viewModel.floorplan.floors.length < 2 && (
+        <div className="canvas-guide-banner" role="alert">
+          2F が未作成のため STRUCT-003 エラーが発生し AI 提案がブロックされます。先に [+階追加] で 2F を作成してください。
+        </div>
+      )}
       <div className="canvas-zoom-controls" aria-label="ズーム操作">
         <button
           type="button"
