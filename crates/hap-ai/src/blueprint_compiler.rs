@@ -1148,27 +1148,6 @@ pub fn compile_floorplan_blueprint(
         }
     }
 
-    // Stage 2 ZoningPlan とのハード整合チェック（各階 (cols, rows) 上限）
-    if let Some(zp) = zoning {
-        for bf in &args.floors {
-            if let Some(vol) = zp
-                .floor_volumes
-                .iter()
-                .find(|v| v.floor_index == bf.floor_index)
-                && (args.grid_cols > vol.cols || args.grid_rows > vol.rows)
-            {
-                return Err(BlueprintCompileError::ValidationFailed {
-                    rule_ids: vec!["ZONING-VOLUME".to_string()],
-                    diagnostics: vec![format!(
-                        "{}F Blueprint 外形 ({}x{}) が確定 ZoningPlan ({}x{}) を超過しています。",
-                        bf.floor_index, args.grid_cols, args.grid_rows, vol.cols, vol.rows
-                    )],
-                    ascii_grid: String::new(),
-                });
-            }
-        }
-    }
-
     let mut sorted_floors: Vec<&BlueprintFloor> = args.floors.iter().collect();
     sorted_floors.sort_by_key(|f| f.floor_index);
 
@@ -1220,6 +1199,69 @@ pub fn compile_floorplan_blueprint(
                             h: gh,
                         },
                     ));
+                }
+            }
+        }
+    }
+
+    // Stage 2 ZoningPlan とのハード整合チェック（各階の実占有スパン (used_cols, used_rows) 上限）
+    if let Some(zp) = zoning {
+        for bf in &sorted_floors {
+            if let Some(vol) = zp
+                .floor_volumes
+                .iter()
+                .find(|v| v.floor_index == bf.floor_index)
+            {
+                let mut min_x = u16::MAX;
+                let mut max_x = 0u16;
+                let mut min_y = u16::MAX;
+                let mut max_y = 0u16;
+                let mut include_rect = |r: GridRect| {
+                    min_x = min_x.min(r.x);
+                    max_x = max_x.max(r.x.saturating_add(r.w));
+                    min_y = min_y.min(r.y);
+                    max_y = max_y.max(r.y.saturating_add(r.h));
+                };
+                for r in &bf.rooms {
+                    if r.kind != RoomKind::Balcony {
+                        for rect in &r.rects {
+                            include_rect(*rect);
+                        }
+                    }
+                }
+                for st in &args.stairs {
+                    if st.from_floor_index == bf.floor_index || st.to_floor_index == bf.floor_index
+                    {
+                        include_rect(st.rect);
+                    }
+                }
+                for (tfi, rect) in &inherited_stairs_for_upper {
+                    if *tfi == bf.floor_index {
+                        include_rect(*rect);
+                    }
+                }
+                if min_x < max_x && min_y < max_y {
+                    let used_cols = max_x - min_x;
+                    let used_rows = max_y - min_y;
+                    let max_cols = vol.cols.saturating_mul(args.subdivision as u16);
+                    let max_rows = vol.rows.saturating_mul(args.subdivision as u16);
+                    if used_cols > max_cols || used_rows > max_rows {
+                        return Err(BlueprintCompileError::ValidationFailed {
+                            rule_ids: vec!["ZONING-VOLUME".to_string()],
+                            diagnostics: vec![format!(
+                                "{}F Blueprint 実占有範囲 ({}x{}) が確定 ZoningPlan ({}x{}) を超過しています（grid_cols/grid_rows は全階最大サイズで指定し、{}F の占有幅・奥行を {}x{} 以下にしてください）。",
+                                bf.floor_index,
+                                used_cols,
+                                used_rows,
+                                max_cols,
+                                max_rows,
+                                bf.floor_index,
+                                max_cols,
+                                max_rows
+                            )],
+                            ascii_grid: String::new(),
+                        });
+                    }
                 }
             }
         }
@@ -1366,6 +1408,14 @@ pub fn compile_floorplan_blueprint(
             if st.to_floor_index == bf.floor_index {
                 floor_void_rects.push((s_idx, st.rect, Some(st)));
                 let rect = st.rect;
+                if (rect.x as usize + rect.w as usize) > cols
+                    || (rect.y as usize + rect.h as usize) > rows
+                {
+                    return Err(BlueprintCompileError::InvalidInput(format!(
+                        "stair void rect ({},{},{}x{}) exceeds grid {cols}x{rows} on {}",
+                        rect.x, rect.y, rect.w, rect.h, bf.name
+                    )));
+                }
                 for gy in rect.y..(rect.y + rect.h) {
                     for gx in rect.x..(rect.x + rect.w) {
                         let idx = gy as usize * cols + gx as usize;
@@ -1386,6 +1436,20 @@ pub fn compile_floorplan_blueprint(
         // FloorOnly 時の下階既存階段由来の吹抜
         for (idx_off, (tfi, rect)) in inherited_stairs_for_upper.iter().enumerate() {
             if *tfi == bf.floor_index {
+                if (rect.x as usize + rect.w as usize) > cols
+                    || (rect.y as usize + rect.h as usize) > rows
+                {
+                    let min_cols = rect.x as usize + rect.w as usize;
+                    let min_rows = rect.y as usize + rect.h as usize;
+                    return Err(BlueprintCompileError::ValidationFailed {
+                        rule_ids: vec!["STAIR-BOUNDS".to_string()],
+                        diagnostics: vec![format!(
+                            "下階既存階段の吹抜矩形 (x={}, y={}, w={}, h={}) がグリッド {cols}x{rows} の範囲外です。grid_cols >= {min_cols}, grid_rows >= {min_rows} を指定し、その範囲を空きセルにしてください。",
+                            rect.x, rect.y, rect.w, rect.h
+                        )],
+                        ascii_grid: String::new(),
+                    });
+                }
                 let v_id = 1000 + idx_off;
                 floor_void_rects.push((v_id, *rect, None));
                 for gy in rect.y..(rect.y + rect.h) {

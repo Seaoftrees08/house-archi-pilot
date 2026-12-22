@@ -1149,3 +1149,235 @@ async fn t_19b_15_orchestrator_halts_on_two_consecutive_identical_violations() {
     );
     assert!(mock.call_count() <= hap_ai::MAX_TOTAL_LLM_CALLS);
 }
+
+#[test]
+fn t_19b_16_partial_two_story_zoning_volume_uses_per_floor_occupied_span() {
+    let doc = setup_doc(ModuleGrid::Shaku910 {}, 0.0, 0);
+    let engine = PatchEngine::new(doc);
+
+    // 全体グリッドは 8x6。1F は 8x6、2F は 5x6 を占有する部分二階。
+    let f1 = BlueprintFloor {
+        floor_index: 1,
+        name: "1F".to_string(),
+        rooms: vec![
+            BlueprintRoom {
+                key: "EN".to_string(),
+                name: "玄関".to_string(),
+                kind: RoomKind::Entrance,
+                rects: vec![GridRect {
+                    x: 0,
+                    y: 0,
+                    w: 2,
+                    h: 2,
+                }],
+                ceiling_height_override: None,
+            },
+            BlueprintRoom {
+                key: "HL".to_string(),
+                name: "ホール".to_string(),
+                kind: RoomKind::Hallway,
+                rects: vec![GridRect {
+                    x: 0,
+                    y: 2,
+                    w: 2,
+                    h: 4,
+                }],
+                ceiling_height_override: None,
+            },
+            BlueprintRoom {
+                key: "LD".to_string(),
+                name: "LDK".to_string(),
+                kind: RoomKind::Living,
+                rects: vec![GridRect {
+                    x: 4,
+                    y: 0,
+                    w: 4,
+                    h: 6,
+                }],
+                ceiling_height_override: None,
+            },
+        ],
+        doors: vec![
+            BlueprintDoor {
+                from: "EN".to_string(),
+                to: "HL".to_string(),
+                prefer: DoorPreference::OpenPassage,
+            },
+            BlueprintDoor {
+                from: "HL".to_string(),
+                to: "LD".to_string(),
+                prefer: DoorPreference::Sliding,
+            },
+        ],
+        windows: vec![BlueprintWindow {
+            room: "LD".to_string(),
+            side: CardinalSide::South,
+            style: WindowStyle::SweepWindow,
+        }],
+    };
+    let f2 = BlueprintFloor {
+        floor_index: 2,
+        name: "2F".to_string(),
+        rooms: vec![
+            BlueprintRoom {
+                key: "HL2".to_string(),
+                name: "2Fホール".to_string(),
+                kind: RoomKind::Hallway,
+                rects: vec![GridRect {
+                    x: 0,
+                    y: 0,
+                    w: 2,
+                    h: 6,
+                }],
+                ceiling_height_override: None,
+            },
+            BlueprintRoom {
+                key: "BR".to_string(),
+                name: "主寝室".to_string(),
+                kind: RoomKind::Bedroom,
+                rects: vec![GridRect {
+                    x: 4,
+                    y: 0,
+                    w: 1,
+                    h: 6,
+                }],
+                ceiling_height_override: None,
+            },
+        ],
+        doors: vec![],
+        windows: vec![BlueprintWindow {
+            room: "BR".to_string(),
+            side: CardinalSide::South,
+            style: WindowStyle::StandardWindow,
+        }],
+    };
+    let bp = CompileFloorplanBlueprintArgs {
+        scope: BlueprintScope::FullBuilding,
+        subdivision: 1,
+        grid_cols: 8,
+        grid_rows: 6,
+        floors: vec![f1, f2],
+        stairs: vec![BlueprintStair {
+            rect: GridRect {
+                x: 2,
+                y: 0,
+                w: 2,
+                h: 6,
+            },
+            kind: StairKind::Straight,
+            from_floor_index: 1,
+            to_floor_index: 2,
+            entry_side_1f: CardinalSide::West,
+            exit_side_2f: CardinalSide::West,
+        }],
+        roof_kind: Some(RoofKind::Gable),
+        idempotency_key: "partial-2f-span".to_string(),
+        rationale: "部分二階実占有スパン検証".to_string(),
+    };
+
+    // 2F ZoningPlan 上限が 5x6 なら、全体グリッド 8x6 でも 2F 実占有 5x6 なので通過する
+    let zoning_ok = ZoningPlan {
+        entrance_side: CardinalSide::South,
+        daylight_rooms_side: CardinalSide::South,
+        stair_region: Some(ZoneRegion::Center),
+        wet_zone_region: ZoneRegion::NorthWest,
+        floor_volumes: vec![
+            FloorVolumePlan {
+                floor_index: 1,
+                cols: 8,
+                rows: 6,
+                is_partial_upper_floor: false,
+                hallway_hub_connected_rooms: vec![],
+            },
+            FloorVolumePlan {
+                floor_index: 2,
+                cols: 5,
+                rows: 6,
+                is_partial_upper_floor: true,
+                hallway_hub_connected_rooms: vec!["主寝室".to_string()],
+            },
+        ],
+        acoustic_buffer_strategy: "階段緩衝".to_string(),
+        rationale: "部分二階テスト".to_string(),
+    };
+    // 2F の BR 幅が 1P だと PLAN-005B になるため、ZONING-VOLUME 自体を通過したことを確認
+    match compile_floorplan_blueprint(&engine, &bp, Some(&zoning_ok), &bp_val_cfg()) {
+        Ok(_) => {}
+        Err(BlueprintCompileError::ValidationFailed { rule_ids, .. }) => {
+            assert!(
+                !rule_ids.iter().any(|r| r == "ZONING-VOLUME"),
+                "partial 2F (5x6 inside 8x6 grid) must NOT fail ZONING-VOLUME, got {rule_ids:?}"
+            );
+        }
+        Err(other) => panic!("unexpected error: {other}"),
+    }
+
+    // 2F ZoningPlan 上限が 4x6 なら実占有 5x6 を超過するため ZONING-VOLUME で拒否される
+    let mut zoning_small = zoning_ok;
+    zoning_small.floor_volumes[1].cols = 4;
+    let err = compile_floorplan_blueprint(&engine, &bp, Some(&zoning_small), &bp_val_cfg())
+        .expect_err("2F spanning 5x6 must fail when zoning allows 4x6");
+    match err {
+        BlueprintCompileError::ValidationFailed { rule_ids, .. } => {
+            assert!(
+                rule_ids.iter().any(|r| r == "ZONING-VOLUME"),
+                "expected ZONING-VOLUME, got {rule_ids:?}"
+            );
+        }
+        other => panic!("expected ValidationFailed ZONING-VOLUME, got {other}"),
+    }
+}
+
+#[test]
+fn t_19b_17_floor_only_inherited_stair_out_of_grid_returns_error_not_panic() {
+    let doc = hap_model::fixtures::sample_two_story_house();
+    let f2_id = doc
+        .building
+        .floors
+        .iter()
+        .find(|f| f.floor_index == 2)
+        .unwrap()
+        .id;
+    let engine = PatchEngine::new(doc);
+
+    // sample_two_story_house の 1F 階段は grid x=2..4, y=2..3。2x2 グリッドでは範囲外。
+    let bp = CompileFloorplanBlueprintArgs {
+        scope: BlueprintScope::FloorOnly { floor_id: f2_id },
+        subdivision: 1,
+        grid_cols: 2,
+        grid_rows: 2,
+        floors: vec![BlueprintFloor {
+            floor_index: 2,
+            name: "2F".to_string(),
+            rooms: vec![BlueprintRoom {
+                key: "HL2".to_string(),
+                name: "2F廊下".to_string(),
+                kind: RoomKind::Hallway,
+                rects: vec![GridRect {
+                    x: 0,
+                    y: 0,
+                    w: 2,
+                    h: 2,
+                }],
+                ceiling_height_override: None,
+            }],
+            doors: vec![],
+            windows: vec![],
+        }],
+        stairs: vec![],
+        roof_kind: None,
+        idempotency_key: "stair-bounds".to_string(),
+        rationale: "範囲外階段吹抜の非パニック確認".to_string(),
+    };
+    let err = compile_floorplan_blueprint(&engine, &bp, None, &bp_val_cfg())
+        .expect_err("out-of-bounds inherited stair must return ValidationFailed, not panic");
+    match err {
+        BlueprintCompileError::ValidationFailed { rule_ids, .. } => {
+            assert!(
+                rule_ids.iter().any(|r| r == "STAIR-BOUNDS"),
+                "expected STAIR-BOUNDS, got {rule_ids:?}"
+            );
+        }
+        other => panic!("expected ValidationFailed STAIR-BOUNDS, got {other}"),
+    }
+}

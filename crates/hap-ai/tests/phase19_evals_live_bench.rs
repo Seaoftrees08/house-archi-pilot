@@ -325,6 +325,7 @@ fn build_live_provider(
     };
     let store = Arc::new(InMemoryCredentialStore::default());
     let secret_ref = store.insert("eval_key", api_key);
+    let timeout_secs = parse_timeout_secs(dotenv);
     let profile = ProviderProfile {
         id: format!("eval-{provider_str}"),
         display_name: format!("Eval {provider_str}"),
@@ -334,7 +335,7 @@ fn build_live_provider(
         cli_command: None,
         cli_args: Vec::new(),
         secret_ref: Some(secret_ref),
-        timeout_secs: 120,
+        timeout_secs,
     };
     let provider = ProviderFactory::build(&profile, store.clone()).expect("build live provider");
     (provider, provider_str, model, store)
@@ -401,6 +402,21 @@ fn parse_interval_secs(dotenv: &BTreeMap<String, String>) -> u64 {
     trimmed.parse::<u64>().unwrap_or_else(|_| {
         panic!("invalid HAP_EVAL_INTERVAL_SECS: {raw} (expected non-negative integer seconds)")
     })
+}
+
+fn parse_timeout_secs(dotenv: &BTreeMap<String, String>) -> u64 {
+    let Some(raw) = resolve_env("HAP_EVAL_TIMEOUT_SECS", dotenv) else {
+        return 180;
+    };
+    let trimmed = raw.trim();
+    let val = trimmed.parse::<u64>().unwrap_or_else(|_| {
+        panic!("invalid HAP_EVAL_TIMEOUT_SECS: {raw} (expected integer seconds >= 10)")
+    });
+    assert!(
+        val >= 10,
+        "invalid HAP_EVAL_TIMEOUT_SECS: {val} (expected >= 10)"
+    );
+    val
 }
 
 fn parse_case_filter(dotenv: &BTreeMap<String, String>) -> Option<BTreeSet<String>> {

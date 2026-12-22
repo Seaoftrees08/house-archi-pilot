@@ -708,23 +708,18 @@ pub fn tool_definitions_for_mode(mode: AiToolMode) -> Vec<ToolDefinition> {
         AiToolMode::DesignRouter => vec![
             ToolDefinition {
                 name: "calculate_area_budget",
-                description: "Stage 1: Calculate deterministic area budgets, site approach/daylight sides, and recommended building grid sizes for a new floorplan or full-floor redesign.",
+                description: "Stage 1: Calculate deterministic area budgets, site approach/daylight sides, and recommended building grid sizes for a new floorplan, full redesign, OR redesigning an entire unlocked floor (e.g. redesigning 2F while 1F is locked).",
                 parameters: calculate_area_budget_parameters_schema(),
             },
             ToolDefinition {
                 name: "propose_layout_patch",
-                description: "Propose targeted incremental patches (e.g. adding a window, renaming a room, editing a locked floor) on an existing floorplan.",
+                description: "Propose small targeted incremental patches (e.g. adding a window/door, renaming a room, minor edit on an existing floor) — do NOT use for redesigning a whole floor.",
                 parameters: propose_layout_patch_parameters_schema(),
             },
             ToolDefinition {
                 name: "ask_user_questions",
                 description: "Ask the user structured multiple-choice questions to clarify floorplan requirements.",
                 parameters: ask_user_questions_parameters_schema(),
-            },
-            ToolDefinition {
-                name: "plan_layout_steps",
-                description: "Legacy multi-step sequential layout plan tool (prefer calculate_area_budget for new designs).",
-                parameters: plan_layout_steps_parameters_schema(),
             },
         ],
         AiToolMode::Stage2Zoning => vec![ToolDefinition {
