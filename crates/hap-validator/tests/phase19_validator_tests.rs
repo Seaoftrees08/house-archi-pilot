@@ -731,3 +731,74 @@ fn t_19v_16_struct003_interior_stair_and_sample_two_story_house() {
         boxed_rep.diagnostics
     );
 }
+
+#[test]
+fn t_19v_17_plan003_allows_bedroom_attached_closet_and_balcony_but_blocks_walkthrough() {
+    // 1. ホール -> 子ども室1 -> 子ども室1CL(Storage) / バルコニー(Balcony) は PLAN-003 エラー 0 件
+    let mut f2_ok = make_floor(2, "2F");
+    f2_ok
+        .rooms
+        .push(make_room("ホール", RoomKind::Hallway, rect(0, 0, 2, 2)));
+    f2_ok
+        .rooms
+        .push(make_room("子ども室1", RoomKind::Bedroom, rect(2, 0, 5, 3)));
+    f2_ok.rooms.push(make_room(
+        "子ども室1CL",
+        RoomKind::Storage,
+        rect(5, 0, 6, 2),
+    ));
+    f2_ok
+        .rooms
+        .push(make_room("バルコニー", RoomKind::Balcony, rect(2, 3, 5, 4)));
+    let w_h_c = make_wall(2, 0, 2, 2, WallRole::InteriorPartition, false);
+    let w_c_cl = make_wall(5, 0, 5, 2, WallRole::InteriorPartition, false);
+    let w_c_bal = make_wall(2, 3, 5, 3, WallRole::Exterior, true);
+    let w_h_c_id = w_h_c.id;
+    let w_c_cl_id = w_c_cl.id;
+    let w_c_bal_id = w_c_bal.id;
+    f2_ok.walls.extend([w_h_c, w_c_cl, w_c_bal]);
+    f2_ok.openings.push(make_door(w_h_c_id, 200, 780));
+    f2_ok.openings.push(make_door(w_c_cl_id, 200, 780));
+    f2_ok.openings.push(make_door(w_c_bal_id, 200, 780));
+
+    let doc_ok = base_single_floor_doc(f2_ok.clone());
+    let rep_ok = validate_document(&doc_ok, &blueprint_cfg());
+    let p3_ok: Vec<_> = rep_ok
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule_id == "PLAN-003" && d.severity == Severity::Error)
+        .collect();
+    assert!(
+        p3_ok.is_empty(),
+        "bedroom-attached closet and balcony should pass PLAN-003, got {:?}",
+        p3_ok
+    );
+
+    // 2. 子ども室1 -> 部屋2(Bedroom) の通り抜けは引き続き PLAN-003 エラーになること
+    let mut f2_bad = f2_ok;
+    f2_bad
+        .rooms
+        .push(make_room("部屋2", RoomKind::Bedroom, rect(5, 2, 7, 4)));
+    let w_c_b2 = make_wall(5, 2, 5, 3, WallRole::InteriorPartition, false);
+    let w_c_b2_id = w_c_b2.id;
+    f2_bad.walls.push(w_c_b2);
+    f2_bad.openings.push(make_door(w_c_b2_id, 50, 780));
+
+    let doc_bad = base_single_floor_doc(f2_bad);
+    let rep_bad = validate_document(&doc_bad, &blueprint_cfg());
+    let p3_bad = rep_bad
+        .diagnostics
+        .iter()
+        .find(|d| d.rule_id == "PLAN-003" && d.severity == Severity::Error)
+        .expect("walkthrough bedroom must still trigger PLAN-003");
+    assert!(
+        p3_bad.message.contains("部屋2"),
+        "expected 部屋2 in message, got {}",
+        p3_bad.message
+    );
+    assert!(
+        !p3_bad.message.contains("子ども室1CL") && !p3_bad.message.contains("バルコニー"),
+        "closet and balcony must remain reachable, got {}",
+        p3_bad.message
+    );
+}

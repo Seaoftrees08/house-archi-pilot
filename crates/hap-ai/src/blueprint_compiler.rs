@@ -2066,12 +2066,7 @@ pub fn compile_floorplan_blueprint(
                         stair_id: s.id,
                     });
                 }
-                for c in &f.columns {
-                    ops.push(PatchOp::RemoveColumn {
-                        floor_id: f.id,
-                        column_id: c.id,
-                    });
-                }
+                // FloorOnly では既存の柱（特にロック済み隣接階と対になる通し柱）を保持する
                 for w in &f.walls {
                     ops.push(PatchOp::RemoveWall {
                         floor_id: f.id,
@@ -2143,49 +2138,151 @@ pub fn compile_floorplan_blueprint(
         operations: ops,
     };
 
-    // ValidationProfile::BlueprintFull で厳格 Fail-Closed 検証
-    let mut check_engine = engine.clone();
-    check_engine.set_validation_config(ValidationConfig {
+    let full_cfg = ValidationConfig {
         profile: ValidationProfile::BlueprintFull,
         ..validation_config.clone()
-    });
-    match check_engine.dry_run_with_profile(&batch, ValidationProfile::BlueprintFull) {
-        Ok(report) => {
-            let mut summary = String::new();
-            for cf in &compiled_floors {
-                summary.push_str(&cf.ascii);
+    };
+    let mut check_engine = engine.clone();
+    match &args.scope {
+        BlueprintScope::FullBuilding => {
+            check_engine.set_validation_config(full_cfg);
+            match check_engine.dry_run_with_profile(&batch, ValidationProfile::BlueprintFull) {
+                Ok(report) => {
+                    let mut summary = String::new();
+                    for cf in &compiled_floors {
+                        summary.push_str(&cf.ascii);
+                    }
+                    Ok(BlueprintCompileOutput {
+                        batch,
+                        report,
+                        ascii_summary: summary,
+                        total_hinged_or_converted_doors: total_doors,
+                        corner_hugged_doors: hugged_doors,
+                    })
+                }
+                Err(EngineError::ValidationFailed(rep)) => {
+                    let mut rids = Vec::new();
+                    let mut msgs = Vec::new();
+                    for d in rep
+                        .diagnostics
+                        .iter()
+                        .filter(|d| d.severity == Severity::Error)
+                    {
+                        if !rids.contains(&d.rule_id) {
+                            rids.push(d.rule_id.clone());
+                        }
+                        msgs.push(format!("[{}] {}", d.rule_id, d.message));
+                    }
+                    Err(BlueprintCompileError::ValidationFailed {
+                        rule_ids: rids,
+                        diagnostics: msgs,
+                        ascii_grid: all_ascii,
+                    })
+                }
+                Err(other) => Err(BlueprintCompileError::ValidationFailed {
+                    rule_ids: vec!["ENGINE-ERROR".to_string()],
+                    diagnostics: vec![other.to_string()],
+                    ascii_grid: all_ascii,
+                }),
             }
-            Ok(BlueprintCompileOutput {
-                batch,
-                report,
-                ascii_summary: summary,
-                total_hinged_or_converted_doors: total_doors,
-                corner_hugged_doors: hugged_doors,
-            })
         }
-        Err(EngineError::ValidationFailed(rep)) => {
-            let mut rids = Vec::new();
-            let mut msgs = Vec::new();
-            for d in rep
+        BlueprintScope::FloorOnly { floor_id } => {
+            // 未変更の他階にパッチ前から存在していた PLAN-* エラーのみ記録する
+            let before_rep = hap_validator::validate_document(doc, &full_cfg);
+            let preexisting_other_floor_plan_errors: BTreeSet<(String, FloorId, Vec<String>)> =
+                before_rep
+                    .diagnostics
+                    .into_iter()
+                    .filter(|d| {
+                        d.severity == Severity::Error
+                            && d.rule_id.starts_with("PLAN-")
+                            && d.floor_id.is_some_and(|fid| fid != *floor_id)
+                    })
+                    .filter_map(|d| d.floor_id.map(|fid| (d.rule_id, fid, d.target_ids)))
+                    .collect();
+
+            check_engine.set_validation_config(ValidationConfig {
+                profile: ValidationProfile::CoreGeometryOnly,
+                ..validation_config.clone()
+            });
+            if let Err(err) =
+                check_engine.apply_with_profile(&batch, ValidationProfile::CoreGeometryOnly)
+            {
+                return match err {
+                    EngineError::ValidationFailed(rep) => {
+                        let mut rids = Vec::new();
+                        let mut msgs = Vec::new();
+                        for d in rep
+                            .diagnostics
+                            .iter()
+                            .filter(|d| d.severity == Severity::Error)
+                        {
+                            if !rids.contains(&d.rule_id) {
+                                rids.push(d.rule_id.clone());
+                            }
+                            msgs.push(format!("[{}] {}", d.rule_id, d.message));
+                        }
+                        Err(BlueprintCompileError::ValidationFailed {
+                            rule_ids: rids,
+                            diagnostics: msgs,
+                            ascii_grid: all_ascii,
+                        })
+                    }
+                    other => Err(BlueprintCompileError::ValidationFailed {
+                        rule_ids: vec!["ENGINE-ERROR".to_string()],
+                        diagnostics: vec![other.to_string()],
+                        ascii_grid: all_ascii,
+                    }),
+                };
+            }
+
+            let mut report = hap_validator::validate_document(check_engine.document(), &full_cfg);
+            for d in &mut report.diagnostics {
+                if d.severity == Severity::Error
+                    && d.rule_id.starts_with("PLAN-")
+                    && let Some(fid) = d.floor_id
+                    && fid != *floor_id
+                    && preexisting_other_floor_plan_errors.contains(&(
+                        d.rule_id.clone(),
+                        fid,
+                        d.target_ids.clone(),
+                    ))
+                {
+                    d.severity = Severity::Warning;
+                }
+            }
+            let remaining_errors: Vec<_> = report
                 .diagnostics
                 .iter()
                 .filter(|d| d.severity == Severity::Error)
-            {
-                if !rids.contains(&d.rule_id) {
-                    rids.push(d.rule_id.clone());
+                .collect();
+            if !remaining_errors.is_empty() {
+                let mut rids = Vec::new();
+                let mut msgs = Vec::new();
+                for d in remaining_errors {
+                    if !rids.contains(&d.rule_id) {
+                        rids.push(d.rule_id.clone());
+                    }
+                    msgs.push(format!("[{}] {}", d.rule_id, d.message));
                 }
-                msgs.push(format!("[{}] {}", d.rule_id, d.message));
+                Err(BlueprintCompileError::ValidationFailed {
+                    rule_ids: rids,
+                    diagnostics: msgs,
+                    ascii_grid: all_ascii,
+                })
+            } else {
+                let mut summary = String::new();
+                for cf in &compiled_floors {
+                    summary.push_str(&cf.ascii);
+                }
+                Ok(BlueprintCompileOutput {
+                    batch,
+                    report,
+                    ascii_summary: summary,
+                    total_hinged_or_converted_doors: total_doors,
+                    corner_hugged_doors: hugged_doors,
+                })
             }
-            Err(BlueprintCompileError::ValidationFailed {
-                rule_ids: rids,
-                diagnostics: msgs,
-                ascii_grid: all_ascii,
-            })
         }
-        Err(other) => Err(BlueprintCompileError::ValidationFailed {
-            rule_ids: vec!["ENGINE-ERROR".to_string()],
-            diagnostics: vec![other.to_string()],
-            ascii_grid: all_ascii,
-        }),
     }
 }

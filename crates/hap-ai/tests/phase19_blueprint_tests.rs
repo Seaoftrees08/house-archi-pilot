@@ -1381,3 +1381,139 @@ fn t_19b_17_floor_only_inherited_stair_out_of_grid_returns_error_not_panic() {
         other => panic!("expected ValidationFailed STAIR-BOUNDS, got {other}"),
     }
 }
+
+#[test]
+fn t_19b_18_floor_only_preserves_columns_and_ignores_untouched_locked_1f_preexisting_plan_errors() {
+    let doc = hap_model::fixtures::sample_two_story_house();
+    let f1_id = doc.building.floors[0].id;
+    let f2_id = doc.building.floors[1].id;
+    let f1_before = doc.building.floors[0].clone();
+    let f2_cols_before = doc.building.floors[1].columns.len();
+    assert_eq!(f2_cols_before, 4);
+
+    let mut engine = PatchEngine::new(doc);
+    engine
+        .apply(&PatchBatch {
+            idempotency_key: "lock-f1-e05".to_string(),
+            source: ChangeSource::Human,
+            description: "lock 1F".to_string(),
+            operations: vec![PatchOp::SetLock {
+                target: LockTarget::Floor(f1_id),
+                locked: true,
+            }],
+        })
+        .unwrap();
+
+    // sample_two_story_house の 1F は 10x8、階段は (x=2..4, y=2..3)。
+    // 2F は階段吹抜矩形を空けたまま 10x8 を隙間なく埋める有効な再設計案。
+    let bp = CompileFloorplanBlueprintArgs {
+        scope: BlueprintScope::FloorOnly { floor_id: f2_id },
+        subdivision: 1,
+        grid_cols: 10,
+        grid_rows: 8,
+        floors: vec![BlueprintFloor {
+            floor_index: 2,
+            name: "2F".to_string(),
+            rooms: vec![
+                BlueprintRoom {
+                    key: "HL2".to_string(),
+                    name: "2Fホール".to_string(),
+                    kind: RoomKind::Hallway,
+                    rects: vec![
+                        GridRect {
+                            x: 0,
+                            y: 0,
+                            w: 4,
+                            h: 2,
+                        },
+                        GridRect {
+                            x: 0,
+                            y: 2,
+                            w: 2,
+                            h: 2,
+                        },
+                    ],
+                    ceiling_height_override: None,
+                },
+                BlueprintRoom {
+                    key: "BR1".to_string(),
+                    name: "洋室1".to_string(),
+                    kind: RoomKind::Bedroom,
+                    rects: vec![
+                        GridRect {
+                            x: 0,
+                            y: 4,
+                            w: 4,
+                            h: 4,
+                        },
+                        GridRect {
+                            x: 2,
+                            y: 3,
+                            w: 2,
+                            h: 1,
+                        },
+                    ],
+                    ceiling_height_override: None,
+                },
+                BlueprintRoom {
+                    key: "BR2".to_string(),
+                    name: "主寝室".to_string(),
+                    kind: RoomKind::Bedroom,
+                    rects: vec![GridRect {
+                        x: 4,
+                        y: 0,
+                        w: 6,
+                        h: 8,
+                    }],
+                    ceiling_height_override: None,
+                },
+            ],
+            doors: vec![
+                BlueprintDoor {
+                    from: "HL2".to_string(),
+                    to: "BR1".to_string(),
+                    prefer: DoorPreference::Hinged,
+                },
+                BlueprintDoor {
+                    from: "HL2".to_string(),
+                    to: "BR2".to_string(),
+                    prefer: DoorPreference::Hinged,
+                },
+            ],
+            windows: vec![
+                BlueprintWindow {
+                    room: "BR1".to_string(),
+                    side: CardinalSide::North,
+                    style: WindowStyle::StandardWindow,
+                },
+                BlueprintWindow {
+                    room: "BR2".to_string(),
+                    side: CardinalSide::South,
+                    style: WindowStyle::StandardWindow,
+                },
+            ],
+        }],
+        stairs: vec![],
+        roof_kind: None,
+        idempotency_key: "f2-floor-only-e05".to_string(),
+        rationale: "1Fロック維持・2F通し柱保持の検証".to_string(),
+    };
+
+    let out = compile_floorplan_blueprint(&engine, &bp, None, &bp_val_cfg())
+        .expect("FloorOnly 2F redesign must preserve columns and ignore untouched locked 1F pre-existing PLAN-003");
+    engine
+        .apply_with_profile(&out.batch, ValidationProfile::IncrementalPatch)
+        .expect("IncrementalPatch apply must succeed");
+
+    let f1_after = &engine.document().building.floors[0];
+    let f2_after = &engine.document().building.floors[1];
+    assert_eq!(
+        f1_after, &f1_before,
+        "locked 1F must be bit-for-bit unchanged"
+    );
+    assert_eq!(
+        f2_after.columns.len(),
+        f2_cols_before,
+        "2F through-columns must be preserved on FloorOnly redesign"
+    );
+}

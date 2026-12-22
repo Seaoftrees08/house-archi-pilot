@@ -741,6 +741,20 @@ fn evaluate_floor_connectivity(
         q.push_back(root);
         while let Some(cur) = q.pop_front() {
             let cur_kind = non_void_rooms[cur].kind;
+            if floor.floor_index >= 2 && cur_kind == RoomKind::Bedroom {
+                // 2F以上の個室は通り抜け不可だが、直結する付属収納（CL/WIC）やバルコニーのみ到達可とする
+                for &next in &adj[cur] {
+                    if !visited[next]
+                        && matches!(
+                            non_void_rooms[next].kind,
+                            RoomKind::Storage | RoomKind::Balcony
+                        )
+                    {
+                        visited[next] = true;
+                    }
+                }
+                continue;
+            }
             let can_transit = if floor.floor_index >= 2 {
                 matches!(
                     cur_kind,

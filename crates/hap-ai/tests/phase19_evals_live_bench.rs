@@ -68,27 +68,61 @@ pub struct EvalSuiteSummary {
     pub model: String,
     pub thinking_effort: String,
     pub interval_secs: u64,
+    pub parallel: bool,
     pub total_cases: usize,
     pub passed_cases: usize,
     pub pass_rate_pct: f64,
     pub cases: Vec<EvalCaseMetrics>,
 }
 
-struct InstrumentedPacedProvider {
+struct PacedGate {
     inner: Arc<dyn LlmProvider>,
     min_interval: Duration,
     secrets: Vec<String>,
     last_started: tokio::sync::Mutex<Option<Instant>>,
-    spans: Mutex<Vec<EvalCallSpan>>,
 }
 
-impl InstrumentedPacedProvider {
+impl PacedGate {
     fn new(inner: Arc<dyn LlmProvider>, min_interval: Duration, secrets: Vec<String>) -> Self {
         Self {
             inner,
             min_interval,
             secrets,
             last_started: tokio::sync::Mutex::new(None),
+        }
+    }
+
+    async fn acquire_pace_slot(&self) -> u64 {
+        if self.min_interval.is_zero() {
+            return 0;
+        }
+        let mut last_guard = self.last_started.lock().await;
+        let mut wait_ms = 0;
+        if let Some(prev) = *last_guard {
+            let elapsed = prev.elapsed();
+            if elapsed < self.min_interval {
+                let sleep_dur = self.min_interval - elapsed;
+                let wait_t0 = Instant::now();
+                tokio::time::sleep(sleep_dur).await;
+                wait_ms = wait_t0.elapsed().as_millis() as u64;
+            }
+        }
+        *last_guard = Some(Instant::now());
+        wait_ms
+    }
+}
+
+struct CaseInstrumentedProvider {
+    gate: Arc<PacedGate>,
+    case_id: String,
+    spans: Mutex<Vec<EvalCallSpan>>,
+}
+
+impl CaseInstrumentedProvider {
+    fn new(gate: Arc<PacedGate>, case_id: String) -> Self {
+        Self {
+            gate,
+            case_id,
             spans: Mutex::new(Vec::new()),
         }
     }
@@ -100,31 +134,17 @@ impl InstrumentedPacedProvider {
 }
 
 #[async_trait]
-impl LlmProvider for InstrumentedPacedProvider {
+impl LlmProvider for CaseInstrumentedProvider {
     fn provider_id(&self) -> &str {
-        self.inner.provider_id()
+        self.gate.inner.provider_id()
     }
 
     fn is_local(&self) -> bool {
-        self.inner.is_local()
+        self.gate.inner.is_local()
     }
 
     async fn generate(&self, request: LlmRequest) -> Result<LlmResponse, AiProviderError> {
-        let mut wait_ms: u64 = 0;
-        if !self.min_interval.is_zero() {
-            let mut last_guard = self.last_started.lock().await;
-            if let Some(prev) = *last_guard {
-                let elapsed = prev.elapsed();
-                if elapsed < self.min_interval {
-                    let sleep_dur = self.min_interval - elapsed;
-                    let wait_t0 = Instant::now();
-                    tokio::time::sleep(sleep_dur).await;
-                    wait_ms = wait_t0.elapsed().as_millis() as u64;
-                }
-            }
-            *last_guard = Some(Instant::now());
-            drop(last_guard);
-        }
+        let wait_ms = self.gate.acquire_pace_slot().await;
 
         let tool_mode = format!("{:?}", request.tool_mode);
         let attempt = request.attempt;
@@ -134,7 +154,7 @@ impl LlmProvider for InstrumentedPacedProvider {
             + request.feedback_diagnostics.as_deref().map_or(0, str::len);
 
         let api_t0 = Instant::now();
-        let res = self.inner.generate(request).await;
+        let res = self.gate.inner.generate(request).await;
         let api_ms = api_t0.elapsed().as_millis() as u64;
 
         let (input_tokens, output_tokens, returned_tools, error, out_label) = match &res {
@@ -154,7 +174,7 @@ impl LlmProvider for InstrumentedPacedProvider {
                 )
             }
             Err(err) => {
-                let safe = sanitize_secrets(&err.to_string(), &self.secrets);
+                let safe = sanitize_secrets(&err.to_string(), &self.gate.secrets);
                 let msg = truncate_chars(&safe, 200);
                 let label = format!("ERR: {}", compact_single_line(&msg, 48));
                 (0, 0, Vec::new(), Some(msg), label)
@@ -180,7 +200,8 @@ impl LlmProvider for InstrumentedPacedProvider {
         };
 
         eprintln!(
-            "  [call #{seq}] mode={tool_mode} attempt={attempt} wait={wait_ms}ms api={api_ms}ms chars={prompt_chars} tok={input_tokens}/{output_tokens} out={out_label}"
+            "  [{} call #{seq}] mode={tool_mode} attempt={attempt} wait={wait_ms}ms api={api_ms}ms chars={prompt_chars} tok={input_tokens}/{output_tokens} out={out_label}",
+            self.case_id
         );
         res
     }
@@ -419,6 +440,17 @@ fn parse_timeout_secs(dotenv: &BTreeMap<String, String>) -> u64 {
     val
 }
 
+fn parse_parallel(dotenv: &BTreeMap<String, String>) -> bool {
+    let Some(raw) = resolve_env("HAP_EVAL_PARALLEL", dotenv) else {
+        return false;
+    };
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => true,
+        "false" | "0" | "no" | "off" => false,
+        other => panic!("invalid HAP_EVAL_PARALLEL: {other} (valid: true | false)"),
+    }
+}
+
 fn parse_case_filter(dotenv: &BTreeMap<String, String>) -> Option<BTreeSet<String>> {
     let raw = resolve_env("HAP_EVAL_CASES", dotenv)?;
     let set: BTreeSet<String> = raw
@@ -454,11 +486,12 @@ fn compact_single_line(input: &str, max_chars: usize) -> String {
 
 fn print_markdown_summary(summary: &EvalSuiteSummary) {
     println!(
-        "\n### Eval Summary (`{}` / `{}` / thinking=`{}` / interval=`{}s`): {}/{} ({:.1}%)",
+        "\n### Eval Summary (`{}` / `{}` / thinking=`{}` / interval=`{}s` / parallel=`{}`): {}/{} ({:.1}%)",
         summary.provider,
         summary.model,
         summary.thinking_effort,
         summary.interval_secs,
+        summary.parallel,
         summary.passed_cases,
         summary.total_cases,
         summary.pass_rate_pct
@@ -495,6 +528,138 @@ fn print_markdown_summary(summary: &EvalSuiteSummary) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn run_single_eval_case(
+    idx: usize,
+    total_cases: usize,
+    id: &'static str,
+    mut engine: PatchEngine,
+    prompt: &'static str,
+    check_lock: bool,
+    store: Arc<InMemoryCredentialStore>,
+    model_name: String,
+    thinking_effort: ThinkingEffort,
+    gate: Arc<PacedGate>,
+) -> EvalCaseMetrics {
+    eprintln!("[eval {}/{}] {} running ...", idx + 1, total_cases, id);
+    let before_f1 = engine.document().building.floors[0].clone();
+    let mut orch = AiOrchestrator::new(store);
+    let input = orch.prepare_detached_run_with_history_and_effort(
+        &engine,
+        &model_name,
+        prompt,
+        Vec::new(),
+        thinking_effort,
+    );
+    let case_provider = CaseInstrumentedProvider::new(gate.clone(), id.to_string());
+    let (_tx, rx) = tokio::sync::watch::channel(false);
+    let t0 = Instant::now();
+    let outcome = execute_detached_ai(&input, &case_provider, rx).await;
+    let latency_ms = t0.elapsed().as_millis() as u64;
+    let call_spans = case_provider.take_case_spans();
+    let api_ms: u64 = call_spans.iter().map(|s| s.api_ms).sum();
+    let wait_ms: u64 = call_spans.iter().map(|s| s.wait_ms).sum();
+    let input_tokens: u64 = call_spans.iter().map(|s| s.input_tokens).sum();
+    let output_tokens: u64 = call_spans.iter().map(|s| s.output_tokens).sum();
+
+    let mut internal_void_m2: f64 = 0.0;
+    let mut max_hallway_ratio_pct: f64 = 0.0;
+    let mut unreachable_rooms = 0;
+    let mut quality_score = None;
+    let mut lock_preserved = true;
+    let mut diagnostics_summary = None;
+
+    let passed = match &outcome.next_state {
+        AiWorkflowState::WaitingForApproval(p) => {
+            match engine.apply_with_profile(&p.batch, ValidationProfile::IncrementalPatch) {
+                Ok(_) => {
+                    if check_lock {
+                        lock_preserved = engine.document().building.floors[0] == before_f1;
+                    }
+                    let cfg = ValidationConfig {
+                        profile: ValidationProfile::BlueprintFull,
+                        ..ValidationConfig::default()
+                    };
+                    let metrics = analyze_plan_metrics(engine.document(), &cfg);
+                    for fm in metrics.floors.values() {
+                        internal_void_m2 += fm.internal_void_area_mm2 as f64 / 1_000_000.0;
+                        max_hallway_ratio_pct =
+                            max_hallway_ratio_pct.max(fm.hallway_ratio_pct_x100 as f64 / 100.0);
+                        unreachable_rooms += fm.unreachable_room_ids.len();
+                    }
+                    let rep = validate_document(engine.document(), &cfg);
+                    quality_score = Some(score_floorplan_quality(engine.document(), &rep).total);
+                    if !lock_preserved {
+                        diagnostics_summary = Some("lock violation detected".to_string());
+                    }
+                    lock_preserved
+                }
+                Err(err) => {
+                    let safe = sanitize_secrets(&err.to_string(), &gate.secrets);
+                    diagnostics_summary = Some(truncate_chars(&safe, 400));
+                    false
+                }
+            }
+        }
+        AiWorkflowState::Escalated {
+            reason,
+            diagnostics,
+            ..
+        } => {
+            let raw = if diagnostics.is_empty() {
+                reason.clone()
+            } else {
+                format!("{reason} | {}", diagnostics.join(" / "))
+            };
+            diagnostics_summary = Some(truncate_chars(&sanitize_secrets(&raw, &gate.secrets), 400));
+            let is_provider_err = outcome.trace.stop_reason.starts_with("provider_error")
+                || outcome.trace.stop_reason == "cancelled_by_user";
+            id == "E-06" && !is_provider_err
+        }
+        AiWorkflowState::Idle => id == "E-06" || id == "E-08",
+        _ => false,
+    };
+
+    let stop_reason = sanitize_secrets(&outcome.trace.stop_reason, &gate.secrets);
+    let llm_calls = call_spans.len();
+    let retries = outcome.trace.retry_count;
+    eprintln!(
+        "[eval {}/{}] {} -> {} (stop={}, calls={}, retries={}, {}ms, api={}ms, wait={}ms, tok={}/{})",
+        idx + 1,
+        total_cases,
+        id,
+        if passed { "PASS" } else { "FAIL" },
+        compact_single_line(&stop_reason, 48),
+        llm_calls,
+        retries,
+        latency_ms,
+        api_ms,
+        wait_ms,
+        input_tokens,
+        output_tokens
+    );
+
+    EvalCaseMetrics {
+        case_id: id.to_string(),
+        passed,
+        stop_reason,
+        internal_void_m2,
+        max_hallway_ratio_pct,
+        unreachable_rooms,
+        lock_preserved,
+        quality_score,
+        llm_calls,
+        retries,
+        latency_ms,
+        api_ms,
+        wait_ms,
+        input_tokens,
+        output_tokens,
+        call_spans,
+        diagnostics_summary,
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires live BYOK provider credentials"]
 async fn eval_l2_live_benchmark_8_cases() {
@@ -502,13 +667,14 @@ async fn eval_l2_live_benchmark_8_cases() {
     let case_filter = parse_case_filter(&dotenv);
     let (thinking_effort, thinking_label) = parse_thinking_effort(&dotenv);
     let interval_secs = parse_interval_secs(&dotenv);
+    let parallel = parse_parallel(&dotenv);
     let (provider, provider_name, model_name, store) = build_live_provider(&dotenv, &ws_root);
     let secrets = store.all_secret_values();
-    let paced_provider = InstrumentedPacedProvider::new(
+    let gate = Arc::new(PacedGate::new(
         provider,
         Duration::from_secs(interval_secs),
-        secrets.clone(),
-    );
+        secrets,
+    ));
 
     // E-05 用: 1F ロック済み 2 階建て
     let mut e05_engine = PatchEngine::new(sample_two_story_house());
@@ -616,125 +782,47 @@ async fn eval_l2_live_benchmark_8_cases() {
     );
 
     let total_cases = cases.len();
-    let mut results = Vec::new();
-    for (idx, (id, mut engine, prompt, check_lock)) in cases.into_iter().enumerate() {
-        eprintln!("[eval {}/{}] {} running ...", idx + 1, total_cases, id);
-        let before_f1 = engine.document().building.floors[0].clone();
-        let mut orch = AiOrchestrator::new(store.clone());
-        let input = orch.prepare_detached_run_with_history_and_effort(
-            &engine,
-            &model_name,
-            prompt,
-            Vec::new(),
-            thinking_effort,
-        );
-        let (_tx, rx) = tokio::sync::watch::channel(false);
-        let t0 = Instant::now();
-        let outcome = execute_detached_ai(&input, &paced_provider, rx).await;
-        let latency_ms = t0.elapsed().as_millis() as u64;
-        let call_spans = paced_provider.take_case_spans();
-        let api_ms: u64 = call_spans.iter().map(|s| s.api_ms).sum();
-        let wait_ms: u64 = call_spans.iter().map(|s| s.wait_ms).sum();
-        let input_tokens: u64 = call_spans.iter().map(|s| s.input_tokens).sum();
-        let output_tokens: u64 = call_spans.iter().map(|s| s.output_tokens).sum();
-
-        let mut internal_void_m2: f64 = 0.0;
-        let mut max_hallway_ratio_pct: f64 = 0.0;
-        let mut unreachable_rooms = 0;
-        let mut quality_score = None;
-        let mut lock_preserved = true;
-        let mut diagnostics_summary = None;
-
-        let passed = match &outcome.next_state {
-            AiWorkflowState::WaitingForApproval(p) => {
-                match engine.apply_with_profile(&p.batch, ValidationProfile::IncrementalPatch) {
-                    Ok(_) => {
-                        if check_lock {
-                            lock_preserved = engine.document().building.floors[0] == before_f1;
-                        }
-                        let cfg = ValidationConfig {
-                            profile: ValidationProfile::BlueprintFull,
-                            ..ValidationConfig::default()
-                        };
-                        let metrics = analyze_plan_metrics(engine.document(), &cfg);
-                        for fm in metrics.floors.values() {
-                            internal_void_m2 += fm.internal_void_area_mm2 as f64 / 1_000_000.0;
-                            max_hallway_ratio_pct =
-                                max_hallway_ratio_pct.max(fm.hallway_ratio_pct_x100 as f64 / 100.0);
-                            unreachable_rooms += fm.unreachable_room_ids.len();
-                        }
-                        let rep = validate_document(engine.document(), &cfg);
-                        quality_score =
-                            Some(score_floorplan_quality(engine.document(), &rep).total);
-                        if !lock_preserved {
-                            diagnostics_summary = Some("lock violation detected".to_string());
-                        }
-                        lock_preserved
-                    }
-                    Err(err) => {
-                        let safe = sanitize_secrets(&err.to_string(), &secrets);
-                        diagnostics_summary = Some(truncate_chars(&safe, 400));
-                        false
-                    }
-                }
-            }
-            AiWorkflowState::Escalated {
-                reason,
-                diagnostics,
-                ..
-            } => {
-                let raw = if diagnostics.is_empty() {
-                    reason.clone()
-                } else {
-                    format!("{reason} | {}", diagnostics.join(" / "))
-                };
-                diagnostics_summary = Some(truncate_chars(&sanitize_secrets(&raw, &secrets), 400));
-                let is_provider_err = outcome.trace.stop_reason.starts_with("provider_error")
-                    || outcome.trace.stop_reason == "cancelled_by_user";
-                id == "E-06" && !is_provider_err
-            }
-            AiWorkflowState::Idle => id == "E-06" || id == "E-08",
-            _ => false,
-        };
-
-        let stop_reason = sanitize_secrets(&outcome.trace.stop_reason, &secrets);
-        let llm_calls = call_spans.len();
-        let retries = outcome.trace.retry_count;
-        eprintln!(
-            "[eval {}/{}] {} -> {} (stop={}, calls={}, retries={}, {}ms, api={}ms, wait={}ms, tok={}/{})",
-            idx + 1,
-            total_cases,
-            id,
-            if passed { "PASS" } else { "FAIL" },
-            compact_single_line(&stop_reason, 48),
-            llm_calls,
-            retries,
-            latency_ms,
-            api_ms,
-            wait_ms,
-            input_tokens,
-            output_tokens
-        );
-
-        results.push(EvalCaseMetrics {
-            case_id: id.to_string(),
-            passed,
-            stop_reason,
-            internal_void_m2,
-            max_hallway_ratio_pct,
-            unreachable_rooms,
-            lock_preserved,
-            quality_score,
-            llm_calls,
-            retries,
-            latency_ms,
-            api_ms,
-            wait_ms,
-            input_tokens,
-            output_tokens,
-            call_spans,
-            diagnostics_summary,
-        });
+    let mut results = Vec::with_capacity(total_cases);
+    if parallel {
+        let handles: Vec<_> = cases
+            .into_iter()
+            .enumerate()
+            .map(|(idx, (id, engine, prompt, check_lock))| {
+                tokio::spawn(run_single_eval_case(
+                    idx,
+                    total_cases,
+                    id,
+                    engine,
+                    prompt,
+                    check_lock,
+                    store.clone(),
+                    model_name.clone(),
+                    thinking_effort,
+                    gate.clone(),
+                ))
+            })
+            .collect();
+        for h in handles {
+            results.push(h.await.expect("eval case task panicked"));
+        }
+    } else {
+        for (idx, (id, engine, prompt, check_lock)) in cases.into_iter().enumerate() {
+            results.push(
+                run_single_eval_case(
+                    idx,
+                    total_cases,
+                    id,
+                    engine,
+                    prompt,
+                    check_lock,
+                    store.clone(),
+                    model_name.clone(),
+                    thinking_effort,
+                    gate.clone(),
+                )
+                .await,
+            );
+        }
     }
 
     let passed_cases = results.iter().filter(|r| r.passed).count();
@@ -743,6 +831,7 @@ async fn eval_l2_live_benchmark_8_cases() {
         model: model_name,
         thinking_effort: thinking_label.to_string(),
         interval_secs,
+        parallel,
         total_cases: results.len(),
         passed_cases,
         pass_rate_pct: (passed_cases as f64 * 100.0) / results.len() as f64,
