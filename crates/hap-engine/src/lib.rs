@@ -5,7 +5,10 @@ use hap_model::{
     Opening, OpeningId, PluginId, Point2, ProjectDocument, Roof, Room, RoomId, Site, Stair,
     StairId, Wall, WallId, point_on_polygon_boundary, wall_touches_room_boundary,
 };
-use hap_validator::{ValidationConfig, ValidationReport, validate_document};
+use hap_validator::{
+    FloorPlanMetrics, Severity, ValidationConfig, ValidationProfile, ValidationReport,
+    analyze_plan_metrics, validate_document,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -234,6 +237,10 @@ impl PatchEngine {
         &self.validation_config
     }
 
+    pub fn set_validation_config(&mut self, config: ValidationConfig) {
+        self.validation_config = config;
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo_stack.is_empty()
     }
@@ -263,6 +270,15 @@ impl PatchEngine {
 
     /// パッチを事前にステージング検証する（モデル状態は一切変更しない）。
     pub fn dry_run(&self, batch: &PatchBatch) -> Result<ValidationReport, EngineError> {
+        self.dry_run_with_profile(batch, self.validation_config.profile)
+    }
+
+    /// 指定した `ValidationProfile` でパッチを事前にステージング検証する（モデル状態は一切変更しない）。
+    pub fn dry_run_with_profile(
+        &self,
+        batch: &PatchBatch,
+        profile: ValidationProfile,
+    ) -> Result<ValidationReport, EngineError> {
         if batch.operations.is_empty() {
             return Err(EngineError::EmptyPatchBatch);
         }
@@ -285,7 +301,7 @@ impl PatchEngine {
         staged.validate_invariants()?;
         check_reference_integrity(&staged)?;
 
-        let report = validate_document(&staged, &self.validation_config);
+        let report = self.validate_with_profile(&staged, batch.source, profile);
         let mode = match batch.source {
             ChangeSource::AiProposal => ValidationMode::Strict,
             ChangeSource::Human => self.human_validation_mode,
@@ -299,6 +315,15 @@ impl PatchEngine {
 
     /// パッチバッチを原子的に適用する。失敗時は元モデルを一切変更しない。
     pub fn apply(&mut self, batch: &PatchBatch) -> Result<ApplyResult, EngineError> {
+        self.apply_with_profile(batch, self.validation_config.profile)
+    }
+
+    /// 指定した `ValidationProfile` でパッチバッチを原子的に適用する。失敗時は元モデルを一切変更しない。
+    pub fn apply_with_profile(
+        &mut self,
+        batch: &PatchBatch,
+        profile: ValidationProfile,
+    ) -> Result<ApplyResult, EngineError> {
         if batch.operations.is_empty() {
             return Err(EngineError::EmptyPatchBatch);
         }
@@ -324,7 +349,7 @@ impl PatchEngine {
         staged.validate_invariants()?;
         check_reference_integrity(&staged)?;
 
-        let report = validate_document(&staged, &self.validation_config);
+        let report = self.validate_with_profile(&staged, batch.source, profile);
         let mode = match batch.source {
             ChangeSource::AiProposal => ValidationMode::Strict,
             ChangeSource::Human => self.human_validation_mode,
@@ -358,6 +383,76 @@ impl PatchEngine {
         self.applied_results
             .insert(batch.idempotency_key.clone(), result.clone());
         Ok(result)
+    }
+
+    fn validate_with_profile(
+        &self,
+        staged: &ProjectDocument,
+        source: ChangeSource,
+        profile: ValidationProfile,
+    ) -> ValidationReport {
+        if source == ChangeSource::AiProposal && profile == ValidationProfile::IncrementalPatch {
+            let full_cfg = ValidationConfig {
+                profile: ValidationProfile::BlueprintFull,
+                ..self.validation_config.clone()
+            };
+            let before = analyze_plan_metrics(&self.document, &full_cfg);
+            let after = analyze_plan_metrics(staged, &full_cfg);
+            let mut report = validate_document(staged, &full_cfg);
+            let max_hallway_x100 = full_cfg.max_hallway_ratio_percent as u32 * 100;
+
+            for diag in &mut report.diagnostics {
+                if diag.severity != Severity::Error || !diag.rule_id.starts_with("PLAN-") {
+                    continue;
+                }
+                let Some(fid) = diag.floor_id else {
+                    continue;
+                };
+                let b_owned;
+                let b = match before.floors.get(&fid) {
+                    Some(m) => m,
+                    None => {
+                        b_owned = FloorPlanMetrics::empty(fid);
+                        &b_owned
+                    }
+                };
+                let a_owned;
+                let a = match after.floors.get(&fid) {
+                    Some(m) => m,
+                    None => {
+                        a_owned = FloorPlanMetrics::empty(fid);
+                        &a_owned
+                    }
+                };
+                let regressed = match diag.rule_id.as_str() {
+                    "PLAN-001" => a.internal_void_area_mm2 > b.internal_void_area_mm2,
+                    "PLAN-002" => {
+                        (a.hallway_ratio_pct_x100 > max_hallway_x100
+                            && a.hallway_ratio_pct_x100 > b.hallway_ratio_pct_x100)
+                            || (a.hallway_exceeds_max_habitable && !b.hallway_exceeds_max_habitable)
+                    }
+                    "PLAN-003" => !a.unreachable_room_ids.is_subset(&b.unreachable_room_ids),
+                    "PLAN-004" => !a.disconnected_room_ids.is_subset(&b.disconnected_room_ids),
+                    "PLAN-005A" => !a
+                        .hard_equipment_violations
+                        .is_subset(&b.hard_equipment_violations),
+                    "PLAN-005B" => !a
+                        .narrow_habitable_violations
+                        .is_subset(&b.narrow_habitable_violations),
+                    _ => false,
+                };
+                if !regressed {
+                    diag.severity = Severity::Warning;
+                }
+            }
+            report
+        } else {
+            let cfg = ValidationConfig {
+                profile,
+                ..self.validation_config.clone()
+            };
+            validate_document(staged, &cfg)
+        }
     }
 
     pub fn undo(&mut self) -> Result<&ProjectDocument, EngineError> {
