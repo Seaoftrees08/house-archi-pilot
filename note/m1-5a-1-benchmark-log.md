@@ -23,19 +23,19 @@
 - parallel: `false`
 
 ### 結果
-- 所要時間: **15m 29s**（`925.56s`）
+- 所要時間: **15m 29s**（`925.6(s)`）
 - 集計: 表記上 `1/8 (12.5%)`（※ `E-06` が HTTP 503 による誤 `PASS` のため実質 `0/8`、HTTP 503: 6 件 / タイムアウト: 1 件）
 
-| Case | Pass | Stop Reason | Void (m²) | Max Hall (%) | Unreach | Lock | Score | Calls | Retries | ms | Api (ms) | Wait (ms) | Tok (in/out) |
+| Case | Pass | Stop Reason | Void (m²) | Max Hall (%) | Unreach | Lock | Score | Calls | Retries | Time (s) | Api (s) | Wait (s) | kTok (in/out) |
 | :--- | :---: | :--- | ---: | ---: | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| E-01 | FAIL | `provider_error` | - | - | - | OK | - | 4 | 2 | 307216 | - | - | - |
-| E-02 | FAIL | `provider_error` | - | - | - | OK | - | 3 | 0 | 797 | - | - | - |
-| E-03 | FAIL | `provider_error` | - | - | - | OK | - | 3 | 1 | 128447 | - | - | - |
-| E-04 | FAIL | `provider_error` | - | - | - | OK | - | 4 | 1 | 352109 | - | - | - |
-| E-05 | FAIL | `provider_error` | - | - | - | OK | - | 3 | 0 | 3928 | - | - | - |
-| E-06 | PASS※ | `provider_error` | - | - | - | OK | - | 3 | 0 | 3316 | - | - | - |
-| E-07 | FAIL | `retry_exhausted` | - | - | - | OK | - | 6 | 2 | 128495 | - | - | - |
-| E-08 | FAIL | `provider_error` | - | - | - | OK | - | 3 | 0 | 1241 | - | - | - |
+| E-01 | FAIL | `provider_error` | - | - | - | OK | - | 4 | 2 | 307.2 | - | - | - |
+| E-02 | FAIL | `provider_error` | - | - | - | OK | - | 3 | 0 | 0.8 | - | - | - |
+| E-03 | FAIL | `provider_error` | - | - | - | OK | - | 3 | 1 | 128.4 | - | - | - |
+| E-04 | FAIL | `provider_error` | - | - | - | OK | - | 4 | 1 | 352.1 | - | - | - |
+| E-05 | FAIL | `provider_error` | - | - | - | OK | - | 3 | 0 | 3.9 | - | - | - |
+| E-06 | PASS※ | `provider_error` | - | - | - | OK | - | 3 | 0 | 3.3 | - | - | - |
+| E-07 | FAIL | `retry_exhausted` | - | - | - | OK | - | 6 | 2 | 128.5 | - | - | - |
+| E-08 | FAIL | `provider_error` | - | - | - | OK | - | 3 | 0 | 1.2 | - | - | - |
 
 #### 主な診断・所見
 - `E-01`〜`E-06` / `E-08`: Google 側の `HTTP 503 UNAVAILABLE`（`E-04` は 120s タイムアウト）。`E-06` は誤 `PASS` 判定バグ（`4f2d21c` で修正）。
@@ -53,24 +53,24 @@
 - parallel: `false`
 
 ### 結果
-- 所要時間: **12m 26s**（`746.35s`）
+- 所要時間: **12m 26s**（`746.4(s)`）
 - 集計: **`5/8 (62.5%)`**（HTTP 503 / 429: 0 件、タイムアウト: 1 件）
 
-| Case | Pass | Stop Reason | Void (m²) | Max Hall (%) | Unreach | Lock | Score | Calls | Retries | ms | Api (ms) | Wait (ms) | Tok (in/out) |
+| Case | Pass | Stop Reason | Void (m²) | Max Hall (%) | Unreach | Lock | Score | Calls | Retries | Time (s) | Api (s) | Wait (s) | kTok (in/out) |
 | :--- | :---: | :--- | ---: | ---: | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| E-01 | FAIL | `provider_error` | 0.00 | 0.0 | 0 | OK | - | 3 | 0 | 136130 | 136129 | 0 | 12651/958 |
-| E-02 | FAIL | `blueprint_validation_failed` | 0.00 | 0.0 | 0 | OK | - | 4 | 1 | 115437 | 115435 | 0 | 23599/4713 |
-| E-03 | FAIL | `blueprint_validation_failed` | 0.00 | 0.0 | 0 | OK | - | 5 | 2 | 214005 | 214002 | 0 | 28624/6117 |
-| E-04 | PASS | `waiting_for_approval` | 0.00 | 14.5 | 0 | OK | 100 | 3 | 0 | 60437 | 60428 | 0 | 17210/1866 |
-| E-05 | PASS | `waiting_for_approval` | 0.00 | 17.9 | 2 | OK | 31 | 2 | 1 | 183630 | 183602 | 0 | 28888/15173 |
-| E-06 | PASS | `ask_user_questions` | 0.00 | 0.0 | 0 | OK | - | 1 | 0 | 11301 | 11301 | 0 | 8107/603 |
-| E-07 | PASS | `waiting_for_approval` | 4.97 | 11.1 | 5 | OK | 46 | 1 | 0 | 8545 | 8536 | 0 | 11841/466 |
-| E-08 | PASS | `waiting_for_approval` | 1.66 | 10.5 | 4 | OK | 40 | 1 | 0 | 16797 | 16796 | 0 | 12503/813 |
+| E-01 | FAIL | `provider_error` | 0.00 | 0.0 | 0 | OK | - | 3 | 0 | 136.1 | 136.1 | 0.0 | 12.7/1.0 |
+| E-02 | FAIL | `blueprint_validation_failed` | 0.00 | 0.0 | 0 | OK | - | 4 | 1 | 115.4 | 115.4 | 0.0 | 23.6/4.7 |
+| E-03 | FAIL | `blueprint_validation_failed` | 0.00 | 0.0 | 0 | OK | - | 5 | 2 | 214.0 | 214.0 | 0.0 | 28.6/6.1 |
+| E-04 | PASS | `waiting_for_approval` | 0.00 | 14.5 | 0 | OK | 100 | 3 | 0 | 60.4 | 60.4 | 0.0 | 17.2/1.9 |
+| E-05 | PASS | `waiting_for_approval` | 0.00 | 17.9 | 2 | OK | 31 | 2 | 1 | 183.6 | 183.6 | 0.0 | 28.9/15.2 |
+| E-06 | PASS | `ask_user_questions` | 0.00 | 0.0 | 0 | OK | - | 1 | 0 | 11.3 | 11.3 | 0.0 | 8.1/0.6 |
+| E-07 | PASS | `waiting_for_approval` | 4.97 | 11.1 | 5 | OK | 46 | 1 | 0 | 8.5 | 8.5 | 0.0 | 11.8/0.5 |
+| E-08 | PASS | `waiting_for_approval` | 1.66 | 10.5 | 4 | OK | 40 | 1 | 0 | 16.8 | 16.8 | 0.0 | 12.5/0.8 |
 
 #### 主な診断・所見
 - `E-01`: Stage 3 が 120s タイムアウト（`0f19835` で既定 180s へ延長）。
 - `E-02` / `E-03`: `ZONING-VOLUME` — 全体グリッドと各階上限を比較する誤拒否（2F `9x13 > 6x11`, `7x10 > 7x9`、`0f19835` で実占有スパン判定へ修正）。
-- `E-05`: Router が旧経路 `propose_layout_patch` を選択し `183.6s` / `15,173 out tok` を消費（`0f19835` で誘導改善）。
+- `E-05`: Router が旧経路 `propose_layout_patch` を選択し `183.6(s)` / `15,173 out tok` を消費（`0f19835` で誘導改善）。
 
 ---
 
@@ -83,19 +83,19 @@
 - parallel: `false`
 
 ### 結果
-- 所要時間: **11m 53s**（`711.44s`）
+- 所要時間: **11m 53s**（`711.4(s)`）
 - 集計: **`6/8 (75.0%)`**（HTTP 503 / 429 / タイムアウト: 0 件）
 
-| Case | Pass | Stop Reason | Void (m²) | Max Hall (%) | Unreach | Lock | Score | Calls | Retries | ms | Api (ms) | Wait (ms) | Tok (in/out) |
+| Case | Pass | Stop Reason | Void (m²) | Max Hall (%) | Unreach | Lock | Score | Calls | Retries | Time (s) | Api (s) | Wait (s) | kTok (in/out) |
 | :--- | :---: | :--- | ---: | ---: | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| E-01 | PASS | `waiting_for_approval` | 0.00 | 17.5 | 0 | OK | 58 | 5 | 2 | 224436 | 224419 | 0 | 22406/7562 |
-| E-02 | PASS | `waiting_for_approval` | 0.00 | 13.8 | 0 | OK | 58 | 4 | 1 | 144928 | 144903 | 0 | 19404/5164 |
-| E-03 | FAIL | `blueprint_validation_failed` | 0.00 | 0.0 | 0 | OK | - | 5 | 2 | 123265 | 123243 | 0 | 22931/6480 |
-| E-04 | PASS | `waiting_for_approval` | 0.00 | 10.7 | 0 | OK | 100 | 3 | 0 | 62943 | 62937 | 0 | 13639/1898 |
-| E-05 | FAIL | `blueprint_validation_failed` | 0.00 | 0.0 | 0 | OK | - | 5 | 2 | 126658 | 126642 | 0 | 26310/3829 |
-| E-06 | PASS | `ask_user_questions` | 0.00 | 0.0 | 0 | OK | - | 1 | 0 | 10980 | 10980 | 0 | 8019/850 |
-| E-07 | PASS | `waiting_for_approval` | 4.97 | 11.1 | 5 | OK | 51 | 1 | 0 | 9351 | 9341 | 0 | 11751/506 |
-| E-08 | PASS | `ask_user_questions` | 0.00 | 0.0 | 0 | OK | - | 1 | 0 | 8786 | 8786 | 0 | 12413/485 |
+| E-01 | PASS | `waiting_for_approval` | 0.00 | 17.5 | 0 | OK | 58 | 5 | 2 | 224.4 | 224.4 | 0.0 | 22.4/7.6 |
+| E-02 | PASS | `waiting_for_approval` | 0.00 | 13.8 | 0 | OK | 58 | 4 | 1 | 144.9 | 144.9 | 0.0 | 19.4/5.2 |
+| E-03 | FAIL | `blueprint_validation_failed` | 0.00 | 0.0 | 0 | OK | - | 5 | 2 | 123.3 | 123.2 | 0.0 | 22.9/6.5 |
+| E-04 | PASS | `waiting_for_approval` | 0.00 | 10.7 | 0 | OK | 100 | 3 | 0 | 62.9 | 62.9 | 0.0 | 13.6/1.9 |
+| E-05 | FAIL | `blueprint_validation_failed` | 0.00 | 0.0 | 0 | OK | - | 5 | 2 | 126.7 | 126.6 | 0.0 | 26.3/3.8 |
+| E-06 | PASS | `ask_user_questions` | 0.00 | 0.0 | 0 | OK | - | 1 | 0 | 11.0 | 11.0 | 0.0 | 8.0/0.9 |
+| E-07 | PASS | `waiting_for_approval` | 4.97 | 11.1 | 5 | OK | 51 | 1 | 0 | 9.4 | 9.3 | 0.0 | 11.8/0.5 |
+| E-08 | PASS | `ask_user_questions` | 0.00 | 0.0 | 0 | OK | - | 1 | 0 | 8.8 | 8.8 | 0.0 | 12.4/0.5 |
 
 #### 主な診断・所見
 - `E-01` / `E-02`: `ZONING-VOLUME` 解消・タイムアウト延長により通過。Stage 2/3 入力トークンが前回比 -30〜40%。
@@ -113,22 +113,22 @@
 - parallel: `true`
 
 ### 結果
-- 所要時間: **2m 51s**（`171.37s` — Run 3 の `11m 53s` 比 **4.2 倍高速化**）
+- 所要時間: **2m 51s**（`171.4(s)` — Run 3 の `11m 53s` 比 **4.2 倍高速化**）
 - 集計: **`7/8 (87.5%)`**（HTTP 503 / 429 / タイムアウト: 0 件）
 
-| Case | Pass | Stop Reason | Void (m²) | Max Hall (%) | Unreach | Lock | Score | Calls | Retries | ms | Api (ms) | Wait (ms) | Tok (in/out) |
+| Case | Pass | Stop Reason | Void (m²) | Max Hall (%) | Unreach | Lock | Score | Calls | Retries | Time (s) | Api (s) | Wait (s) | kTok (in/out) |
 | :--- | :---: | :--- | ---: | ---: | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| E-01 | PASS | `waiting_for_approval` | 0.00 | 20.0 | 0 | OK | 46 | 3 | 0 | 73955 | 73944 | 0 | 14671/3304 |
-| E-02 | PASS | `waiting_for_approval` | 0.00 | 17.3 | 0 | OK | 51 | 5 | 2 | 171341 | 171323 | 0 | 23472/7248 |
-| E-03 | PASS | `waiting_for_approval` | 0.00 | 15.2 | 0 | OK | 78 | 3 | 0 | 62882 | 62872 | 0 | 14520/2931 |
-| E-04 | PASS | `waiting_for_approval` | 0.00 | 8.3 | 0 | OK | 100 | 3 | 0 | 68921 | 68915 | 0 | 13705/2045 |
-| E-05 | FAIL | `zoning_validation_failed` | 0.00 | 0.0 | 0 | OK | - | 3 | 1 | 25681 | 25679 | 0 | 17961/1281 |
-| E-06 | PASS | `ask_user_questions` | 0.00 | 0.0 | 0 | OK | - | 1 | 0 | 13529 | 13529 | 0 | 8018/753 |
-| E-07 | PASS | `waiting_for_approval` | 4.97 | 11.1 | 5 | OK | 46 | 1 | 0 | 10633 | 10625 | 0 | 11751/521 |
-| E-08 | PASS | `ask_user_questions` | 0.00 | 0.0 | 0 | OK | - | 1 | 0 | 12512 | 12512 | 0 | 12413/556 |
+| E-01 | PASS | `waiting_for_approval` | 0.00 | 20.0 | 0 | OK | 46 | 3 | 0 | 74.0 | 73.9 | 0.0 | 14.7/3.3 |
+| E-02 | PASS | `waiting_for_approval` | 0.00 | 17.3 | 0 | OK | 51 | 5 | 2 | 171.3 | 171.3 | 0.0 | 23.5/7.2 |
+| E-03 | PASS | `waiting_for_approval` | 0.00 | 15.2 | 0 | OK | 78 | 3 | 0 | 62.9 | 62.9 | 0.0 | 14.5/2.9 |
+| E-04 | PASS | `waiting_for_approval` | 0.00 | 8.3 | 0 | OK | 100 | 3 | 0 | 68.9 | 68.9 | 0.0 | 13.7/2.0 |
+| E-05 | FAIL | `zoning_validation_failed` | 0.00 | 0.0 | 0 | OK | - | 3 | 1 | 25.7 | 25.7 | 0.0 | 18.0/1.3 |
+| E-06 | PASS | `ask_user_questions` | 0.00 | 0.0 | 0 | OK | - | 1 | 0 | 13.5 | 13.5 | 0.0 | 8.0/0.8 |
+| E-07 | PASS | `waiting_for_approval` | 4.97 | 11.1 | 5 | OK | 46 | 1 | 0 | 10.6 | 10.6 | 0.0 | 11.8/0.5 |
+| E-08 | PASS | `ask_user_questions` | 0.00 | 0.0 | 0 | OK | - | 1 | 0 | 12.5 | 12.5 | 0.0 | 12.4/0.6 |
 
 #### 主な診断・所見
-- `E-03`: `PLAN-003` 修正が一発で有効（`retries=0`、`Score=78`、`62.9s`）。
+- `E-03`: `PLAN-003` 修正が一発で有効（`retries=0`、`Score=78`、`62.9(s)`）。
 - `E-05`: `ZONING-UNDERFLOOR` — ロック済み 1F（`10x8=80` マス固定）に対して Stage 1 が所要室 `84` マスを算出したため、変更不能な 1F を Stage 2 検証が拒否して停止（設計上の境界バグ、`21722d1` で修正）。
 
 ---
@@ -142,22 +142,22 @@
 - parallel: `true`
 
 ### 結果
-- 所要時間: **1m 50s**（`110.41s` — Run 3 の `11m 53s` 比 **6.4 倍高速化**）
+- 所要時間: **1m 50s**（`110.4(s)` — Run 3 の `11m 53s` 比 **6.4 倍高速化**）
 - 集計: **`8/8 (100.0%)`**（HTTP 503 / 429 / タイムアウト: 0 件）
 
-| Case | Pass | Stop Reason | Void (m²) | Max Hall (%) | Unreach | Lock | Score | Calls | Retries | ms | Api (ms) | Wait (ms) | Tok (in/out) |
+| Case | Pass | Stop Reason | Void (m²) | Max Hall (%) | Unreach | Lock | Score | Calls | Retries | Time (s) | Api (s) | Wait (s) | kTok (in/out) |
 | :--- | :---: | :--- | ---: | ---: | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| E-01 | PASS | `waiting_for_approval` | 0.00 | 17.1 | 0 | OK | 61 | 3 | 0 | 93996 | 93983 | 0 | 14660/3316 |
-| E-02 | PASS | `waiting_for_approval` | 0.00 | 11.1 | 0 | OK | 67 | 4 | 1 | 110379 | 110368 | 0 | 19112/5177 |
-| E-03 | PASS | `waiting_for_approval` | 0.00 | 17.9 | 0 | OK | 67 | 3 | 0 | 54564 | 54557 | 0 | 14156/2965 |
-| E-04 | PASS | `waiting_for_approval` | 0.00 | 11.4 | 0 | OK | 96 | 3 | 0 | 62214 | 62208 | 0 | 13588/1858 |
-| E-05 | PASS | `waiting_for_approval` | 0.00 | 15.4 | 2 | OK | 38 | 3 | 0 | 60396 | 60385 | 0 | 18974/1996 |
-| E-06 | PASS | `ask_user_questions` | 0.00 | 0.0 | 0 | OK | - | 1 | 0 | 11477 | 11477 | 0 | 8018/832 |
-| E-07 | PASS | `waiting_for_approval` | 4.97 | 11.1 | 5 | OK | 51 | 2 | 1 | 18099 | 18089 | 0 | 23541/1003 |
-| E-08 | PASS | `waiting_for_approval` | 1.66 | 10.5 | 4 | OK | 40 | 1 | 0 | 14440 | 14439 | 0 | 12413/867 |
+| E-01 | PASS | `waiting_for_approval` | 0.00 | 17.1 | 0 | OK | 61 | 3 | 0 | 94.0 | 94.0 | 0.0 | 14.7/3.3 |
+| E-02 | PASS | `waiting_for_approval` | 0.00 | 11.1 | 0 | OK | 67 | 4 | 1 | 110.4 | 110.4 | 0.0 | 19.1/5.2 |
+| E-03 | PASS | `waiting_for_approval` | 0.00 | 17.9 | 0 | OK | 67 | 3 | 0 | 54.6 | 54.6 | 0.0 | 14.2/3.0 |
+| E-04 | PASS | `waiting_for_approval` | 0.00 | 11.4 | 0 | OK | 96 | 3 | 0 | 62.2 | 62.2 | 0.0 | 13.6/1.9 |
+| E-05 | PASS | `waiting_for_approval` | 0.00 | 15.4 | 2 | OK | 38 | 3 | 0 | 60.4 | 60.4 | 0.0 | 19.0/2.0 |
+| E-06 | PASS | `ask_user_questions` | 0.00 | 0.0 | 0 | OK | - | 1 | 0 | 11.5 | 11.5 | 0.0 | 8.0/0.8 |
+| E-07 | PASS | `waiting_for_approval` | 4.97 | 11.1 | 5 | OK | 51 | 2 | 1 | 18.1 | 18.1 | 0.0 | 23.5/1.0 |
+| E-08 | PASS | `waiting_for_approval` | 1.66 | 10.5 | 4 | OK | 40 | 1 | 0 | 14.4 | 14.4 | 0.0 | 12.4/0.9 |
 
 #### 主な診断・所見
 - **全 8 ケース合格（`8/8 = 100.0%`）**、6/8 ケースが一発合格（`retries=0`）、全ケースでロック非改変 `100%`。
 - 新規設計 `E-01`〜`E-04` はすべて `Void = 0.00m²`・`Unreach = 0`・廊下率 `11.1〜17.9%`（目標 `<= 20.0%` 以内）・平均スコア `72.8`。
-- `E-05`（1F ロック＋2F 再設計）は `retries=0`・`60.4s` で通過（`Unreach=2` / `Score=38` は既存ロック済み 1F `sample_two_story_house()` 由来）。
+- `E-05`（1F ロック＋2F 再設計）は `retries=0`・`60.4(s)` で通過（`Unreach=2` / `Score=38` は既存ロック済み 1F `sample_two_story_house()` 由来）。
 - `E-07` / `E-08` の `Void` / `Unreach` も同じく既存 fixture 由来で、部分修正およびロック保護自体は正常通過。

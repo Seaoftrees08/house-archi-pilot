@@ -484,6 +484,23 @@ fn compact_single_line(input: &str, max_chars: usize) -> String {
     truncate_chars(&collapsed, max_chars)
 }
 
+fn format_comma_1dp(value: f64) -> String {
+    let neg = value < 0.0;
+    let tenths = (value.abs() * 10.0 + 0.5 + 1e-9).floor() as u64;
+    let int_part = tenths / 10;
+    let frac_part = tenths % 10;
+    let int_str = int_part.to_string();
+    let mut with_commas = String::with_capacity(int_str.len() + int_str.len() / 3);
+    for (i, ch) in int_str.chars().enumerate() {
+        if i > 0 && (int_str.len() - i).is_multiple_of(3) {
+            with_commas.push(',');
+        }
+        with_commas.push(ch);
+    }
+    let sign = if neg && tenths > 0 { "-" } else { "" };
+    format!("{sign}{with_commas}.{frac_part}")
+}
+
 fn print_markdown_summary(summary: &EvalSuiteSummary) {
     println!(
         "\n### Eval Summary (`{}` / `{}` / thinking=`{}` / interval=`{}s` / parallel=`{}`): {}/{} ({:.1}%)",
@@ -497,7 +514,7 @@ fn print_markdown_summary(summary: &EvalSuiteSummary) {
         summary.pass_rate_pct
     );
     println!(
-        "| Case | Pass | Stop Reason | Void (m²) | Max Hall (%) | Unreach | Lock | Score | Calls | Retries | ms | Api (ms) | Wait (ms) | Tok (in/out) |"
+        "| Case | Pass | Stop Reason | Void (m²) | Max Hall (%) | Unreach | Lock | Score | Calls | Retries | Time (s) | Api (s) | Wait (s) | kTok (in/out) |"
     );
     println!(
         "| :--- | :---: | :--- | ---: | ---: | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
@@ -507,8 +524,13 @@ fn print_markdown_summary(summary: &EvalSuiteSummary) {
             .quality_score
             .map(|s| s.to_string())
             .unwrap_or_else(|| "-".to_string());
+        let ktok = format!(
+            "{}/{}",
+            format_comma_1dp(c.input_tokens as f64 / 1000.0),
+            format_comma_1dp(c.output_tokens as f64 / 1000.0)
+        );
         println!(
-            "| {} | {} | `{}` | {:.2} | {:.1} | {} | {} | {} | {} | {} | {} | {} | {} | {}/{} |",
+            "| {} | {} | `{}` | {:.2} | {:.1} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
             c.case_id,
             if c.passed { "PASS" } else { "FAIL" },
             compact_single_line(&c.stop_reason, 60),
@@ -519,11 +541,10 @@ fn print_markdown_summary(summary: &EvalSuiteSummary) {
             score,
             c.llm_calls,
             c.retries,
-            c.latency_ms,
-            c.api_ms,
-            c.wait_ms,
-            c.input_tokens,
-            c.output_tokens
+            format_comma_1dp(c.latency_ms as f64 / 1000.0),
+            format_comma_1dp(c.api_ms as f64 / 1000.0),
+            format_comma_1dp(c.wait_ms as f64 / 1000.0),
+            ktok
         );
     }
 }
@@ -624,7 +645,7 @@ async fn run_single_eval_case(
     let llm_calls = call_spans.len();
     let retries = outcome.trace.retry_count;
     eprintln!(
-        "[eval {}/{}] {} -> {} (stop={}, calls={}, retries={}, {}ms, api={}ms, wait={}ms, tok={}/{})",
+        "[eval {}/{}] {} -> {} (stop={}, calls={}, retries={}, {}(s), api={}(s), wait={}(s), kTok={}/{})",
         idx + 1,
         total_cases,
         id,
@@ -632,11 +653,11 @@ async fn run_single_eval_case(
         compact_single_line(&stop_reason, 48),
         llm_calls,
         retries,
-        latency_ms,
-        api_ms,
-        wait_ms,
-        input_tokens,
-        output_tokens
+        format_comma_1dp(latency_ms as f64 / 1000.0),
+        format_comma_1dp(api_ms as f64 / 1000.0),
+        format_comma_1dp(wait_ms as f64 / 1000.0),
+        format_comma_1dp(input_tokens as f64 / 1000.0),
+        format_comma_1dp(output_tokens as f64 / 1000.0)
     );
 
     EvalCaseMetrics {
@@ -839,4 +860,14 @@ async fn eval_l2_live_benchmark_8_cases() {
     };
     println!("{}", serde_json::to_string_pretty(&summary).unwrap());
     print_markdown_summary(&summary);
+}
+
+#[test]
+fn format_comma_1dp_rounds_and_inserts_commas() {
+    assert_eq!(format_comma_1dp(0.0), "0.0");
+    assert_eq!(format_comma_1dp(0.797), "0.8");
+    assert_eq!(format_comma_1dp(73.955), "74.0");
+    assert_eq!(format_comma_1dp(1234.54), "1,234.5");
+    assert_eq!(format_comma_1dp(1234.55), "1,234.6");
+    assert_eq!(format_comma_1dp(1_000_000.0), "1,000,000.0");
 }
