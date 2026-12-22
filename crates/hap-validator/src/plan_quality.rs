@@ -1,0 +1,1449 @@
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use hap_geometry::{abs_double_area, is_valid_simple_polygon};
+use hap_model::{
+    Floor, FloorId, Opening, OpeningKind, Point2, ProjectDocument, Room, RoomId, RoomKind, Wall,
+    WallRole,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::diagnostic::{Diagnostic, Severity, ValidationReport};
+use crate::document::ValidationConfig;
+
+/// 階ごとの間取り品質構造化メトリクス（`IncrementalPatch` 非退行判定の正本）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FloorPlanMetrics {
+    pub floor_id: FloorId,
+    pub internal_void_subcells: usize,
+    pub internal_void_area_mm2: i128,
+    pub hallway_ratio_pct_x100: u32,
+    pub hallway_exceeds_max_habitable: bool,
+    pub unreachable_room_ids: BTreeSet<RoomId>,
+    pub disconnected_room_ids: BTreeSet<RoomId>,
+    pub hard_equipment_violations: BTreeSet<RoomId>,
+    pub narrow_habitable_violations: BTreeSet<RoomId>,
+}
+
+impl FloorPlanMetrics {
+    pub fn empty(floor_id: FloorId) -> Self {
+        Self {
+            floor_id,
+            internal_void_subcells: 0,
+            internal_void_area_mm2: 0,
+            hallway_ratio_pct_x100: 0,
+            hallway_exceeds_max_habitable: false,
+            unreachable_room_ids: BTreeSet::new(),
+            disconnected_room_ids: BTreeSet::new(),
+            hard_equipment_violations: BTreeSet::new(),
+            narrow_habitable_violations: BTreeSet::new(),
+        }
+    }
+}
+
+/// ドキュメント全体の間取り品質構造化メトリクス。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlanMetrics {
+    pub floors: BTreeMap<FloorId, FloorPlanMetrics>,
+}
+
+/// 決定論的品質スコアの減点内訳（Phase 1.5a-1 版）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanQualityDeduction {
+    pub rule_id: String,
+    pub points: u8,
+    pub reason: String,
+}
+
+/// 決定論的間取り品質スコア（0..=100、Phase 1.5a-1 版）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanQualityScore {
+    pub total: u8,
+    pub deductions: Vec<PlanQualityDeduction>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CellClass {
+    Empty,
+    Room(usize),
+    Stair(usize),
+    Balcony(usize),
+}
+
+struct FloorGridAnalysis {
+    sub_cell_mm: i64,
+    pitch_mm: i64,
+    gx0: i64,
+    gy0: i64,
+    width: usize,
+    height: usize,
+    cells: Vec<CellClass>,
+    exterior_reachable: Vec<bool>,
+    internal_void_indices: Vec<(i64, i64)>,
+}
+
+fn floor_div_i64(a: i64, b: i64) -> i64 {
+    a.div_euclid(b)
+}
+
+fn ceil_div_i64(a: i64, b: i64) -> i64 {
+    let q = a.div_euclid(b);
+    let r = a.rem_euclid(b);
+    if r > 0 { q + 1 } else { q }
+}
+
+/// 2 倍整数座標 `(px2, py2)` がポリゴン厳密内部にあるか判定する（境界上は `false`）。
+pub(crate) fn point_in_polygon_strict_scaled_i128(
+    px2: i128,
+    py2: i128,
+    polygon: &[Point2],
+    scale: i128,
+) -> bool {
+    let n = polygon.len();
+    if n < 3 {
+        return false;
+    }
+    let mut inside = false;
+    for i in 0..n {
+        let ax = polygon[i].x.as_i128() * scale;
+        let ay = polygon[i].y.as_i128() * scale;
+        let bx = polygon[(i + 1) % n].x.as_i128() * scale;
+        let by = polygon[(i + 1) % n].y.as_i128() * scale;
+
+        // 境界上判定
+        let cross = (bx - ax) * (py2 - ay) - (by - ay) * (px2 - ax);
+        if cross == 0
+            && px2 >= ax.min(bx)
+            && px2 <= ax.max(bx)
+            && py2 >= ay.min(by)
+            && py2 <= ay.max(by)
+        {
+            return false;
+        }
+
+        let crosses_y = (ay > py2) != (by > py2);
+        if crosses_y {
+            let dy = by - ay;
+            let lhs = (px2 - ax) * dy;
+            let rhs = (bx - ax) * (py2 - ay);
+            let ray_crosses_right = if dy > 0 { lhs < rhs } else { lhs > rhs };
+            if ray_crosses_right {
+                inside = !inside;
+            }
+        }
+    }
+    inside
+}
+
+/// 2 線分の共線重複長（mm）を返す（非共線・非重複は 0）。
+pub(crate) fn collinear_overlap_len_mm(a0: Point2, a1: Point2, b0: Point2, b1: Point2) -> f64 {
+    let ax = a1.x.as_i128() - a0.x.as_i128();
+    let ay = a1.y.as_i128() - a0.y.as_i128();
+    let bx = b1.x.as_i128() - b0.x.as_i128();
+    let by = b1.y.as_i128() - b0.y.as_i128();
+    if ax * by - ay * bx != 0 {
+        return 0.0;
+    }
+    let cross = (b0.x.as_i128() - a0.x.as_i128()) * ay - (b0.y.as_i128() - a0.y.as_i128()) * ax;
+    if cross != 0 {
+        return 0.0;
+    }
+    if ax.abs() >= ay.abs() {
+        let lo_a = a0.x.as_i128().min(a1.x.as_i128());
+        let hi_a = a0.x.as_i128().max(a1.x.as_i128());
+        let lo_b = b0.x.as_i128().min(b1.x.as_i128());
+        let hi_b = b0.x.as_i128().max(b1.x.as_i128());
+        let ox = (hi_a.min(hi_b) - lo_a.max(lo_b)).max(0) as f64;
+        if ox <= 0.0 || ax == 0 {
+            return 0.0;
+        }
+        let scale = ((ax as f64).powi(2) + (ay as f64).powi(2)).sqrt() / (ax.abs() as f64);
+        ox * scale
+    } else {
+        let lo_a = a0.y.as_i128().min(a1.y.as_i128());
+        let hi_a = a0.y.as_i128().max(a1.y.as_i128());
+        let lo_b = b0.y.as_i128().min(b1.y.as_i128());
+        let hi_b = b0.y.as_i128().max(b1.y.as_i128());
+        let oy = (hi_a.min(hi_b) - lo_a.max(lo_b)).max(0) as f64;
+        if oy <= 0.0 || ay == 0 {
+            return 0.0;
+        }
+        let scale = ((ax as f64).powi(2) + (ay as f64).powi(2)).sqrt() / (ay.abs() as f64);
+        oy * scale
+    }
+}
+
+pub(crate) fn polygon_overlaps_wall(poly: &[Point2], wall: &Wall, min_overlap_mm: f64) -> bool {
+    if poly.len() < 3 {
+        return false;
+    }
+    for i in 0..poly.len() {
+        let e0 = poly[i];
+        let e1 = poly[(i + 1) % poly.len()];
+        if collinear_overlap_len_mm(e0, e1, wall.start, wall.end) >= min_overlap_mm {
+            return true;
+        }
+    }
+    false
+}
+
+/// 開口部がエッジ `[e0, e1]` と `min_overlap_mm` 以上重なるか（開口の区間端点を用いる）。
+pub(crate) fn opening_overlaps_edge(
+    wall: &Wall,
+    opening: &Opening,
+    e0: Point2,
+    e1: Point2,
+    min_overlap_mm: f64,
+) -> bool {
+    let dx = (wall.end.x.as_i128() - wall.start.x.as_i128()) as f64;
+    let dy = (wall.end.y.as_i128() - wall.start.y.as_i128()) as f64;
+    let len = (dx * dx + dy * dy).sqrt();
+    if len <= 1.0 {
+        return false;
+    }
+    let ux = dx / len;
+    let uy = dy / len;
+    let t0 = opening.offset_from_start.0 as f64;
+    let t1 = (opening.offset_from_start.0 + opening.width.0) as f64;
+    let o_start = Point2::new(
+        (wall.start.x.0 as f64 + ux * t0).round() as i64,
+        (wall.start.y.0 as f64 + uy * t0).round() as i64,
+    );
+    let o_end = Point2::new(
+        (wall.start.x.0 as f64 + ux * t1).round() as i64,
+        (wall.start.y.0 as f64 + uy * t1).round() as i64,
+    );
+    collinear_overlap_len_mm(e0, e1, o_start, o_end) >= min_overlap_mm
+}
+
+fn is_door_opening(kind: OpeningKind) -> bool {
+    matches!(
+        kind,
+        OpeningKind::HingedDoor | OpeningKind::SlidingDoor | OpeningKind::DoubleDoor
+    )
+}
+
+fn is_window_opening(kind: OpeningKind) -> bool {
+    matches!(kind, OpeningKind::Window | OpeningKind::FixedWindow)
+}
+
+/// 室内側外壁（バルコニー外周壁を除く）かどうかを判定する。
+pub(crate) fn is_interior_exterior_wall(floor: &Floor, wall: &Wall) -> bool {
+    if wall.role != WallRole::Exterior {
+        return false;
+    }
+    let touches_interior = floor.rooms.iter().any(|r| {
+        r.kind != RoomKind::Balcony
+            && is_valid_simple_polygon(&r.polygon)
+            && polygon_overlaps_wall(&r.polygon, wall, 1.0)
+    }) || floor.stairs.iter().any(|s| {
+        is_valid_simple_polygon(&s.footprint) && polygon_overlaps_wall(&s.footprint, wall, 1.0)
+    });
+    if touches_interior {
+        return true;
+    }
+    let touches_balcony_only = floor.rooms.iter().any(|r| {
+        r.kind == RoomKind::Balcony
+            && is_valid_simple_polygon(&r.polygon)
+            && polygon_overlaps_wall(&r.polygon, wall, 1.0)
+    });
+    !touches_balcony_only
+}
+
+fn edge_blocked_by_exterior_wall(
+    p0x2: i128,
+    p0y2: i128,
+    p1x2: i128,
+    p1y2: i128,
+    ext_walls: &[&Wall],
+) -> bool {
+    let mx2 = (p0x2 + p1x2) / 2;
+    let my2 = (p0y2 + p1y2) / 2;
+    let horizontal_edge = p0y2 == p1y2;
+    for w in ext_walls {
+        let ax = w.start.x.as_i128() * 2;
+        let ay = w.start.y.as_i128() * 2;
+        let bx = w.end.x.as_i128() * 2;
+        let by = w.end.y.as_i128() * 2;
+        if horizontal_edge {
+            if ay == by && ay == my2 && mx2 >= ax.min(bx) && mx2 <= ax.max(bx) {
+                return true;
+            }
+        } else if ax == bx && ax == mx2 && my2 >= ay.min(by) && my2 <= ay.max(by) {
+            return true;
+        }
+    }
+    false
+}
+
+fn analyze_floor_grid(floor: &Floor, pitch_mm: i64) -> Option<FloorGridAnalysis> {
+    if pitch_mm <= 0 {
+        return None;
+    }
+    let sub_cell_mm = if pitch_mm % 2 == 0 {
+        pitch_mm / 2
+    } else {
+        pitch_mm
+    };
+
+    let mut min_x = i64::MAX;
+    let mut max_x = i64::MIN;
+    let mut min_y = i64::MAX;
+    let mut max_y = i64::MIN;
+    let mut has_geom = false;
+
+    for r in &floor.rooms {
+        if !is_valid_simple_polygon(&r.polygon) {
+            continue;
+        }
+        for p in &r.polygon {
+            min_x = min_x.min(p.x.0);
+            max_x = max_x.max(p.x.0);
+            min_y = min_y.min(p.y.0);
+            max_y = max_y.max(p.y.0);
+            has_geom = true;
+        }
+    }
+    for s in &floor.stairs {
+        if !is_valid_simple_polygon(&s.footprint) {
+            continue;
+        }
+        for p in &s.footprint {
+            min_x = min_x.min(p.x.0);
+            max_x = max_x.max(p.x.0);
+            min_y = min_y.min(p.y.0);
+            max_y = max_y.max(p.y.0);
+            has_geom = true;
+        }
+    }
+    let ext_walls: Vec<&Wall> = floor
+        .walls
+        .iter()
+        .filter(|w| is_interior_exterior_wall(floor, w))
+        .collect();
+    for w in &ext_walls {
+        for p in [w.start, w.end] {
+            min_x = min_x.min(p.x.0);
+            max_x = max_x.max(p.x.0);
+            min_y = min_y.min(p.y.0);
+            max_y = max_y.max(p.y.0);
+            has_geom = true;
+        }
+    }
+
+    if !has_geom {
+        return None;
+    }
+
+    let gx0 = floor_div_i64(min_x, sub_cell_mm) - 1;
+    let gx1 = ceil_div_i64(max_x, sub_cell_mm);
+    let gy0 = floor_div_i64(min_y, sub_cell_mm) - 1;
+    let gy1 = ceil_div_i64(max_y, sub_cell_mm);
+
+    let width = (gx1 - gx0 + 1) as usize;
+    let height = (gy1 - gy0 + 1) as usize;
+    if width == 0 || height == 0 || width.saturating_mul(height) > 250_000 {
+        return None;
+    }
+
+    let mut cells = vec![CellClass::Empty; width * height];
+    let sub_i128 = sub_cell_mm as i128;
+
+    for row in 0..height {
+        let sy = gy0 + row as i64;
+        let cy2 = (sy as i128) * 2 * sub_i128 + sub_i128;
+        for col in 0..width {
+            let sx = gx0 + col as i64;
+            let cx2 = (sx as i128) * 2 * sub_i128 + sub_i128;
+            let idx = row * width + col;
+
+            let mut cls = CellClass::Empty;
+            for (r_idx, room) in floor.rooms.iter().enumerate() {
+                if room.kind == RoomKind::Balcony || !is_valid_simple_polygon(&room.polygon) {
+                    continue;
+                }
+                if point_in_polygon_strict_scaled_i128(cx2, cy2, &room.polygon, 2) {
+                    cls = CellClass::Room(r_idx);
+                    break;
+                }
+            }
+            if cls == CellClass::Empty {
+                for (s_idx, stair) in floor.stairs.iter().enumerate() {
+                    if !is_valid_simple_polygon(&stair.footprint) {
+                        continue;
+                    }
+                    if point_in_polygon_strict_scaled_i128(cx2, cy2, &stair.footprint, 2) {
+                        cls = CellClass::Stair(s_idx);
+                        break;
+                    }
+                }
+            }
+            if cls == CellClass::Empty {
+                for (r_idx, room) in floor.rooms.iter().enumerate() {
+                    if room.kind != RoomKind::Balcony || !is_valid_simple_polygon(&room.polygon) {
+                        continue;
+                    }
+                    if point_in_polygon_strict_scaled_i128(cx2, cy2, &room.polygon, 2) {
+                        cls = CellClass::Balcony(r_idx);
+                        break;
+                    }
+                }
+            }
+            cells[idx] = cls;
+        }
+    }
+
+    // 屋外到達 BFS（外周 1 サブセル余白枠から開始、室内占有セルと室内外壁をブロック）
+    let mut exterior_reachable = vec![false; width * height];
+    let mut queue = VecDeque::new();
+    let is_passable_ext = |c: CellClass| matches!(c, CellClass::Empty | CellClass::Balcony(_));
+
+    for col in 0..width {
+        for row in [0, height - 1] {
+            let idx = row * width + col;
+            if is_passable_ext(cells[idx]) && !exterior_reachable[idx] {
+                exterior_reachable[idx] = true;
+                queue.push_back((col, row));
+            }
+        }
+    }
+    for row in 0..height {
+        for col in [0, width - 1] {
+            let idx = row * width + col;
+            if is_passable_ext(cells[idx]) && !exterior_reachable[idx] {
+                exterior_reachable[idx] = true;
+                queue.push_back((col, row));
+            }
+        }
+    }
+
+    while let Some((col, row)) = queue.pop_front() {
+        let sx = (gx0 + col as i64) as i128;
+        let sy = (gy0 + row as i64) as i128;
+
+        let neighbors: [(isize, isize, i128, i128, i128, i128); 4] = [
+            // 東: x = (sx+1)*sub
+            (
+                1,
+                0,
+                (sx + 1) * 2 * sub_i128,
+                sy * 2 * sub_i128,
+                (sx + 1) * 2 * sub_i128,
+                (sy + 1) * 2 * sub_i128,
+            ),
+            // 西: x = sx*sub
+            (
+                -1,
+                0,
+                sx * 2 * sub_i128,
+                sy * 2 * sub_i128,
+                sx * 2 * sub_i128,
+                (sy + 1) * 2 * sub_i128,
+            ),
+            // 北: y = (sy+1)*sub
+            (
+                0,
+                1,
+                sx * 2 * sub_i128,
+                (sy + 1) * 2 * sub_i128,
+                (sx + 1) * 2 * sub_i128,
+                (sy + 1) * 2 * sub_i128,
+            ),
+            // 南: y = sy*sub
+            (
+                0,
+                -1,
+                sx * 2 * sub_i128,
+                sy * 2 * sub_i128,
+                (sx + 1) * 2 * sub_i128,
+                sy * 2 * sub_i128,
+            ),
+        ];
+
+        for (dc, dr, e0x2, e0y2, e1x2, e1y2) in neighbors {
+            let nc = col as isize + dc;
+            let nr = row as isize + dr;
+            if nc < 0 || nc >= width as isize || nr < 0 || nr >= height as isize {
+                continue;
+            }
+            let n_idx = nr as usize * width + nc as usize;
+            if exterior_reachable[n_idx] || !is_passable_ext(cells[n_idx]) {
+                continue;
+            }
+            if edge_blocked_by_exterior_wall(e0x2, e0y2, e1x2, e1y2, &ext_walls) {
+                continue;
+            }
+            exterior_reachable[n_idx] = true;
+            queue.push_back((nc as usize, nr as usize));
+        }
+    }
+
+    let mut internal_void_indices = Vec::new();
+    for row in 0..height {
+        for col in 0..width {
+            let idx = row * width + col;
+            if cells[idx] == CellClass::Empty && !exterior_reachable[idx] {
+                internal_void_indices.push((gx0 + col as i64, gy0 + row as i64));
+            }
+        }
+    }
+
+    Some(FloorGridAnalysis {
+        sub_cell_mm,
+        pitch_mm,
+        gx0,
+        gy0,
+        width,
+        height,
+        cells,
+        exterior_reachable,
+        internal_void_indices,
+    })
+}
+
+/// セル集合の 4 近傍連結成分数を返し、各成分の代表座標も返す。
+fn connected_components(cells: &[(i64, i64)]) -> Vec<(i64, i64)> {
+    if cells.is_empty() {
+        return Vec::new();
+    }
+    let cell_set: BTreeSet<(i64, i64)> = cells.iter().copied().collect();
+    let mut visited: BTreeSet<(i64, i64)> = BTreeSet::new();
+    let mut reps = Vec::new();
+    for &start in cells {
+        if !visited.insert(start) {
+            continue;
+        }
+        reps.push(start);
+        let mut q = VecDeque::new();
+        q.push_back(start);
+        while let Some((x, y)) = q.pop_front() {
+            for (nx, ny) in [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)] {
+                if cell_set.contains(&(nx, ny)) && visited.insert((nx, ny)) {
+                    q.push_back((nx, ny));
+                }
+            }
+        }
+    }
+    reps
+}
+
+/// 占有サブセル集合に対する最大内接軸平行矩形 `(short_cells, long_cells, rect_area_cells)` を
+/// ヒストグラム単調スタック法 `O(W × H)` で算出する。
+fn largest_inscribed_rectangle(cells: &[(i64, i64)]) -> (usize, usize, usize) {
+    if cells.is_empty() {
+        return (0, 0, 0);
+    }
+    let min_x = cells.iter().map(|c| c.0).min().unwrap();
+    let max_x = cells.iter().map(|c| c.0).max().unwrap();
+    let min_y = cells.iter().map(|c| c.1).min().unwrap();
+    let max_y = cells.iter().map(|c| c.1).max().unwrap();
+    let w = (max_x - min_x + 1) as usize;
+    let h = (max_y - min_y + 1) as usize;
+
+    let mut occ = vec![false; w * h];
+    for &(x, y) in cells {
+        occ[(y - min_y) as usize * w + (x - min_x) as usize] = true;
+    }
+
+    let mut heights = vec![0usize; w];
+    let mut best_area = 0usize;
+    let mut best_short = 0usize;
+    let mut best_long = 0usize;
+
+    for row in 0..h {
+        for col in 0..w {
+            if occ[row * w + col] {
+                heights[col] += 1;
+            } else {
+                heights[col] = 0;
+            }
+        }
+        let mut stack: Vec<(usize, usize)> = Vec::new(); // (start_col, height)
+        for col in 0..=w {
+            let cur_h = if col < w { heights[col] } else { 0 };
+            let mut start = col;
+            while let Some(&(s_col, s_h)) = stack.last() {
+                if s_h > cur_h {
+                    stack.pop();
+                    let rect_w = col - s_col;
+                    let rect_h = s_h;
+                    let area = rect_w * rect_h;
+                    if area > best_area {
+                        best_area = area;
+                        best_short = rect_w.min(rect_h);
+                        best_long = rect_w.max(rect_h);
+                    }
+                    start = s_col;
+                } else {
+                    break;
+                }
+            }
+            if cur_h > 0 {
+                stack.push((start, cur_h));
+            }
+        }
+    }
+
+    (best_short, best_long, best_area)
+}
+
+fn evaluate_floor_connectivity(
+    floor: &Floor,
+    all_floors: &[Floor],
+) -> (BTreeSet<RoomId>, Vec<RoomId>, Option<String>) {
+    let non_void_rooms: Vec<&Room> = floor
+        .rooms
+        .iter()
+        .filter(|r| !r.is_void && r.kind != RoomKind::Void && r.kind != RoomKind::Balcony)
+        .collect();
+    if non_void_rooms.len() < 2 {
+        return (BTreeSet::new(), Vec::new(), None);
+    }
+
+    let n = non_void_rooms.len();
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut has_exit: Vec<bool> = vec![false; n];
+
+    for i in 0..n {
+        let ri = non_void_rooms[i];
+        if ri.polygon.len() < 3 {
+            continue;
+        }
+        // 外壁ドアチェック（玄関ドア等）
+        for e_idx in 0..ri.polygon.len() {
+            let e0 = ri.polygon[e_idx];
+            let e1 = ri.polygon[(e_idx + 1) % ri.polygon.len()];
+            for w in &floor.walls {
+                if w.role == WallRole::Exterior
+                    && collinear_overlap_len_mm(e0, e1, w.start, w.end) >= 500.0
+                    && floor.openings.iter().any(|o| {
+                        o.wall_id == w.id
+                            && is_door_opening(o.kind)
+                            && opening_overlaps_edge(w, o, e0, e1, 300.0)
+                    })
+                {
+                    has_exit[i] = true;
+                }
+            }
+        }
+
+        for (j, rj) in non_void_rooms.iter().enumerate().skip(i + 1) {
+            if rj.polygon.len() < 3 {
+                continue;
+            }
+            let mut connected = false;
+            for ei in 0..ri.polygon.len() {
+                let a0 = ri.polygon[ei];
+                let a1 = ri.polygon[(ei + 1) % ri.polygon.len()];
+                for ej in 0..rj.polygon.len() {
+                    let b0 = rj.polygon[ej];
+                    let b1 = rj.polygon[(ej + 1) % rj.polygon.len()];
+                    if collinear_overlap_len_mm(a0, a1, b0, b1) < 500.0 {
+                        continue;
+                    }
+                    let mut blocked_by_solid_wall = false;
+                    let mut has_connecting_door = false;
+                    for w in &floor.walls {
+                        if collinear_overlap_len_mm(a0, a1, w.start, w.end) >= 500.0
+                            && collinear_overlap_len_mm(b0, b1, w.start, w.end) >= 500.0
+                        {
+                            blocked_by_solid_wall = true;
+                            if floor.openings.iter().any(|o| {
+                                o.wall_id == w.id
+                                    && is_door_opening(o.kind)
+                                    && opening_overlaps_edge(w, o, a0, a1, 300.0)
+                                    && opening_overlaps_edge(w, o, b0, b1, 300.0)
+                            }) {
+                                has_connecting_door = true;
+                            }
+                        }
+                    }
+                    if !blocked_by_solid_wall || has_connecting_door {
+                        connected = true;
+                        break;
+                    }
+                }
+                if connected {
+                    break;
+                }
+            }
+            if connected {
+                adj[i].push(j);
+                adj[j].push(i);
+                has_exit[i] = true;
+                has_exit[j] = true;
+            }
+        }
+    }
+
+    let root_idx = if floor.floor_index <= 1 {
+        non_void_rooms
+            .iter()
+            .position(|r| r.kind == RoomKind::Entrance)
+            .or_else(|| {
+                non_void_rooms
+                    .iter()
+                    .position(|r| r.kind == RoomKind::Living)
+            })
+    } else {
+        // 2F 以上: 階段到達吹抜に接する Hallway（なければ Living、なければ先頭 Hallway）
+        let void_polys: Vec<&[Point2]> = floor
+            .rooms
+            .iter()
+            .filter(|r| r.is_void || r.kind == RoomKind::Void)
+            .map(|r| r.polygon.as_slice())
+            .collect();
+        let stair_adjacent_hall = if !void_polys.is_empty()
+            || all_floors
+                .iter()
+                .any(|f| f.stairs.iter().any(|s| s.to_floor == floor.id))
+        {
+            non_void_rooms.iter().position(|r| {
+                r.kind == RoomKind::Hallway
+                    && void_polys.iter().any(|vp| {
+                        for ei in 0..r.polygon.len() {
+                            let a0 = r.polygon[ei];
+                            let a1 = r.polygon[(ei + 1) % r.polygon.len()];
+                            for ej in 0..vp.len() {
+                                let b0 = vp[ej];
+                                let b1 = vp[(ej + 1) % vp.len()];
+                                if collinear_overlap_len_mm(a0, a1, b0, b1) >= 500.0 {
+                                    return true;
+                                }
+                            }
+                        }
+                        false
+                    })
+            })
+        } else {
+            None
+        };
+        stair_adjacent_hall
+            .or_else(|| {
+                non_void_rooms
+                    .iter()
+                    .position(|r| r.kind == RoomKind::Hallway)
+            })
+            .or_else(|| {
+                non_void_rooms
+                    .iter()
+                    .position(|r| r.kind == RoomKind::Living)
+            })
+    };
+
+    let mut unreachable = BTreeSet::new();
+    let origin_name = root_idx.map(|i| non_void_rooms[i].name.clone());
+
+    if let Some(root) = root_idx {
+        let mut visited = vec![false; n];
+        let mut q = VecDeque::new();
+        visited[root] = true;
+        q.push_back(root);
+        while let Some(cur) = q.pop_front() {
+            let cur_kind = non_void_rooms[cur].kind;
+            let can_transit = if floor.floor_index >= 2 {
+                matches!(
+                    cur_kind,
+                    RoomKind::Hallway | RoomKind::Living | RoomKind::Other
+                )
+            } else {
+                !matches!(
+                    cur_kind,
+                    RoomKind::Bathroom | RoomKind::Toilet | RoomKind::Storage
+                )
+            };
+            if !can_transit {
+                continue;
+            }
+            for &next in &adj[cur] {
+                if !visited[next] {
+                    visited[next] = true;
+                    q.push_back(next);
+                }
+            }
+        }
+        for (idx, r) in non_void_rooms.iter().enumerate() {
+            if !visited[idx] {
+                unreachable.insert(r.id);
+            }
+        }
+    }
+
+    let mut no_exit = Vec::new();
+    for (idx, r) in non_void_rooms.iter().enumerate() {
+        if !has_exit[idx] {
+            no_exit.push(r.id);
+            unreachable.insert(r.id);
+        }
+    }
+
+    (unreachable, no_exit, origin_name)
+}
+
+fn evaluate_floor_internal(
+    floor: &Floor,
+    all_floors: &[Floor],
+    pitch_mm: i64,
+    config: &ValidationConfig,
+    mut report: Option<&mut ValidationReport>,
+) -> FloorPlanMetrics {
+    let mut metrics = FloorPlanMetrics::empty(floor.id);
+    let grid = analyze_floor_grid(floor, pitch_mm);
+
+    // 1. PLAN-001: 内部未割当スペース
+    if let Some(ref g) = grid {
+        let sub_area_mm2 = (g.sub_cell_mm as i128) * (g.sub_cell_mm as i128);
+        metrics.internal_void_subcells = g.internal_void_indices.len();
+        metrics.internal_void_area_mm2 = (g.internal_void_indices.len() as i128) * sub_area_mm2;
+
+        if !g.internal_void_indices.is_empty()
+            && let Some(rep) = report.as_deref_mut()
+        {
+            let area_m2 = metrics.internal_void_area_mm2 as f64 / 1_000_000.0;
+            let div = (pitch_mm / g.sub_cell_mm).max(1);
+            let mut pitch_coords = BTreeSet::new();
+            let mut adjacent_names = BTreeSet::new();
+            let mut touches_ext = false;
+
+            for &(sx, sy) in &g.internal_void_indices {
+                pitch_coords.insert((sx.div_euclid(div), sy.div_euclid(div)));
+                let col = (sx - g.gx0) as isize;
+                let row = (sy - g.gy0) as isize;
+                for (dc, dr) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    let nc = col + dc;
+                    let nr = row + dr;
+                    if nc < 0 || nc >= g.width as isize || nr < 0 || nr >= g.height as isize {
+                        continue;
+                    }
+                    let n_idx = nr as usize * g.width + nc as usize;
+                    if g.exterior_reachable[n_idx] {
+                        touches_ext = true;
+                    }
+                    match g.cells[n_idx] {
+                        CellClass::Room(r_idx) => {
+                            adjacent_names.insert(floor.rooms[r_idx].name.clone());
+                        }
+                        CellClass::Stair(_) => {
+                            adjacent_names.insert("階段".to_string());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let coords_str: Vec<String> = pitch_coords
+                .iter()
+                .take(24)
+                .map(|(x, y)| format!("({x},{y})"))
+                .collect();
+            let adj_str = adjacent_names.into_iter().collect::<Vec<_>>().join(", ");
+            let ext_hint = if touches_ext {
+                " (外周近接のため屋外 '.' へ凹ませることも可能)"
+            } else {
+                ""
+            };
+            rep.diagnostics.push(Diagnostic {
+                rule_id: "PLAN-001".to_string(),
+                severity: Severity::Error,
+                floor_id: Some(floor.id),
+                target_ids: vec![floor.id.to_string()],
+                location: g
+                    .internal_void_indices
+                    .first()
+                    .map(|&(sx, sy)| Point2::new(sx * g.sub_cell_mm, sy * g.sub_cell_mm)),
+                message: format!(
+                    "階 '{}' 内部に未割当空白が {:.2}m² ({} subcells) あります。座標=[{}], 隣接候補=[{}]{}",
+                    floor.name,
+                    area_m2,
+                    g.internal_void_indices.len(),
+                    coords_str.join(","),
+                    adj_str,
+                    ext_hint
+                ),
+                expected: Some("internal_void_area == 0.0m2".to_string()),
+                actual: Some(format!("{area_m2:.2}m2")),
+            });
+        }
+    }
+
+    // 2. PLAN-002: 廊下・ホール面積過大
+    let mut total_interior_double: i128 = 0;
+    let mut hallway_double: i128 = 0;
+    let mut max_habitable_double: i128 = 0;
+    let mut has_habitable = false;
+    for r in &floor.rooms {
+        if r.is_void || r.kind == RoomKind::Void || r.kind == RoomKind::Balcony {
+            continue;
+        }
+        if !is_valid_simple_polygon(&r.polygon) {
+            continue;
+        }
+        let area2 = abs_double_area(&r.polygon);
+        total_interior_double += area2;
+        if r.kind == RoomKind::Hallway {
+            hallway_double += area2;
+        }
+        if matches!(r.kind, RoomKind::Bedroom | RoomKind::Living) {
+            has_habitable = true;
+            max_habitable_double = max_habitable_double.max(area2);
+        }
+    }
+    if total_interior_double > 0 && hallway_double > 0 {
+        let ratio_x100 = ((hallway_double * 10_000) / total_interior_double) as u32;
+        metrics.hallway_ratio_pct_x100 = ratio_x100;
+        let max_ratio_x100 = config.max_hallway_ratio_percent as u32 * 100;
+        let exceeds_max_hab =
+            floor.floor_index >= 2 && has_habitable && hallway_double > max_habitable_double;
+        metrics.hallway_exceeds_max_habitable = exceeds_max_hab;
+
+        if (ratio_x100 > max_ratio_x100 || exceeds_max_hab)
+            && let Some(rep) = report.as_deref_mut()
+        {
+            let ratio_pct = ratio_x100 as f64 / 100.0;
+            let hall_tatami = (hallway_double as f64 / 2_000_000.0) / 1.6562;
+            let max_hab_tatami = (max_habitable_double as f64 / 2_000_000.0) / 1.6562;
+            let candidates: Vec<String> = floor
+                .rooms
+                .iter()
+                .filter(|r| matches!(r.kind, RoomKind::Bedroom | RoomKind::Living | RoomKind::Storage))
+                .map(|r| r.name.clone())
+                .collect();
+            let reason = if exceeds_max_hab && ratio_x100 > max_ratio_x100 {
+                format!(
+                    "廊下比率 {ratio_pct:.1}% > 上限 {}% かつ 2F以上廊下 ({hall_tatami:.1}畳) > 最大居室 ({max_hab_tatami:.1}畳)",
+                    config.max_hallway_ratio_percent
+                )
+            } else if exceeds_max_hab {
+                format!(
+                    "2F以上廊下 ({hall_tatami:.1}畳) が最大居室 ({max_hab_tatami:.1}畳) を超過"
+                )
+            } else {
+                format!(
+                    "廊下比率 {ratio_pct:.1}% > 上限 {}%",
+                    config.max_hallway_ratio_percent
+                )
+            };
+            rep.diagnostics.push(Diagnostic {
+                rule_id: "PLAN-002".to_string(),
+                severity: Severity::Error,
+                floor_id: Some(floor.id),
+                target_ids: floor
+                    .rooms
+                    .iter()
+                    .filter(|r| r.kind == RoomKind::Hallway)
+                    .map(|r| r.id.to_string())
+                    .collect(),
+                location: None,
+                message: format!(
+                    "階 '{}' の廊下・ホールが過大です（{reason}）。拡張候補=[{}]",
+                    floor.name,
+                    candidates.join(", ")
+                ),
+                expected: Some(format!("<= {}%", config.max_hallway_ratio_percent)),
+                actual: Some(format!("{ratio_pct:.1}% ({hall_tatami:.1}畳)")),
+            });
+        }
+    }
+
+    // 3. PLAN-003: 動線到達性・孤立部屋・寝室貫通
+    let (unreachable, no_exit, origin_name) = evaluate_floor_connectivity(floor, all_floors);
+    metrics.unreachable_room_ids = unreachable.clone();
+    if !unreachable.is_empty()
+        && let Some(rep) = report.as_deref_mut()
+    {
+        let room_names: Vec<String> = floor
+            .rooms
+            .iter()
+            .filter(|r| unreachable.contains(&r.id))
+            .map(|r| r.name.clone())
+            .collect();
+        let origin_label = origin_name.unwrap_or_else(|| "起点".to_string());
+        let no_exit_note = if !no_exit.is_empty() {
+            format!("（出入口なし: {}件）", no_exit.len())
+        } else {
+            String::new()
+        };
+        rep.diagnostics.push(Diagnostic {
+            rule_id: "PLAN-003".to_string(),
+            severity: Severity::Error,
+            floor_id: Some(floor.id),
+            target_ids: unreachable.iter().map(|id| id.to_string()).collect(),
+            location: None,
+            message: format!(
+                "階 '{}' で起点 '{}' から他室を通り抜けずに到達できない孤立部屋があります: [{}]{no_exit_note}。共有壁にドアを追加して接続してください。",
+                floor.name,
+                origin_label,
+                room_names.join(", ")
+            ),
+            expected: Some("all non-void non-balcony rooms reachable".to_string()),
+            actual: Some(format!("unreachable={}", unreachable.len())),
+        });
+    }
+
+    // 4. PLAN-004 / PLAN-005A / PLAN-005B / PLAN-005C(一部)
+    if let Some(ref g) = grid {
+        let mut room_cells: BTreeMap<usize, Vec<(i64, i64)>> = BTreeMap::new();
+        let mut stair_cells: BTreeMap<usize, Vec<(i64, i64)>> = BTreeMap::new();
+        for row in 0..g.height {
+            for col in 0..g.width {
+                let coord = (g.gx0 + col as i64, g.gy0 + row as i64);
+                match g.cells[row * g.width + col] {
+                    CellClass::Room(idx) | CellClass::Balcony(idx) => {
+                        room_cells.entry(idx).or_default().push(coord);
+                    }
+                    CellClass::Stair(idx) => {
+                        stair_cells.entry(idx).or_default().push(coord);
+                    }
+                    CellClass::Empty => {}
+                }
+            }
+        }
+
+        let p = g.pitch_mm as i128;
+        let sub = g.sub_cell_mm as i128;
+        let toilet_long_min = (p * 3) / 2;
+
+        // 部屋単位チェック
+        for (r_idx, room) in floor.rooms.iter().enumerate() {
+            let Some(cells) = room_cells.get(&r_idx) else {
+                continue;
+            };
+            // PLAN-004: 飛び地
+            let comps = connected_components(cells);
+            if comps.len() >= 2 {
+                metrics.disconnected_room_ids.insert(room.id);
+                if let Some(rep) = report.as_deref_mut() {
+                    let reps_str: Vec<String> =
+                        comps.iter().map(|(x, y)| format!("({x},{y})")).collect();
+                    rep.diagnostics.push(Diagnostic {
+                        rule_id: "PLAN-004".to_string(),
+                        severity: Severity::Error,
+                        floor_id: Some(floor.id),
+                        target_ids: vec![room.id.to_string()],
+                        location: Some(Point2::new(comps[0].0 * g.sub_cell_mm, comps[0].1 * g.sub_cell_mm)),
+                        message: format!(
+                            "階 '{}' の部屋 '{}' が {} 個の非連結領域（飛び地）に分かれています: [{}]",
+                            floor.name,
+                            room.name,
+                            comps.len(),
+                            reps_str.join(", ")
+                        ),
+                        expected: Some("single connected component".to_string()),
+                        actual: Some(format!("components={}", comps.len())),
+                    });
+                }
+            }
+
+            let (short_c, long_c, rect_area) = largest_inscribed_rectangle(cells);
+            let short_mm = short_c as i128 * sub;
+            let long_mm = long_c as i128 * sub;
+
+            // PLAN-005A: 定型設備最小フットプリント
+            match room.kind {
+                RoomKind::Bathroom => {
+                    if short_mm < 2 * p || long_mm < 2 * p {
+                        metrics.hard_equipment_violations.insert(room.id);
+                        if let Some(rep) = report.as_deref_mut() {
+                            rep.diagnostics.push(Diagnostic {
+                                rule_id: "PLAN-005A".to_string(),
+                                severity: Severity::Error,
+                                floor_id: Some(floor.id),
+                                target_ids: vec![room.id.to_string()],
+                                location: room.polygon.first().copied(),
+                                message: format!(
+                                    "浴室 '{}' の最大内接矩形が {}x{}mm で最小 2Px2P ({}x{}mm) 未満です",
+                                    room.name, short_mm, long_mm, 2 * p, 2 * p
+                                ),
+                                expected: Some(format!(">= {}x{}mm", 2 * p, 2 * p)),
+                                actual: Some(format!("{short_mm}x{long_mm}mm")),
+                            });
+                        }
+                    }
+                }
+                RoomKind::Toilet => {
+                    if short_mm < p || long_mm < toilet_long_min {
+                        metrics.hard_equipment_violations.insert(room.id);
+                        if let Some(rep) = report.as_deref_mut() {
+                            rep.diagnostics.push(Diagnostic {
+                                rule_id: "PLAN-005A".to_string(),
+                                severity: Severity::Error,
+                                floor_id: Some(floor.id),
+                                target_ids: vec![room.id.to_string()],
+                                location: room.polygon.first().copied(),
+                                message: format!(
+                                    "トイレ '{}' の最大内接矩形が {}x{}mm で最小 1Px1.5P ({}x{}mm) 未満です",
+                                    room.name, short_mm, long_mm, p, toilet_long_min
+                                ),
+                                expected: Some(format!(">= {}x{}mm", p, toilet_long_min)),
+                                actual: Some(format!("{short_mm}x{long_mm}mm")),
+                            });
+                        }
+                    }
+                }
+                RoomKind::Washroom => {
+                    if (short_mm < 2 * p || long_mm < 2 * p)
+                        && let Some(rep) = report.as_deref_mut()
+                    {
+                        rep.diagnostics.push(Diagnostic {
+                            rule_id: "PLAN-005A".to_string(),
+                            severity: Severity::Warning,
+                            floor_id: Some(floor.id),
+                            target_ids: vec![room.id.to_string()],
+                            location: room.polygon.first().copied(),
+                            message: format!(
+                                "洗面室 '{}' の最大内接矩形が {}x{}mm で標準 2Px2P 未満です（独立手洗い・セカンド洗面の場合は許容）",
+                                room.name, short_mm, long_mm
+                            ),
+                            expected: Some(format!(">= {}x{}mm (recommended)", 2 * p, 2 * p)),
+                            actual: Some(format!("{short_mm}x{long_mm}mm")),
+                        });
+                    }
+                }
+                _ => {}
+            }
+
+            // PLAN-005B: 居室最小短辺
+            if matches!(
+                room.kind,
+                RoomKind::Living | RoomKind::Bedroom | RoomKind::Kitchen
+            ) && short_mm < 2 * p
+            {
+                metrics.narrow_habitable_violations.insert(room.id);
+                if let Some(rep) = report.as_deref_mut() {
+                    rep.diagnostics.push(Diagnostic {
+                        rule_id: "PLAN-005B".to_string(),
+                        severity: Severity::Error,
+                        floor_id: Some(floor.id),
+                        target_ids: vec![room.id.to_string()],
+                        location: room.polygon.first().copied(),
+                        message: format!(
+                            "居室 '{}' の最大内接短辺が {}mm で最小 2P ({}mm) 未満です",
+                            room.name,
+                            short_mm,
+                            2 * p
+                        ),
+                        expected: Some(format!("short_side >= {}mm", 2 * p)),
+                        actual: Some(format!("{short_mm}mm")),
+                    });
+                }
+            }
+
+            // PLAN-005C ①: Reward Hacking（個室突起: 最大内接矩形占有率 < 80%）
+            if room.kind == RoomKind::Bedroom
+                && !cells.is_empty()
+                && rect_area * 100 < cells.len() * 80
+                && let Some(rep) = report.as_deref_mut()
+            {
+                let occ_pct = (rect_area * 100) as f64 / cells.len() as f64;
+                rep.diagnostics.push(Diagnostic {
+                    rule_id: "PLAN-005C".to_string(),
+                    severity: Severity::Warning,
+                    floor_id: Some(floor.id),
+                    target_ids: vec![room.id.to_string()],
+                    location: room.polygon.first().copied(),
+                    message: format!(
+                        "個室 '{}' の形状が複雑または突起を含みます（最大内接矩形占有率 {occ_pct:.1}% < 80%）。余りマスは収納化または外周凹みで整形してください。",
+                        room.name
+                    ),
+                    expected: Some("inscribed_rect_ratio >= 80%".to_string()),
+                    actual: Some(format!("{occ_pct:.1}%")),
+                });
+            }
+        }
+
+        // 階段 PLAN-005A
+        for (s_idx, stair) in floor.stairs.iter().enumerate() {
+            let Some(cells) = stair_cells.get(&s_idx) else {
+                continue;
+            };
+            let (short_c, long_c, _) = largest_inscribed_rectangle(cells);
+            let short_mm = short_c as i128 * sub;
+            let long_mm = long_c as i128 * sub;
+            let ok_straight = short_mm >= p && long_mm >= 4 * p;
+            let ok_turn = short_mm >= 2 * p && long_mm >= 2 * p;
+            if !ok_straight && !ok_turn {
+                if let Some(rep) = report.as_deref_mut() {
+                    rep.diagnostics.push(Diagnostic {
+                        rule_id: "PLAN-005A".to_string(),
+                        severity: Severity::Error,
+                        floor_id: Some(floor.id),
+                        target_ids: vec![stair.id.to_string()],
+                        location: stair.footprint.first().copied(),
+                        message: format!(
+                            "階段の最大内接矩形が {}x{}mm で最小 1Px4P ({}x{}mm) または 2Px2P ({}x{}mm) 未満です",
+                            short_mm, long_mm, p, 4 * p, 2 * p, 2 * p
+                        ),
+                        expected: Some(format!(">= {}x{}mm or {}x{}mm", p, 4 * p, 2 * p, 2 * p)),
+                        actual: Some(format!("{short_mm}x{long_mm}mm")),
+                    });
+                }
+            }
+        }
+    }
+
+    // 5. PLAN-005C ②③⑤（階単位ソフト制約）
+    if let Some(rep) = report.as_deref_mut() {
+        let p2 = (pitch_mm as i128) * (pitch_mm as i128);
+        let tiny_storages: Vec<&Room> = floor
+            .rooms
+            .iter()
+            .filter(|r| {
+                r.kind == RoomKind::Storage
+                    && is_valid_simple_polygon(&r.polygon)
+                    && abs_double_area(&r.polygon) <= p2 * 2
+            })
+            .collect();
+        if tiny_storages.len() >= 3 {
+            rep.diagnostics.push(Diagnostic {
+                rule_id: "PLAN-005C".to_string(),
+                severity: Severity::Warning,
+                floor_id: Some(floor.id),
+                target_ids: tiny_storages.iter().map(|r| r.id.to_string()).collect(),
+                location: None,
+                message: format!(
+                    "階 '{}' に 0.5畳以下の極小収納が {} 室乱立しています。収納をまとめるか隣接居室・屋外余白へ整理してください。",
+                    floor.name,
+                    tiny_storages.len()
+                ),
+                expected: Some("<= 2 tiny storages per floor".to_string()),
+                actual: Some(format!("count={}", tiny_storages.len())),
+            });
+        }
+
+        // ③ 騒音隣接（Bedroom <-> Bathroom/Toilet が 600mm 以上共有）
+        for (i, ra) in floor.rooms.iter().enumerate() {
+            if !is_valid_simple_polygon(&ra.polygon) {
+                continue;
+            }
+            for rb in floor.rooms.iter().skip(i + 1) {
+                if !is_valid_simple_polygon(&rb.polygon) {
+                    continue;
+                }
+                let is_noisy = (ra.kind == RoomKind::Bedroom
+                    && matches!(rb.kind, RoomKind::Bathroom | RoomKind::Toilet))
+                    || (rb.kind == RoomKind::Bedroom
+                        && matches!(ra.kind, RoomKind::Bathroom | RoomKind::Toilet));
+                if !is_noisy {
+                    continue;
+                }
+                let mut shared = false;
+                for ei in 0..ra.polygon.len() {
+                    let a0 = ra.polygon[ei];
+                    let a1 = ra.polygon[(ei + 1) % ra.polygon.len()];
+                    for ej in 0..rb.polygon.len() {
+                        let b0 = rb.polygon[ej];
+                        let b1 = rb.polygon[(ej + 1) % rb.polygon.len()];
+                        if collinear_overlap_len_mm(a0, a1, b0, b1) >= 600.0 {
+                            shared = true;
+                            break;
+                        }
+                    }
+                    if shared {
+                        break;
+                    }
+                }
+                if shared {
+                    rep.diagnostics.push(Diagnostic {
+                        rule_id: "PLAN-005C".to_string(),
+                        severity: Severity::Warning,
+                        floor_id: Some(floor.id),
+                        target_ids: vec![ra.id.to_string(), rb.id.to_string()],
+                        location: None,
+                        message: format!(
+                            "階 '{}' で '{}' と '{}' が直接壁を共有しており騒音懸念があります。収納(WIC)を緩衝配置する等の改善を検討してください。",
+                            floor.name, ra.name, rb.name
+                        ),
+                        expected: Some("acoustic buffer between bedroom and wet zone".to_string()),
+                        actual: Some("direct shared wall >= 600mm".to_string()),
+                    });
+                }
+            }
+        }
+
+        // ⑤ 無窓居室（Living / Bedroom）
+        for room in &floor.rooms {
+            if !matches!(room.kind, RoomKind::Living | RoomKind::Bedroom)
+                || !is_valid_simple_polygon(&room.polygon)
+            {
+                continue;
+            }
+            let has_window = floor.walls.iter().any(|w| {
+                if w.role != WallRole::Exterior {
+                    return false;
+                }
+                floor.openings.iter().any(|o| {
+                    if o.wall_id != w.id || !is_window_opening(o.kind) {
+                        return false;
+                    }
+                    (0..room.polygon.len()).any(|ei| {
+                        let e0 = room.polygon[ei];
+                        let e1 = room.polygon[(ei + 1) % room.polygon.len()];
+                        opening_overlaps_edge(w, o, e0, e1, 100.0)
+                    })
+                })
+            });
+            if !has_window {
+                rep.diagnostics.push(Diagnostic {
+                    rule_id: "PLAN-005C".to_string(),
+                    severity: Severity::Warning,
+                    floor_id: Some(floor.id),
+                    target_ids: vec![room.id.to_string()],
+                    location: room.polygon.first().copied(),
+                    message: format!(
+                        "階 '{}' の居室 '{}' に外壁窓が1つもありません。採光・換気のため窓を追加してください。",
+                        floor.name, room.name
+                    ),
+                    expected: Some(">= 1 exterior window".to_string()),
+                    actual: Some("0 windows".to_string()),
+                });
+            }
+        }
+    }
+
+    metrics
+}
+
+/// ドキュメント全体の構造化メトリクスを算出する（`IncrementalPatch` 非退行比較用）。
+pub fn analyze_plan_metrics(doc: &ProjectDocument, config: &ValidationConfig) -> PlanMetrics {
+    let pitch_mm = doc.building.module_grid.pitch_mm().0;
+    let mut floors = BTreeMap::new();
+    for floor in &doc.building.floors {
+        let m = evaluate_floor_internal(floor, &doc.building.floors, pitch_mm, config, None);
+        floors.insert(floor.id, m);
+    }
+    PlanMetrics { floors }
+}
+
+/// `PLAN-001` 〜 `PLAN-005C` の検証を実行して `report` へ診断を追記する。
+pub(crate) fn validate_plan_quality(
+    doc: &ProjectDocument,
+    config: &ValidationConfig,
+    report: &mut ValidationReport,
+) {
+    let pitch_mm = doc.building.module_grid.pitch_mm().0;
+    let mut total_interior_double: i128 = 0;
+    let mut total_storage_double: i128 = 0;
+    let mut storage_count = 0usize;
+
+    for floor in &doc.building.floors {
+        let _ = evaluate_floor_internal(
+            floor,
+            &doc.building.floors,
+            pitch_mm,
+            config,
+            Some(report),
+        );
+        for r in &floor.rooms {
+            if r.is_void || r.kind == RoomKind::Void || r.kind == RoomKind::Balcony {
+                continue;
+            }
+            if !is_valid_simple_polygon(&r.polygon) {
+                continue;
+            }
+            let area2 = abs_double_area(&r.polygon);
+            total_interior_double += area2;
+            if r.kind == RoomKind::Storage {
+                total_storage_double += area2;
+                storage_count += 1;
+            }
+        }
+    }
+
+    // PLAN-005C ④: 建物全体の収納率不足
+    if total_interior_double > 0 {
+        let ratio_pct = (total_storage_double as f64 * 100.0) / total_interior_double as f64;
+        if storage_count == 0 || ratio_pct < config.min_storage_ratio_percent as f64 {
+            report.diagnostics.push(Diagnostic {
+                rule_id: "PLAN-005C".to_string(),
+                severity: Severity::Warning,
+                floor_id: None,
+                target_ids: vec!["building.storage_ratio".to_string()],
+                location: None,
+                message: format!(
+                    "建物全体の収納比率が {ratio_pct:.1}% ({storage_count}室) で推奨下限 {}% 未満です。",
+                    config.min_storage_ratio_percent
+                ),
+                expected: Some(format!(">= {}%", config.min_storage_ratio_percent)),
+                actual: Some(format!("{ratio_pct:.1}% ({storage_count} rooms)")),
+            });
+        }
+    }
+}
+
+/// 検証済みドキュメントに対する決定論的品質スコア（0..=100）を算出する（Phase 1.5a-1 版）。
+pub fn score_floorplan_quality(
+    doc: &ProjectDocument,
+    report: &ValidationReport,
+) -> PlanQualityScore {
+    let mut score: i32 = 100;
+    let mut deductions = Vec::new();
+
+    for d in &report.diagnostics {
+        let pts: u8 = match d.rule_id.as_str() {
+            "PLAN-001" | "PLAN-002" | "PLAN-003" | "PLAN-004" | "PLAN-005A" | "PLAN-005B" => 15,
+            "PLAN-005C" => {
+                if d.message.contains("複雑または突起") {
+                    8
+                } else if d.message.contains("極小収納") {
+                    8
+                } else if d.message.contains("騒音懸念") {
+                    6
+                } else if d.message.contains("外壁窓が1つもありません") {
+                    5
+                } else {
+                    4
+                }
+            }
+            "STRUCT-001" if d.severity == Severity::Warning => 3,
+            "STRUCT-001" => 15,
+            "STRUCT-002" | "STRUCT-003" | "WALL-001" | "WALL-002" | "WALL-003" => 15,
+            _ if d.severity == Severity::Error => 10,
+            _ => 0,
+        };
+        if pts > 0 {
+            score -= pts as i32;
+            deductions.push(PlanQualityDeduction {
+                rule_id: d.rule_id.clone(),
+                points: pts,
+                reason: d.message.clone(),
+            });
+        }
+    }
+
+    // 廊下率 15〜20% 軽微減点
+    for floor in &doc.building.floors {
+        let mut total_d: i128 = 0;
+        let mut hall_d: i128 = 0;
+        for r in &floor.rooms {
+            if r.is_void
+                || r.kind == RoomKind::Void
+                || r.kind == RoomKind::Balcony
+                || !is_valid_simple_polygon(&r.polygon)
+            {
+                continue;
+            }
+            let a = abs_double_area(&r.polygon);
+            total_d += a;
+            if r.kind == RoomKind::Hallway {
+                hall_d += a;
+            }
+        }
+        if total_d > 0 {
+            let pct = (hall_d as f64 * 100.0) / total_d as f64;
+            if pct > 15.0 && pct <= 20.0 {
+                let pts = (pct - 15.0).ceil() as u8;
+                score -= pts as i32;
+                deductions.push(PlanQualityDeduction {
+                    rule_id: "SCORE-HALLWAY".to_string(),
+                    points: pts,
+                    reason: format!("階 '{}' の廊下比率が {pct:.1}%（理想15%以下）", floor.name),
+                });
+            }
+        }
+    }
+
+    PlanQualityScore {
+        total: score.clamp(0, 100) as u8,
+        deductions,
+    }
+}
