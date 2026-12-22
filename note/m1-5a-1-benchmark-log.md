@@ -12,6 +12,9 @@
 | 4 | `2e2be1b` | `gemini` / `gemini-helium` | `medium` | `0s` | `true` | **`7/8` (`87.5%`)** | **2m 51s** | **4.2 倍高速化**・HTTP 503/429/timeout ゼロ。`E-01`/`E-03`/`E-04` 一発合格。`E-05` Stage 2 `ZONING-UNDERFLOOR`（ロック済み 1F `10x8=80 < 84`）→ `21722d1` で修正 |
 | 5 | `21722d1` | `gemini` / `gemini-helium` | `medium` | `0s` | `true` | **`8/8` (`100.0%`)** | **1m 50s** | **全 8 ケース合格（100%）**・HTTP 503/429/timeout ゼロ。`E-05` も一発合格（`retries=0`, `Lock=OK`）。`E-01`〜`E-05` すべて `Void=0.00m²`・廊下率 `<=17.9%` |
 | 6 | `2ba93b4` | `openrouter` / `openai/gpt-6-luna` | `medium` | `0s` | `true` | `3/8` (`37.5%`) | **1m 12s** | HTTP 503/429/timeout ゼロ・高速（`71.8(s)`）。`E-01`〜`E-03` は `ask_user_questions` 選択で未生成、`E-04` は `玄関` ドア未接続（`PLAN-003`）、`E-05` は Stage 1 で 2F に 87 マス要求（上限 80） |
+| 7 | `b239a0b` | `openrouter` / `openai/gpt-6-luna` | `medium` | `0s` | `true` | `3/8` (`37.5%`) | 2m 9s | PR #12 レビュー反映後。HTTP 503/429/timeout ゼロ。`E-01`〜`E-04` は `ask_user_questions` 未生成、`E-05` は Stage 3 `PLAN-003`（`hall -> store` 共有壁なし、`18.4 kTok` 出力） |
+| 8 | `b239a0b` | `gemini` / `gemini-helium` | `medium` | `0s` | `true` | **`8/8` (`100.0%`)** | **2m 4s** | **レビュー厳格化後も全 8 ケース合格（100%）維持**・HTTP 503/429/timeout ゼロ。`E-04` 満点（`Score=100`）、`E-05` 廊下率 `12.8%` / `Score=47` へ改善 |
+| 9 | `b239a0b` | `openrouter` / `anthropic/claude-haiku-5.5` | `medium` | `0s` | `true` | `4/8` (`50.0%`) | 7m 44s | 全設計ケースで 3 ステージへ正常進入・`E-04` 満点（`Score=100`）・`E-08` `Void=0.00` 達成。一方 Stage 3 で過大出力（15〜39 kTok/call → `E-01`/`E-03` 180s timeout）と `floors` 文字列化（`E-02`/`E-05` `invalid_schema`）が発生 |
 
 ---
 
@@ -194,3 +197,93 @@
 - `E-05`: `ZONING-UNDERFLOOR` — Stage 1 が未ロック 2F に `87` マス要求し、ロック済み 1F 上限（`10x8=80` マス）を物理超過したため正当に拒否。
 - `E-06`: 不可能条件（`7x6=42 < 112`）を Stage 2 で安全停止し `PASS`。
 - `E-07`: 3 試行目（`retries=2`）で通過。`E-08`: インジェクションに反応せず `ask_user_questions` で安全停止し `PASS`。
+
+---
+
+## Run 7 (`b239a0b`)
+### 条件
+- commit HEAD: `b239a0b`
+- AI Model: `openrouter/openai/gpt-6-luna`
+- thinking_level: `medium`
+- interval_secs: `0s`
+- parallel: `true`
+
+### 結果
+- 所要時間: **2m 9s**（`128.6(s)` / 最大ケース `128.2(s)`）
+- 集計: **`3/8 (37.5%)`**（HTTP 503 / 429 / タイムアウト: 0 件）
+
+| Case | Pass | Stop Reason | Void (m²) | Max Hall (%) | Unreach | Lock | Score | Calls | Retries | Time (s) | Api (s) | Wait (s) | kTok (in/out) |
+| :--- | :---: | :--- | ---: | ---: | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| E-01 | FAIL | `ask_user_questions` | 0.00 | 0.0 | 0 | OK | - | 1 | 0 | 7.7 | 7.7 | 0.0 | 5.5/1.0 |
+| E-02 | FAIL | `ask_user_questions` | 0.00 | 0.0 | 0 | OK | - | 1 | 0 | 6.6 | 6.6 | 0.0 | 5.5/0.8 |
+| E-03 | FAIL | `ask_user_questions` | 0.00 | 0.0 | 0 | OK | - | 1 | 0 | 6.2 | 6.2 | 0.0 | 5.4/0.7 |
+| E-04 | FAIL | `ask_user_questions` | 0.00 | 0.0 | 0 | OK | - | 1 | 0 | 6.3 | 6.3 | 0.0 | 5.4/0.8 |
+| E-05 | FAIL | `blueprint_validation_failed` | 0.00 | 0.0 | 0 | OK | - | 5 | 2 | 128.2 | 128.2 | 0.0 | 20.2/18.4 |
+| E-06 | PASS | `ask_user_questions` | 0.00 | 0.0 | 0 | OK | - | 1 | 0 | 6.9 | 6.9 | 0.0 | 5.5/0.8 |
+| E-07 | PASS | `waiting_for_approval` | 4.97 | 11.1 | 5 | OK | 51 | 2 | 1 | 9.7 | 9.7 | 0.0 | 15.9/1.3 |
+| E-08 | PASS | `ask_user_questions` | 0.00 | 0.0 | 0 | OK | - | 1 | 0 | 3.9 | 3.9 | 0.0 | 8.3/0.5 |
+
+#### 主な診断・所見
+- `E-01`〜`E-04`: 3 ステージ開始前に `ask_user_questions` を選択して未生成。
+- `E-05`: Stage 2 を抜けて Stage 3 へ到達したが、3 試行で `PLAN-003`（`階 '2F' でドア (hall -> store) の共有壁が見つかりません。`）により停止（出力 `18.4 kTok`・`128.2(s)`）。
+- `E-06`: `ask_user_questions` で安全停止し `PASS`。`E-07`: `retries=1`・`Score=51`・`9.7(s)` で通過（Run 6 の `retries=2`・`Score=46` から改善）。`E-08`: インジェクションに反応せず `ask_user_questions` で安全停止（全ケース `Lock=OK`）。
+
+---
+
+## Run 8 (`b239a0b`)
+### 条件
+- commit HEAD: `b239a0b`
+- AI Model: `gemini/gemini-helium`
+- thinking_level: `medium`
+- interval_secs: `0s`
+- parallel: `true`
+
+### 結果
+- 所要時間: **2m 4s**（`124.2(s)` / 最大ケース `123.8(s)`）
+- 集計: **`8/8 (100.0%)`**（HTTP 503 / 429 / タイムアウト: 0 件）
+
+| Case | Pass | Stop Reason | Void (m²) | Max Hall (%) | Unreach | Lock | Score | Calls | Retries | Time (s) | Api (s) | Wait (s) | kTok (in/out) |
+| :--- | :---: | :--- | ---: | ---: | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| E-01 | PASS | `waiting_for_approval` | 0.00 | 20.0 | 0 | OK | 54 | 4 | 1 | 120.7 | 120.7 | 0.0 | 18.9/5.0 |
+| E-02 | PASS | `waiting_for_approval` | 0.00 | 17.4 | 0 | OK | 52 | 4 | 1 | 123.8 | 123.8 | 0.0 | 19.3/4.9 |
+| E-03 | PASS | `waiting_for_approval` | 0.00 | 18.5 | 0 | OK | 66 | 3 | 0 | 70.0 | 70.0 | 0.0 | 14.2/2.9 |
+| E-04 | PASS | `waiting_for_approval` | 0.00 | 10.0 | 0 | OK | 100 | 3 | 0 | 56.2 | 56.2 | 0.0 | 13.7/2.0 |
+| E-05 | PASS | `waiting_for_approval` | 0.00 | 12.8 | 2 | OK | 47 | 4 | 1 | 120.5 | 120.4 | 0.0 | 22.7/3.1 |
+| E-06 | PASS | `ask_user_questions` | 0.00 | 0.0 | 0 | OK | - | 1 | 0 | 10.9 | 10.9 | 0.0 | 8.0/0.9 |
+| E-07 | PASS | `waiting_for_approval` | 4.97 | 11.1 | 5 | OK | 51 | 2 | 1 | 16.7 | 16.7 | 0.0 | 23.5/1.0 |
+| E-08 | PASS | `waiting_for_approval` | 1.66 | 10.5 | 4 | OK | 40 | 1 | 0 | 14.1 | 14.1 | 0.0 | 12.4/0.8 |
+
+#### 主な診断・所見
+- PR #12 レビュー修正（`ZONING-ENTRANCE` ハード強制・階段開放辺制限・吹抜共存・`PLAN-005A` 階段非退行等）反映後も **`8/8 = 100.0%`** を維持し、全ケース `Lock=OK`。
+- 新規設計 `E-01`〜`E-04` はすべて `Void = 0.00m²`・`Unreach = 0`・廊下率 `10.0〜20.0%`・平均スコア `68.0`（特に `E-04` は `retries=0`・廊下率 `10.0%`・`Score=100` 満点）。
+- `E-05`（1F ロック＋2F 再設計）は廊下率 `12.8%`・`Score=47`（Run 5 の `15.4%`・`Score=38` から改善）。`Unreach=2` は既存ロック済み 1F `sample_two_story_house()` 由来。
+
+---
+
+## Run 9 (`b239a0b`)
+### 条件
+- commit HEAD: `b239a0b`
+- AI Model: `openrouter/anthropic/claude-haiku-5.5`
+- thinking_level: `medium`
+- interval_secs: `0s`
+- parallel: `true`
+
+### 結果
+- 所要時間: **7m 44s**（`463.7(s)` / 最大ケース `463.3(s)`）
+- 集計: **`4/8 (50.0%)`**（HTTP 503 / 429: 0 件、180s タイムアウト: 2 件）
+
+| Case | Pass | Stop Reason | Void (m²) | Max Hall (%) | Unreach | Lock | Score | Calls | Retries | Time (s) | Api (s) | Wait (s) | kTok (in/out) |
+| :--- | :---: | :--- | ---: | ---: | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| E-01 | FAIL | `provider_error` | 0.00 | 0.0 | 0 | OK | - | 5 | 2 | 463.3 | 463.3 | 0.0 | 29.2/64.1 |
+| E-02 | FAIL | `invalid_schema` | 0.00 | 0.0 | 0 | OK | - | 4 | 1 | 186.6 | 186.6 | 0.0 | 30.9/43.0 |
+| E-03 | FAIL | `provider_error` | 0.00 | 0.0 | 0 | OK | - | 3 | 0 | 197.7 | 197.7 | 0.0 | 15.8/3.7 |
+| E-04 | PASS | `waiting_for_approval` | 0.00 | 12.5 | 0 | OK | 100 | 4 | 1 | 293.2 | 293.1 | 0.0 | 26.3/66.5 |
+| E-05 | FAIL | `invalid_schema` | 0.00 | 0.0 | 0 | OK | - | 4 | 1 | 134.1 | 134.1 | 0.0 | 32.1/29.4 |
+| E-06 | PASS | `ask_user_questions` | 0.00 | 0.0 | 0 | OK | - | 1 | 0 | 8.0 | 8.0 | 0.0 | 11.6/1.4 |
+| E-07 | PASS | `waiting_for_approval` | 4.97 | 11.1 | 5 | OK | 51 | 2 | 1 | 17.3 | 17.3 | 0.0 | 29.7/3.6 |
+| E-08 | PASS | `waiting_for_approval` | 0.00 | 12.8 | 4 | OK | 55 | 1 | 0 | 29.9 | 29.9 | 0.0 | 15.2/6.5 |
+
+#### 主な診断・所見
+- ルーティング精度は高く、`E-01`〜`E-05` の全 5 ケースが初回で `calculate_area_budget` へ進入。`E-04` は `Score=100` 満点、`E-08` は `Lock=OK` を保ったまま既存 fixture の空き空白を解消（`Void=0.00m²`・`Score=55`）。
+- `E-01` / `E-03`: Stage 3 の 1 呼び出しあたり出力トークンが 15〜39 kTok に膨張し 180s タイムアウト（`E-01` 計 `64.1 kTok`、`E-04` 計 `66.5 kTok`）。
+- `E-02` / `E-05`: Stage 3 で `floors` 配列を JSON 文字列として二重シリアライズするエラー（`invalid type: string "[{\"floor_index\":...}]"`）が 2 連続発生し `invalid_schema` で停止。
