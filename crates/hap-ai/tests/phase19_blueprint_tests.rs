@@ -13,7 +13,7 @@ use hap_engine::{ChangeSource, PatchBatch, PatchEngine, PatchOp};
 use hap_model::fixtures::empty_project;
 use hap_model::{
     Floor, FloorId, LockTarget, Mm, ModuleGrid, OpeningKind, Point2, RoadEdge, RoofKind, RoomKind,
-    StairKind,
+    StairKind, WallRole,
 };
 use hap_validator::{ValidationConfig, ValidationProfile};
 
@@ -1627,14 +1627,29 @@ fn t_19b_19_zoning_skips_underfloor_on_locked_floor_only() {
 fn t_19b_20_living_void_coexists_with_stair_void_and_stair_open_edge_keeps_exterior_wall() {
     let doc = setup_doc(ModuleGrid::Shaku910 {}, 0.0, 0);
     let engine = PatchEngine::new(doc);
+    let floor1_id = engine.document().building.floors[0].id;
 
-    // 1F: 6x6 グリッド。2x2 階段 ST=(x=0..2, y=4..6) の北辺 (y=6) は屋外、東辺 (x=2) はホール (y=4..6)。
-    // entry_side_1f を North（屋外に面する）にしても、非通行側のため外壁が抜けず WALL-001 にならないこと。
-    // 2F: 階段吹抜 (0..2, 4..6) と別個のリビング吹抜 RoomKind::Void (4..6, 0..2) を併用。
+    // L字型 8x6 グリッド（910mm）。1F・2F の外周フットプリントは 42 セルで完全一致。
+    // 階段 ST=(x=0..2, y=4..6) が北西に 1 セル突出し、entry_side_1f / exit_side_2f はともに East。
+    // 東辺 (x=2, y=4..6) のうち下半分 (2, 4) は通行可能部屋（HL / HL2）に接して開放（壁なし）、
+    // 上半分 (2, 5) は屋外（非通行）に接するため外壁（WallRole::Exterior）が保持される。
+    // 2F は自動生成の「階段吹抜」と別個のリビング吹抜 RoomKind::Void（「リビング吹抜」）を併用。
     let f1 = BlueprintFloor {
         floor_index: 1,
         name: "1F".to_string(),
         rooms: vec![
+            BlueprintRoom {
+                key: "BR1".to_string(),
+                name: "1F洋室".to_string(),
+                kind: RoomKind::Bedroom,
+                rects: vec![GridRect {
+                    x: 0,
+                    y: 0,
+                    w: 2,
+                    h: 4,
+                }],
+                ceiling_height_override: None,
+            },
             BlueprintRoom {
                 key: "EN".to_string(),
                 name: "玄関".to_string(),
@@ -1651,20 +1666,12 @@ fn t_19b_20_living_void_coexists_with_stair_void_and_stair_open_edge_keeps_exter
                 key: "HL".to_string(),
                 name: "ホール".to_string(),
                 kind: RoomKind::Hallway,
-                rects: vec![
-                    GridRect {
-                        x: 0,
-                        y: 0,
-                        w: 2,
-                        h: 4,
-                    },
-                    GridRect {
-                        x: 2,
-                        y: 2,
-                        w: 2,
-                        h: 4,
-                    },
-                ],
+                rects: vec![GridRect {
+                    x: 2,
+                    y: 2,
+                    w: 2,
+                    h: 3,
+                }],
                 ceiling_height_override: None,
             },
             BlueprintRoom {
@@ -1674,8 +1681,8 @@ fn t_19b_20_living_void_coexists_with_stair_void_and_stair_open_edge_keeps_exter
                 rects: vec![GridRect {
                     x: 4,
                     y: 0,
-                    w: 2,
-                    h: 6,
+                    w: 4,
+                    h: 5,
                 }],
                 ceiling_height_override: None,
             },
@@ -1693,15 +1700,27 @@ fn t_19b_20_living_void_coexists_with_stair_void_and_stair_open_edge_keeps_exter
             },
             BlueprintDoor {
                 from: "HL".to_string(),
+                to: "BR1".to_string(),
+                prefer: DoorPreference::Hinged,
+            },
+            BlueprintDoor {
+                from: "HL".to_string(),
                 to: "LD".to_string(),
                 prefer: DoorPreference::Sliding,
             },
         ],
-        windows: vec![BlueprintWindow {
-            room: "LD".to_string(),
-            side: CardinalSide::South,
-            style: WindowStyle::SweepWindow,
-        }],
+        windows: vec![
+            BlueprintWindow {
+                room: "BR1".to_string(),
+                side: CardinalSide::West,
+                style: WindowStyle::StandardWindow,
+            },
+            BlueprintWindow {
+                room: "LD".to_string(),
+                side: CardinalSide::South,
+                style: WindowStyle::SweepWindow,
+            },
+        ],
     };
     let f2 = BlueprintFloor {
         floor_index: 2,
@@ -1713,14 +1732,14 @@ fn t_19b_20_living_void_coexists_with_stair_void_and_stair_open_edge_keeps_exter
                 kind: RoomKind::Hallway,
                 rects: vec![GridRect {
                     x: 2,
-                    y: 0,
+                    y: 3,
                     w: 2,
-                    h: 6,
+                    h: 2,
                 }],
                 ceiling_height_override: None,
             },
             BlueprintRoom {
-                key: "BR".to_string(),
+                key: "BR2".to_string(),
                 name: "主寝室".to_string(),
                 kind: RoomKind::Bedroom,
                 rects: vec![
@@ -1731,12 +1750,24 @@ fn t_19b_20_living_void_coexists_with_stair_void_and_stair_open_edge_keeps_exter
                         h: 4,
                     },
                     GridRect {
-                        x: 4,
-                        y: 2,
+                        x: 2,
+                        y: 0,
                         w: 2,
-                        h: 4,
+                        h: 3,
                     },
                 ],
+                ceiling_height_override: None,
+            },
+            BlueprintRoom {
+                key: "BR3".to_string(),
+                name: "子ども部屋".to_string(),
+                kind: RoomKind::Bedroom,
+                rects: vec![GridRect {
+                    x: 4,
+                    y: 2,
+                    w: 4,
+                    h: 3,
+                }],
                 ceiling_height_override: None,
             },
             BlueprintRoom {
@@ -1746,27 +1777,41 @@ fn t_19b_20_living_void_coexists_with_stair_void_and_stair_open_edge_keeps_exter
                 rects: vec![GridRect {
                     x: 4,
                     y: 0,
-                    w: 2,
+                    w: 4,
                     h: 2,
                 }],
                 ceiling_height_override: None,
             },
         ],
-        doors: vec![BlueprintDoor {
-            from: "HL2".to_string(),
-            to: "BR".to_string(),
-            prefer: DoorPreference::Hinged,
-        }],
-        windows: vec![BlueprintWindow {
-            room: "BR".to_string(),
-            side: CardinalSide::North,
-            style: WindowStyle::StandardWindow,
-        }],
+        doors: vec![
+            BlueprintDoor {
+                from: "HL2".to_string(),
+                to: "BR2".to_string(),
+                prefer: DoorPreference::Hinged,
+            },
+            BlueprintDoor {
+                from: "HL2".to_string(),
+                to: "BR3".to_string(),
+                prefer: DoorPreference::Hinged,
+            },
+        ],
+        windows: vec![
+            BlueprintWindow {
+                room: "BR2".to_string(),
+                side: CardinalSide::South,
+                style: WindowStyle::StandardWindow,
+            },
+            BlueprintWindow {
+                room: "BR3".to_string(),
+                side: CardinalSide::North,
+                style: WindowStyle::StandardWindow,
+            },
+        ],
     };
     let bp = CompileFloorplanBlueprintArgs {
         scope: BlueprintScope::FullBuilding,
         subdivision: 1,
-        grid_cols: 6,
+        grid_cols: 8,
         grid_rows: 6,
         floors: vec![f1, f2],
         stairs: vec![BlueprintStair {
@@ -1779,26 +1824,107 @@ fn t_19b_20_living_void_coexists_with_stair_void_and_stair_open_edge_keeps_exter
             kind: StairKind::LShaped,
             from_floor_index: 1,
             to_floor_index: 2,
-            // 屋外側を誤って開放指定しても外壁は省略されない
-            entry_side_1f: CardinalSide::North,
+            entry_side_1f: CardinalSide::East,
             exit_side_2f: CardinalSide::East,
         }],
         roof_kind: Some(RoofKind::Gable),
         idempotency_key: "void-coexist-and-stair-ext".to_string(),
-        rationale: "リビング吹抜共存と階段屋外壁保護".to_string(),
+        rationale: "リビング吹抜共存と階段非通行側外壁保護".to_string(),
     };
-    match compile_floorplan_blueprint(&engine, &bp, None, &bp_val_cfg()) {
-        Ok(out) => {
-            assert!(!out.report.has_rule("PLAN-001"));
-            assert!(!out.report.has_rule("WALL-001"));
-        }
-        Err(BlueprintCompileError::ValidationFailed { rule_ids, .. }) => {
-            assert!(
-                !rule_ids.iter().any(|r| r == "PLAN-001" || r == "WALL-001"),
-                "living Void must coexist with stair void and stair exterior wall must remain intact, got {rule_ids:?}"
-            );
-        }
-        Err(other) => panic!("unexpected compile error: {other}"),
+    let out = compile_floorplan_blueprint(&engine, &bp, None, &bp_val_cfg())
+        .expect("living Void coexistence and stair non-passable exterior wall must compile Ok");
+    assert!(!out.report.has_rule("PLAN-001"));
+    assert!(!out.report.has_rule("WALL-001"));
+    assert!(!out.report.has_rule("STRUCT-003"));
+
+    let floor2_id = out
+        .batch
+        .operations
+        .iter()
+        .find_map(|op| match op {
+            PatchOp::AddFloor { floor } if floor.floor_index == 2 => Some(floor.id),
+            _ => None,
+        })
+        .expect("2F AddFloor must exist");
+
+    // 2F 吹抜共存: 自動生成「階段吹抜」と「リビング吹抜」のちょうど 2 件
+    let f2_voids: Vec<_> = out
+        .batch
+        .operations
+        .iter()
+        .filter_map(|op| match op {
+            PatchOp::AddRoom { floor_id, room }
+                if *floor_id == floor2_id && room.kind == RoomKind::Void =>
+            {
+                Some(room)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        f2_voids.len(),
+        2,
+        "2F must contain exactly 2 Void rooms (stair void + living void), got {:?}",
+        f2_voids.iter().map(|r| &r.name).collect::<Vec<_>>()
+    );
+    assert!(
+        f2_voids
+            .iter()
+            .any(|r| r.name == "リビング吹抜" && r.is_void),
+        "2F must contain 'リビング吹抜' with is_void == true"
+    );
+    assert!(
+        f2_voids.iter().any(|r| r.name == "階段吹抜" && r.is_void),
+        "2F must contain '階段吹抜' with is_void == true"
+    );
+
+    // 階段東辺 (x = st_x1): 下半分 [st_y0, mid_y] は通行可能側で壁なし、
+    // 上半分 [mid_y, st_y1] は屋外（非通行側）で WallRole::Exterior の壁を保持する
+    let stair = out
+        .batch
+        .operations
+        .iter()
+        .find_map(|op| match op {
+            PatchOp::AddStair { floor_id, stair } if *floor_id == floor1_id => Some(stair),
+            _ => None,
+        })
+        .expect("1F AddStair must exist");
+    let st_x1 = stair.footprint.iter().map(|p| p.x.0).max().unwrap();
+    let st_y0 = stair.footprint.iter().map(|p| p.y.0).min().unwrap();
+    let st_y1 = stair.footprint.iter().map(|p| p.y.0).max().unwrap();
+    let mid_y = st_y0 + 910;
+
+    for (label, fid) in [("1F", floor1_id), ("2F", floor2_id)] {
+        let east_edge_walls: Vec<_> = out
+            .batch
+            .operations
+            .iter()
+            .filter_map(|op| match op {
+                PatchOp::AddWall { floor_id, wall }
+                    if *floor_id == fid && wall.start.x.0 == st_x1 && wall.end.x.0 == st_x1 =>
+                {
+                    let wy0 = wall.start.y.0.min(wall.end.y.0);
+                    let wy1 = wall.start.y.0.max(wall.end.y.0);
+                    Some((wall, wy0, wy1))
+                }
+                _ => None,
+            })
+            .collect();
+
+        assert!(
+            east_edge_walls
+                .iter()
+                .any(|(w, wy0, wy1)| w.role == WallRole::Exterior
+                    && *wy0 <= mid_y
+                    && *wy1 >= st_y1),
+            "{label} stair non-passable east half [{mid_y}, {st_y1}] at x={st_x1} must retain Exterior wall, got {east_edge_walls:?}"
+        );
+        assert!(
+            !east_edge_walls
+                .iter()
+                .any(|(_, wy0, wy1)| *wy0 < mid_y && *wy1 > st_y0),
+            "{label} stair passable east half ({st_y0}, {mid_y}) at x={st_x1} must stay open without wall, got {east_edge_walls:?}"
+        );
     }
 }
 
