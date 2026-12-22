@@ -11,10 +11,24 @@ import { useUiStore } from "../store/uiStore";
 interface RightSidebarProps {
   viewModel: ViewModel;
   aiBusy: boolean;
+  runningSessionIds?: Record<string, boolean>;
   proposalBusy: boolean;
   aiError: string | null;
-  onSubmitAiPrompt: (prompt: string) => void;
-  onCancelAiPrompt: () => void;
+  onSubmitAiPrompt: (
+    prompt: string,
+    sessionId?: string,
+    profileId?: string | null,
+  ) => void;
+  onCancelAiPrompt: (sessionId?: string) => void;
+  onCreateSession?: () => void;
+  onSwitchSession?: (sessionId: string) => void;
+  onDeleteSession?: (sessionId: string) => void;
+  onUpdateSessionConfig?: (
+    sessionId: string,
+    profileId: string | null,
+    thinkingEffort: ThinkingEffort | null,
+  ) => void;
+  onUnlockSecretVault?: (passphrase: string) => Promise<void>;
   onApproveProposal: (
     runId: string,
     idempotencyKey: string,
@@ -31,10 +45,16 @@ interface RightSidebarProps {
 export function RightSidebar({
   viewModel,
   aiBusy,
+  runningSessionIds,
   proposalBusy,
   aiError,
   onSubmitAiPrompt,
   onCancelAiPrompt,
+  onCreateSession,
+  onSwitchSession,
+  onDeleteSession,
+  onUpdateSessionConfig,
+  onUnlockSecretVault,
   onApproveProposal,
   onRejectProposal,
   onApplyHumanPatch,
@@ -85,10 +105,16 @@ export function RightSidebar({
           <AiChatPanel
             viewModel={viewModel}
             aiBusy={aiBusy}
+            runningSessionIds={runningSessionIds}
             proposalBusy={proposalBusy}
             aiError={aiError}
-            onSubmitPrompt={onSubmitAiPrompt}
+            onSubmitPrompt={onSubmitPromptSafe(onSubmitAiPrompt)}
             onCancelPrompt={onCancelAiPrompt}
+            onCreateSession={onCreateSession}
+            onSwitchSession={onSwitchSession}
+            onDeleteSession={onDeleteSession}
+            onUpdateSessionConfig={onUpdateSessionConfig}
+            onUnlockSecretVault={onUnlockSecretVault}
             onApproveProposal={onApproveProposal}
             onRejectProposal={onRejectProposal}
             onOpenSettings={onOpenSettings}
@@ -105,4 +131,14 @@ export function RightSidebar({
       </div>
     </aside>
   );
+}
+
+function onSubmitPromptSafe(
+  fn: (
+    prompt: string,
+    sessionId?: string,
+    profileId?: string | null,
+  ) => void,
+) {
+  return fn;
 }

@@ -1,6 +1,7 @@
 pub mod credentials;
 pub mod providers;
 pub mod settings;
+pub mod vault;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -9,23 +10,32 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use hap_engine::{ApplyResult, ChangeSource, EngineError, PatchBatch, PatchEngine, PatchOp};
+pub use hap_model::ThinkingEffort;
 use hap_model::{
-    ColumnKind, ConstructionMethod, ModuleGrid, OpeningKind, Point2, ProjectDocument, QuestionCard,
-    ResolvedLocks, Roof, RoomKind, Site, StairKind, WallRole,
+    ColumnKind, ConstructionMethod, FloorId, ModuleGrid, Opening, OpeningId, OpeningKind, Point2,
+    ProjectDocument, QuestionCard, ResolvedLocks, Roof, RoomKind, Site, StairKind, SwingDirection,
+    SwingSide, WallId, WallRole,
 };
-use hap_validator::{Severity, ValidationReport};
+use hap_validator::{Diagnostic, Severity, ValidationReport};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
-pub use credentials::{CredentialError, ManagedCredentialStore, OsKeyringCredentialStore};
+pub use credentials::{
+    CredentialError, ManagedCredentialStore, OsKeyringCredentialStore, VaultStatusMode,
+};
 pub use providers::{
-    AnthropicProvider, CliSubprocessProvider, GeminiProvider, OpenAiCompatibleProvider,
-    ProviderFactory, validate_local_endpoint,
+    AgyCliProvider, AnthropicProvider, CliSubprocessProvider, GeminiProvider,
+    OpenAiCompatibleProvider, ProviderFactory, fetch_agy_cli_models, fetch_provider_models,
+    validate_local_endpoint,
 };
 pub use settings::{
     AiSettings, AiSettingsError, DEFAULT_PROVIDER_TIMEOUT_SECS, ProviderKind, ProviderProfile,
     load_ai_settings, save_ai_settings, validate_cli_command,
+};
+pub use vault::{
+    EncryptedVaultCredentialStore, InMemoryVaultBackend, LegacyCredentialMigrator,
+    MasterKeyBackend, OsKeyringMasterKeyBackend, UnavailableVaultCredentialStore, VaultKdfMode,
 };
 
 /// 自動修正リトライ上限（初回 + リトライ 2 回 = 最大 3 回の LLM 呼び出し）。
@@ -334,17 +344,6 @@ pub struct ChatTurn {
     pub content: String,
 }
 
-/// AIモデルの思考の深さ（Reasoning / Thinking effort）。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ThinkingEffort {
-    Low,
-    #[default]
-    Medium,
-    High,
-    ExtraHigh,
-}
-
 /// LLM リクエストペイロード（秘密情報は一切含めない）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -569,6 +568,10 @@ impl AiOrchestrator {
 
     pub fn state(&self) -> &AiWorkflowState {
         &self.state
+    }
+
+    pub fn active_run_id(&self) -> Option<&str> {
+        self.active_run_id.as_deref()
     }
 
     pub fn last_trace(&self) -> Option<&AiRunTrace> {
@@ -1539,6 +1542,133 @@ async fn execute_ai_attempts(
                 };
             }
             Err(err) => {
+                // 最終リトライ到達後、AddOpening のみの OPEN-004 干渉なら救済またはスキップで全体破棄を防ぐ
+                if attempt >= input.max_retries
+                    && batch
+                        .operations
+                        .iter()
+                        .any(|op| matches!(op, PatchOp::AddOpening { .. }))
+                {
+                    let mut rescued_engine = input.engine_snapshot.clone();
+                    match try_apply_incremental(
+                        &mut rescued_engine,
+                        &batch.operations,
+                        &batch.idempotency_key,
+                        &safe_rationale,
+                    ) {
+                        IncrementalApplyResult::AllAccepted {
+                            mut report,
+                            accepted_ops,
+                            rescue_notes,
+                        } => {
+                            sanitize_validation_report(&mut report, &input.secrets);
+                            validation_reports.push(report.clone());
+                            let final_rationale = if rescue_notes.is_empty() {
+                                safe_rationale
+                            } else {
+                                format!("{safe_rationale}（{}）", rescue_notes.join(" / "))
+                            };
+                            let rescued_batch = PatchBatch {
+                                idempotency_key: batch.idempotency_key,
+                                source: ChangeSource::AiProposal,
+                                description: final_rationale.clone(),
+                                operations: accepted_ops,
+                            };
+                            return DetachedAiOutcome {
+                                run_id: input.run_id.clone(),
+                                base_revision: input.base_revision,
+                                next_state: AiWorkflowState::WaitingForApproval(PendingProposal {
+                                    run_id: input.run_id.clone(),
+                                    base_revision: input.base_revision,
+                                    batch: rescued_batch,
+                                    rationale: final_rationale,
+                                    report,
+                                }),
+                                trace: AiRunTrace {
+                                    run_id: input.run_id.clone(),
+                                    provider_id: provider.provider_id().to_string(),
+                                    model_name: input.model_name.clone(),
+                                    prompt_version: PROMPT_VERSION.to_string(),
+                                    tool_calls,
+                                    retry_count: retries_used,
+                                    validation_reports,
+                                    token_usage: total_usage,
+                                    stop_reason: "waiting_for_approval".to_string(),
+                                    latency_ms: start.elapsed().as_millis() as u64,
+                                },
+                                cancelled: false,
+                                assistant_message: None,
+                                questions: Vec::new(),
+                            };
+                        }
+                        IncrementalApplyResult::PartialAccepted {
+                            accepted_ops,
+                            failed_ops,
+                            last_failed_report,
+                            rescue_notes,
+                            ..
+                        } if !accepted_ops.is_empty() => {
+                            if let Some(skipped) =
+                                collect_skipped_opening_warnings(&failed_ops, &last_failed_report)
+                            {
+                                let mut notes = rescue_notes;
+                                notes.push(format!(
+                                    "配置干渉のため建具 {} 件をスキップ",
+                                    skipped.len()
+                                ));
+                                let final_rationale =
+                                    format!("{safe_rationale}（{}）", notes.join(" / "));
+                                let partial_batch = PatchBatch {
+                                    idempotency_key: batch.idempotency_key.clone(),
+                                    source: ChangeSource::AiProposal,
+                                    description: final_rationale.clone(),
+                                    operations: accepted_ops,
+                                };
+                                if let Ok(mut report) =
+                                    input.engine_snapshot.dry_run(&partial_batch)
+                                {
+                                    sanitize_validation_report(&mut report, &input.secrets);
+                                    append_skipped_opening_diagnostics(
+                                        &mut report,
+                                        &skipped,
+                                        &input.secrets,
+                                    );
+                                    validation_reports.push(report.clone());
+                                    return DetachedAiOutcome {
+                                        run_id: input.run_id.clone(),
+                                        base_revision: input.base_revision,
+                                        next_state: AiWorkflowState::WaitingForApproval(
+                                            PendingProposal {
+                                                run_id: input.run_id.clone(),
+                                                base_revision: input.base_revision,
+                                                batch: partial_batch,
+                                                rationale: final_rationale,
+                                                report,
+                                            },
+                                        ),
+                                        trace: AiRunTrace {
+                                            run_id: input.run_id.clone(),
+                                            provider_id: provider.provider_id().to_string(),
+                                            model_name: input.model_name.clone(),
+                                            prompt_version: PROMPT_VERSION.to_string(),
+                                            tool_calls,
+                                            retry_count: retries_used,
+                                            validation_reports,
+                                            token_usage: total_usage,
+                                            stop_reason: "waiting_for_approval".to_string(),
+                                            latency_ms: start.elapsed().as_millis() as u64,
+                                        },
+                                        cancelled: false,
+                                        assistant_message: None,
+                                        questions: Vec::new(),
+                                    };
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+
                 let (diag_str, enriched_opt) = match err {
                     EngineError::ValidationFailed(mut rep) => {
                         sanitize_validation_report(&mut rep, &input.secrets);
@@ -1752,17 +1882,200 @@ enum IncrementalApplyResult {
     AllAccepted {
         report: ValidationReport,
         accepted_ops: Vec<PatchOp>,
+        rescue_notes: Vec<String>,
     },
     PartialAccepted {
         accepted_ops: Vec<PatchOp>,
         failed_ops: Vec<PatchOp>,
         reports: Vec<ValidationReport>,
         last_failed_report: ValidationReport,
+        rescue_notes: Vec<String>,
     },
     NoneAccepted {
         report: ValidationReport,
     },
     Fatal(EngineError),
+}
+
+#[derive(Debug, Clone)]
+struct SkippedOpeningWarning {
+    floor_id: FloorId,
+    opening_id: OpeningId,
+    wall_id: WallId,
+    offset_mm: i64,
+    reason: String,
+}
+
+fn is_open004_only_report(report: &ValidationReport) -> bool {
+    let has_open004 = report
+        .diagnostics
+        .iter()
+        .any(|d| d.severity == Severity::Error && d.rule_id == "OPEN-004");
+    let has_other_error = report
+        .diagnostics
+        .iter()
+        .any(|d| d.severity == Severity::Error && d.rule_id != "OPEN-004");
+    has_open004 && !has_other_error
+}
+
+fn try_rescue_opening_open004(
+    cand: &mut PatchEngine,
+    floor_id: FloorId,
+    opening: &Opening,
+    key: &str,
+    rationale: &str,
+    attempt_tag: usize,
+) -> Option<(PatchOp, ValidationReport, String)> {
+    let flip_side = |s: SwingSide| match s {
+        SwingSide::Left => SwingSide::Right,
+        SwingSide::Right => SwingSide::Left,
+    };
+    let flip_dir = |d: SwingDirection| match d {
+        SwingDirection::Pull => SwingDirection::Push,
+        SwingDirection::Push => SwingDirection::Pull,
+        other => other,
+    };
+
+    let mut candidates: Vec<(Opening, &'static str)> = Vec::new();
+    match opening.kind {
+        OpeningKind::HingedDoor | OpeningKind::DoubleDoor => {
+            let mut c1 = opening.clone();
+            c1.swing_side = flip_side(opening.swing_side);
+            candidates.push((c1, "swing_side反転"));
+
+            let flipped_dir = flip_dir(opening.swing_direction);
+            if flipped_dir != opening.swing_direction {
+                let mut c2 = opening.clone();
+                c2.swing_direction = flipped_dir;
+                candidates.push((c2, "swing_direction反転"));
+
+                let mut c3 = opening.clone();
+                c3.swing_side = flip_side(opening.swing_side);
+                c3.swing_direction = flipped_dir;
+                candidates.push((c3, "swing_side+swing_direction反転"));
+            }
+
+            let mut c4 = opening.clone();
+            c4.kind = OpeningKind::SlidingDoor;
+            c4.swing_direction = SwingDirection::SlidePositive;
+            candidates.push((c4, "sliding_door(slide_positive)へ変換"));
+
+            let mut c5 = opening.clone();
+            c5.kind = OpeningKind::SlidingDoor;
+            c5.swing_direction = SwingDirection::SlideNegative;
+            candidates.push((c5, "sliding_door(slide_negative)へ変換"));
+        }
+        OpeningKind::SlidingDoor => {
+            let alt_dir = match opening.swing_direction {
+                SwingDirection::SlidePositive => SwingDirection::SlideNegative,
+                _ => SwingDirection::SlidePositive,
+            };
+            let mut c1 = opening.clone();
+            c1.swing_direction = alt_dir;
+            candidates.push((c1, "sliding_door引込方向反転"));
+        }
+        OpeningKind::Window | OpeningKind::FixedWindow => return None,
+    }
+
+    for (idx, (candidate_opening, method_label)) in candidates.into_iter().enumerate() {
+        let rescued_op = PatchOp::AddOpening {
+            floor_id,
+            opening: candidate_opening,
+        };
+        let batch = PatchBatch {
+            idempotency_key: format!("{key}-open004-rescue-{attempt_tag}-{idx}"),
+            source: ChangeSource::AiProposal,
+            description: rationale.to_string(),
+            operations: vec![rescued_op.clone()],
+        };
+        if let Ok(res) = cand.apply(&batch) {
+            let note = format!(
+                "建具 {} (wall={}, offset={}mm) の OPEN-004 干渉を{}で自動救済",
+                opening.id, opening.wall_id, opening.offset_from_start.0, method_label
+            );
+            return Some((rescued_op, res.report, note));
+        }
+    }
+    None
+}
+
+fn collect_skipped_opening_warnings(
+    failed_ops: &[PatchOp],
+    report: &ValidationReport,
+) -> Option<Vec<SkippedOpeningWarning>> {
+    if failed_ops.is_empty()
+        || !failed_ops
+            .iter()
+            .all(|op| matches!(op, PatchOp::AddOpening { .. }))
+    {
+        return None;
+    }
+    if report
+        .diagnostics
+        .iter()
+        .any(|d| d.severity == Severity::Error && d.rule_id.starts_with("LOCK"))
+    {
+        return None;
+    }
+    let has_non_opening_error = report
+        .diagnostics
+        .iter()
+        .any(|d| d.severity == Severity::Error && !d.rule_id.starts_with("OPEN-"));
+    if has_non_opening_error {
+        return None;
+    }
+    let reason = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .map(|d| format!("[{}] {}", d.rule_id, d.message))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let reason = if reason.is_empty() {
+        "建具干渉のため自動配置をスキップ".to_string()
+    } else {
+        reason
+    };
+
+    let mut out = Vec::with_capacity(failed_ops.len());
+    for op in failed_ops {
+        if let PatchOp::AddOpening { floor_id, opening } = op {
+            out.push(SkippedOpeningWarning {
+                floor_id: *floor_id,
+                opening_id: opening.id,
+                wall_id: opening.wall_id,
+                offset_mm: opening.offset_from_start.0,
+                reason: reason.clone(),
+            });
+        }
+    }
+    Some(out)
+}
+
+fn append_skipped_opening_diagnostics(
+    report: &mut ValidationReport,
+    skipped: &[SkippedOpeningWarning],
+    secrets: &[String],
+) {
+    for item in skipped {
+        let msg = sanitize_secrets(
+            &format!(
+                "AI建具提案 {} (壁 {}, offset={}mm) は干渉回避のためスキップされました: {}。必要に応じて2Dキャンバスから配置してください。",
+                item.opening_id, item.wall_id, item.offset_mm, item.reason
+            ),
+            secrets,
+        );
+        report.diagnostics.push(Diagnostic {
+            rule_id: "OPEN-004-SKIPPED".to_string(),
+            severity: Severity::Warning,
+            floor_id: Some(item.floor_id),
+            target_ids: vec![item.opening_id.to_string(), item.wall_id.to_string()],
+            location: None,
+            message: msg,
+            expected: None,
+            actual: None,
+        });
+    }
 }
 
 fn op_priority_bucket(op: &PatchOp) -> u8 {
@@ -1810,6 +2123,7 @@ fn try_apply_incremental(
             return IncrementalApplyResult::AllAccepted {
                 report: res.report,
                 accepted_ops: ops.to_vec(),
+                rescue_notes: Vec::new(),
             };
         }
         Err(EngineError::ValidationFailed(rep)) => rep,
@@ -1817,6 +2131,17 @@ fn try_apply_incremental(
     };
 
     if ops.len() <= 1 {
+        if let Some(PatchOp::AddOpening { floor_id, opening }) = ops.first()
+            && is_open004_only_report(&full_report)
+            && let Some((rescued_op, res_report, note)) =
+                try_rescue_opening_open004(working_engine, *floor_id, opening, key, rationale, 0)
+        {
+            return IncrementalApplyResult::AllAccepted {
+                report: res_report,
+                accepted_ops: vec![rescued_op],
+                rescue_notes: vec![note],
+            };
+        }
         return IncrementalApplyResult::NoneAccepted {
             report: full_report,
         };
@@ -1826,6 +2151,7 @@ fn try_apply_incremental(
     let mut accepted_ops: Vec<PatchOp> = Vec::new();
     let mut failed_ops: Vec<PatchOp> = Vec::new();
     let mut reports: Vec<ValidationReport> = Vec::new();
+    let mut rescue_notes: Vec<String> = Vec::new();
     let mut last_failed_report: Option<ValidationReport> = None;
     let mut seq = 0usize;
 
@@ -1850,7 +2176,9 @@ fn try_apply_incremental(
                 reports.push(res.report);
                 accepted_ops.extend(group);
             }
-            Err(EngineError::ValidationFailed(_)) if bucket != 4 && group.len() > 1 => {
+            Err(EngineError::ValidationFailed(_))
+                if bucket != 4 && (group.len() > 1 || bucket == 5) =>
+            {
                 // 小分けに 1 オペレーションずつ検証し、正常な要素を確定して失敗要素のみ特定する
                 for (i, single_op) in group.into_iter().enumerate() {
                     let single_batch = PatchBatch {
@@ -1865,6 +2193,23 @@ fn try_apply_incremental(
                             accepted_ops.push(single_op);
                         }
                         Err(EngineError::ValidationFailed(rep)) => {
+                            if let PatchOp::AddOpening { floor_id, opening } = &single_op
+                                && is_open004_only_report(&rep)
+                                && let Some((rescued_op, res_report, note)) =
+                                    try_rescue_opening_open004(
+                                        &mut cand,
+                                        *floor_id,
+                                        opening,
+                                        key,
+                                        rationale,
+                                        seq * 100 + i,
+                                    )
+                            {
+                                reports.push(res_report);
+                                accepted_ops.push(rescued_op);
+                                rescue_notes.push(note);
+                                continue;
+                            }
                             reports.push(rep.clone());
                             last_failed_report = Some(rep);
                             failed_ops.push(single_op);
@@ -1892,6 +2237,7 @@ fn try_apply_incremental(
         IncrementalApplyResult::AllAccepted {
             report: final_rep,
             accepted_ops,
+            rescue_notes,
         }
     } else {
         *working_engine = cand;
@@ -1900,6 +2246,7 @@ fn try_apply_incremental(
             failed_ops,
             reports,
             last_failed_report: last_failed_report.unwrap_or(full_report),
+            rescue_notes,
         }
     }
 }
@@ -2356,6 +2703,7 @@ async fn execute_orchestrated_plan(
     let mut working_engine = input.engine_snapshot.clone();
     let mut accumulated_ops: Vec<PatchOp> = Vec::new();
     let mut step_rationales: Vec<String> = Vec::new();
+    let mut skipped_openings: Vec<SkippedOpeningWarning> = Vec::new();
 
     for (idx, step) in steps.iter().enumerate() {
         if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
@@ -2522,11 +2870,17 @@ async fn execute_orchestrated_plan(
                 IncrementalApplyResult::AllAccepted {
                     mut report,
                     accepted_ops,
+                    rescue_notes,
                 } => {
                     sanitize_validation_report(&mut report, &input.secrets);
                     validation_reports.push(report);
                     accumulated_ops.extend(accepted_ops);
-                    step_rationales.push(safe_rationale);
+                    if rescue_notes.is_empty() {
+                        step_rationales.push(safe_rationale);
+                    } else {
+                        step_rationales
+                            .push(format!("{safe_rationale}（{}）", rescue_notes.join(" / ")));
+                    }
                     step_done = true;
                     break;
                 }
@@ -2535,6 +2889,7 @@ async fn execute_orchestrated_plan(
                     failed_ops,
                     mut reports,
                     mut last_failed_report,
+                    rescue_notes,
                 } => {
                     for rep in &mut reports {
                         sanitize_validation_report(rep, &input.secrets);
@@ -2545,7 +2900,12 @@ async fn execute_orchestrated_plan(
                     let accepted_count = accepted_ops.len();
                     let failed_count = failed_ops.len();
                     accumulated_ops.extend(accepted_ops);
-                    step_rationales.push(safe_rationale);
+                    if rescue_notes.is_empty() {
+                        step_rationales.push(safe_rationale);
+                    } else {
+                        step_rationales
+                            .push(format!("{safe_rationale}（{}）", rescue_notes.join(" / ")));
+                    }
 
                     let (rebuilt_ctx, _) = build_sanitized_context(
                         working_engine.document(),
@@ -2583,6 +2943,18 @@ async fn execute_orchestrated_plan(
                         )));
                         continue;
                     }
+                    if let Some(skipped) =
+                        collect_skipped_opening_warnings(&failed_ops, &last_failed_report)
+                    {
+                        step_rationales.push(format!(
+                            "ステップ{}の干渉建具{}件を警告付きでスキップ",
+                            idx + 1,
+                            skipped.len()
+                        ));
+                        skipped_openings.extend(skipped);
+                        step_done = true;
+                        break;
+                    }
                     return make_escalated(
                         input,
                         provider,
@@ -2606,7 +2978,7 @@ async fn execute_orchestrated_plan(
                         working_engine.document(),
                         &args.patches,
                     );
-                    validation_reports.push(report);
+                    validation_reports.push(report.clone());
                     let safe_diag = sanitize_secrets(&enriched, &input.secrets);
                     if zero_progress_failures < input.max_retries && turn < max_total_turns {
                         zero_progress_failures += 1;
@@ -2624,6 +2996,19 @@ async fn execute_orchestrated_plan(
                         );
                         step_feedback = Some(append_validation_retry_hints(safe_diag));
                         continue;
+                    }
+                    if !accumulated_ops.is_empty()
+                        && let Some(skipped) =
+                            collect_skipped_opening_warnings(&args.patches, &report)
+                    {
+                        step_rationales.push(format!(
+                            "ステップ{}の干渉建具{}件を警告付きでスキップ",
+                            idx + 1,
+                            skipped.len()
+                        ));
+                        skipped_openings.extend(skipped);
+                        step_done = true;
+                        break;
                     }
                     return make_escalated(
                         input,
@@ -2756,15 +3141,21 @@ async fn execute_orchestrated_plan(
                 IncrementalApplyResult::AllAccepted {
                     mut report,
                     accepted_ops,
+                    rescue_notes,
                 } => {
                     sanitize_validation_report(&mut report, &input.secrets);
                     validation_reports.push(report);
                     accumulated_ops.extend(accepted_ops);
-                    step_rationales.push(safe_rat);
+                    if rescue_notes.is_empty() {
+                        step_rationales.push(safe_rat);
+                    } else {
+                        step_rationales.push(format!("{safe_rat}（{}）", rescue_notes.join(" / ")));
+                    }
                 }
                 IncrementalApplyResult::PartialAccepted {
                     accepted_ops,
                     mut reports,
+                    rescue_notes,
                     ..
                 } => {
                     for rep in &mut reports {
@@ -2772,7 +3163,11 @@ async fn execute_orchestrated_plan(
                     }
                     validation_reports.extend(reports);
                     accumulated_ops.extend(accepted_ops);
-                    step_rationales.push(safe_rat);
+                    if rescue_notes.is_empty() {
+                        step_rationales.push(safe_rat);
+                    } else {
+                        step_rationales.push(format!("{safe_rat}（{}）", rescue_notes.join(" / ")));
+                    }
                 }
                 IncrementalApplyResult::NoneAccepted { .. } | IncrementalApplyResult::Fatal(_) => {
                     break;
@@ -2781,12 +3176,20 @@ async fn execute_orchestrated_plan(
         }
     }
 
-    let combined_rationale = if !plan.summary.trim().is_empty() {
+    let base_rationale = if !plan.summary.trim().is_empty() {
         sanitize_secrets(&plan.summary, &input.secrets)
     } else if !step_rationales.is_empty() {
         step_rationales.join(" / ")
     } else {
         "段階的間取り提案".to_string()
+    };
+    let combined_rationale = if skipped_openings.is_empty() {
+        base_rationale
+    } else {
+        format!(
+            "{base_rationale}（干渉回避のため建具{}件をスキップ: 警告参照）",
+            skipped_openings.len()
+        )
     };
 
     let final_batch = PatchBatch {
@@ -2799,6 +3202,7 @@ async fn execute_orchestrated_plan(
     match input.engine_snapshot.dry_run(&final_batch) {
         Ok(mut report) => {
             sanitize_validation_report(&mut report, &input.secrets);
+            append_skipped_opening_diagnostics(&mut report, &skipped_openings, &input.secrets);
             validation_reports.push(report.clone());
             DetachedAiOutcome {
                 run_id: input.run_id.clone(),

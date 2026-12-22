@@ -1,3 +1,4 @@
+pub mod agy;
 pub mod anthropic;
 pub mod cli;
 pub mod gemini;
@@ -14,10 +15,22 @@ use crate::{
     sanitize_secrets,
 };
 
+pub use agy::{AgyCliProvider, fetch_agy_cli_models};
 pub use anthropic::AnthropicProvider;
 pub use cli::CliSubprocessProvider;
 pub use gemini::GeminiProvider;
 pub use openai_compat::OpenAiCompatibleProvider;
+
+pub(crate) fn is_loopback_url(parsed: &url::Url) -> bool {
+    match parsed.host() {
+        Some(url::Host::Domain(domain)) => domain
+            .trim_end_matches('.')
+            .eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
 
 /// ローカル LLM 向けエンドポイントがループバックアドレス限定であることを検証する。
 pub fn validate_local_endpoint(raw_url: &str) -> Result<url::Url, AiProviderError> {
@@ -26,15 +39,7 @@ pub fn validate_local_endpoint(raw_url: &str) -> Result<url::Url, AiProviderErro
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(AiProviderError::NetworkBlockedForLocal);
     }
-    let is_loopback = match parsed.host() {
-        Some(url::Host::Domain(domain)) => domain
-            .trim_end_matches('.')
-            .eq_ignore_ascii_case("localhost"),
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
-    };
-    if !is_loopback {
+    if !is_loopback_url(&parsed) {
         return Err(AiProviderError::NetworkBlockedForLocal);
     }
     Ok(parsed)
@@ -540,6 +545,58 @@ impl ProviderFactory {
                 effective_timeout_secs,
                 credentials,
             )?)),
+            ProviderKind::Antigravity => {
+                if profile
+                    .endpoint_url
+                    .as_deref()
+                    .is_some_and(|u| !u.trim().is_empty())
+                {
+                    return Err(AiProviderError::Other(
+                        "antigravity uses official 'agy' CLI only; HTTP endpoints are disallowed"
+                            .to_string(),
+                    ));
+                }
+                let cmd = profile
+                    .cli_command
+                    .clone()
+                    .filter(|c| !c.trim().is_empty())
+                    .unwrap_or_else(|| "agy".to_string());
+                Ok(Arc::new(AgyCliProvider::new(
+                    profile.id.clone(),
+                    cmd,
+                    profile.cli_args.clone(),
+                    effective_timeout_secs,
+                    credentials,
+                )?))
+            }
+            ProviderKind::OpenCode => {
+                if let Some(endpoint) = profile
+                    .endpoint_url
+                    .clone()
+                    .filter(|u| !u.trim().is_empty())
+                {
+                    Ok(Arc::new(OpenAiCompatibleProvider::gateway(
+                        profile.id.clone(),
+                        endpoint,
+                        profile.secret_ref.clone(),
+                        effective_timeout_secs,
+                        credentials,
+                    )?))
+                } else {
+                    let cmd = profile
+                        .cli_command
+                        .clone()
+                        .filter(|c| !c.trim().is_empty())
+                        .unwrap_or_else(|| "opencode".to_string());
+                    Ok(Arc::new(CliSubprocessProvider::new(
+                        profile.id.clone(),
+                        cmd,
+                        profile.cli_args.clone(),
+                        effective_timeout_secs,
+                        credentials,
+                    )?))
+                }
+            }
             ProviderKind::Cli => {
                 let cmd = profile.cli_command.clone().ok_or_else(|| {
                     AiProviderError::Other("cli provider requires cli_command".to_string())
@@ -553,5 +610,282 @@ impl ProviderFactory {
                 )?))
             }
         }
+    }
+}
+
+fn push_unique_model(out: &mut Vec<String>, model: String) {
+    let trimmed = model.trim();
+    if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+        out.push(trimmed.to_string());
+    }
+}
+
+/// 指定プロバイダ種別・エンドポイントから利用可能モデル一覧を動的取得する。
+pub async fn fetch_provider_models(
+    kind: ProviderKind,
+    endpoint_url: Option<String>,
+    api_key: Option<String>,
+    timeout_secs: u64,
+) -> Result<Vec<String>, AiProviderError> {
+    let secrets: Vec<String> = api_key.iter().filter(|s| !s.is_empty()).cloned().collect();
+
+    if kind == ProviderKind::Cli {
+        return Ok(kind
+            .recommended_models()
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect());
+    }
+
+    if kind == ProviderKind::Antigravity {
+        if endpoint_url
+            .as_deref()
+            .is_some_and(|u| !u.trim().is_empty())
+        {
+            return Err(AiProviderError::Other(
+                "antigravity uses official 'agy models' CLI only; HTTP endpoints are disallowed"
+                    .to_string(),
+            ));
+        }
+        return agy::fetch_agy_cli_models("agy", timeout_secs).await;
+    }
+
+    if kind == ProviderKind::OpenCode && endpoint_url.as_deref().is_none_or(|u| u.trim().is_empty())
+    {
+        return Ok(kind
+            .recommended_models()
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect());
+    }
+
+    let raw_base = endpoint_url
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| kind.default_endpoint_url().map(str::to_string))
+        .ok_or_else(|| AiProviderError::Other("endpoint_url is required".to_string()))?;
+
+    let mut base_url = raw_base.trim().trim_end_matches('/').to_string();
+    if kind == ProviderKind::Anthropic && base_url.eq_ignore_ascii_case("https://api.anthropic.com")
+    {
+        base_url = anthropic::DEFAULT_ANTHROPIC_BASE_URL.to_string();
+    }
+
+    let parsed = url::Url::parse(&base_url).map_err(|e| {
+        AiProviderError::Other(sanitize_secrets(
+            &format!("invalid endpoint url: {e}"),
+            &secrets,
+        ))
+    })?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(AiProviderError::NetworkBlockedForLocal);
+    }
+
+    let local_only = match kind {
+        ProviderKind::LocalLlm => {
+            validate_local_endpoint(&base_url)?;
+            true
+        }
+        ProviderKind::Antigravity | ProviderKind::OpenCode => {
+            if parsed.scheme() == "http" {
+                validate_local_endpoint(&base_url)?;
+                true
+            } else {
+                is_loopback_url(&parsed)
+            }
+        }
+        _ => is_loopback_url(&parsed),
+    };
+
+    let client = build_http_client(timeout_secs.clamp(1, 60), local_only)?;
+
+    match kind {
+        ProviderKind::Gemini => {
+            let url = format!("{base_url}/v1beta/models");
+            let mut req = client.get(&url);
+            if let Some(ref key) = api_key
+                && !key.is_empty()
+            {
+                req = req.header("x-goog-api-key", key);
+            }
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| map_reqwest_error(e, &secrets, local_only))?;
+            let status = resp.status();
+            let body = resp
+                .text()
+                .await
+                .map_err(|e| map_reqwest_error(e, &secrets, local_only))?;
+            if !status.is_success() {
+                return Err(map_http_status_error(status, &body, &secrets));
+            }
+            let parsed_body: Value = serde_json::from_str(&body).map_err(|e| {
+                AiProviderError::Other(sanitize_secrets(
+                    &format!("failed to parse Gemini models JSON: {e}"),
+                    &secrets,
+                ))
+            })?;
+            let mut models = Vec::new();
+            if let Some(arr) = parsed_body.get("models").and_then(|v| v.as_array()) {
+                for item in arr {
+                    if let Some(name) = item.get("name").and_then(|v| v.as_str()) {
+                        let cleaned = name.strip_prefix("models/").unwrap_or(name);
+                        push_unique_model(&mut models, cleaned.to_string());
+                    }
+                }
+            }
+            Ok(models)
+        }
+        ProviderKind::Anthropic => {
+            let url = format!("{base_url}/models");
+            let mut req = client
+                .get(&url)
+                .header("anthropic-version", anthropic::ANTHROPIC_VERSION);
+            if let Some(ref key) = api_key
+                && !key.is_empty()
+            {
+                req = req.header("x-api-key", key);
+            }
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| map_reqwest_error(e, &secrets, local_only))?;
+            let status = resp.status();
+            let body = resp
+                .text()
+                .await
+                .map_err(|e| map_reqwest_error(e, &secrets, local_only))?;
+            if !status.is_success() {
+                return Err(map_http_status_error(status, &body, &secrets));
+            }
+            let parsed_body: Value = serde_json::from_str(&body).map_err(|e| {
+                AiProviderError::Other(sanitize_secrets(
+                    &format!("failed to parse Anthropic models JSON: {e}"),
+                    &secrets,
+                ))
+            })?;
+            let mut models = Vec::new();
+            if let Some(arr) = parsed_body.get("data").and_then(|v| v.as_array()) {
+                for item in arr {
+                    if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+                        push_unique_model(&mut models, id.to_string());
+                    }
+                }
+            }
+            Ok(models)
+        }
+        ProviderKind::LocalLlm => {
+            let models_url = format!("{base_url}/models");
+            let mut req = client.get(&models_url);
+            if let Some(ref key) = api_key
+                && !key.is_empty()
+            {
+                req = req.bearer_auth(key);
+            }
+            let first_attempt = req.send().await;
+            let mut first_err: Option<AiProviderError> = None;
+            if let Ok(resp) = first_attempt {
+                let status = resp.status();
+                let body = resp
+                    .text()
+                    .await
+                    .map_err(|e| map_reqwest_error(e, &secrets, local_only))?;
+                if status.is_success() {
+                    if let Ok(val) = serde_json::from_str::<Value>(&body) {
+                        let mut models = Vec::new();
+                        if let Some(arr) = val.get("data").and_then(|v| v.as_array()) {
+                            for item in arr {
+                                if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+                                    push_unique_model(&mut models, id.to_string());
+                                }
+                            }
+                        }
+                        if !models.is_empty() {
+                            return Ok(models);
+                        }
+                    }
+                } else {
+                    first_err = Some(map_http_status_error(status, &body, &secrets));
+                }
+            } else if let Err(e) = first_attempt {
+                first_err = Some(map_reqwest_error(e, &secrets, local_only));
+            }
+
+            // Ollama /api/tags フォールバック
+            let root = base_url.strip_suffix("/v1").unwrap_or(&base_url);
+            let tags_url = format!("{root}/api/tags");
+            let tags_resp = client.get(&tags_url).send().await;
+            match tags_resp {
+                Ok(resp) => {
+                    let status = resp.status();
+                    let body = resp
+                        .text()
+                        .await
+                        .map_err(|e| map_reqwest_error(e, &secrets, local_only))?;
+                    if !status.is_success() {
+                        return Err(first_err
+                            .unwrap_or_else(|| map_http_status_error(status, &body, &secrets)));
+                    }
+                    let val: Value = serde_json::from_str(&body).map_err(|e| {
+                        AiProviderError::Other(sanitize_secrets(
+                            &format!("failed to parse Ollama tags JSON: {e}"),
+                            &secrets,
+                        ))
+                    })?;
+                    let mut models = Vec::new();
+                    if let Some(arr) = val.get("models").and_then(|v| v.as_array()) {
+                        for item in arr {
+                            if let Some(name) = item.get("name").and_then(|v| v.as_str()) {
+                                push_unique_model(&mut models, name.to_string());
+                            }
+                        }
+                    }
+                    Ok(models)
+                }
+                Err(e) => {
+                    Err(first_err.unwrap_or_else(|| map_reqwest_error(e, &secrets, local_only)))
+                }
+            }
+        }
+        ProviderKind::OpenAi
+        | ProviderKind::OpenRouter
+        | ProviderKind::Antigravity
+        | ProviderKind::OpenCode => {
+            let url = format!("{base_url}/models");
+            let mut req = client.get(&url);
+            if let Some(ref key) = api_key
+                && !key.is_empty()
+            {
+                req = req.bearer_auth(key);
+            }
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| map_reqwest_error(e, &secrets, local_only))?;
+            let status = resp.status();
+            let body = resp
+                .text()
+                .await
+                .map_err(|e| map_reqwest_error(e, &secrets, local_only))?;
+            if !status.is_success() {
+                return Err(map_http_status_error(status, &body, &secrets));
+            }
+            let parsed_body: Value = serde_json::from_str(&body).map_err(|e| {
+                AiProviderError::Other(sanitize_secrets(
+                    &format!("failed to parse OpenAI-compatible models JSON: {e}"),
+                    &secrets,
+                ))
+            })?;
+            let mut models = Vec::new();
+            if let Some(arr) = parsed_body.get("data").and_then(|v| v.as_array()) {
+                for item in arr {
+                    if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+                        push_unique_model(&mut models, id.to_string());
+                    }
+                }
+            }
+            Ok(models)
+        }
+        ProviderKind::Cli => unreachable!(),
     }
 }

@@ -247,8 +247,16 @@ export type ProviderKind =
   | "anthropic"
   | "gemini"
   | "open_router"
+  | "antigravity"
+  | "open_code"
   | "local_llm"
   | "cli";
+
+export type VaultStatusMode =
+  | "os_master_key"
+  | "passphrase_unlocked"
+  | "passphrase_locked"
+  | "unavailable";
 
 export interface ProviderProfile {
   id: string;
@@ -530,6 +538,23 @@ export interface AiChatMessageRecord {
   timestamp: string;
 }
 
+export interface AiSessionSummaryDto {
+  session_id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+  profile_id: string | null;
+  thinking_effort: ThinkingEffort;
+  state_name: string;
+  message_count: number;
+  has_pending_diff: boolean;
+  is_running: boolean;
+  messages: AiChatMessageRecord[];
+  pending_ai_diff: PendingAiDiffViewModel | null;
+  ai_state: AiWorkflowState;
+  last_ai_trace: AiRunTrace | null;
+}
+
 export interface ViewModel {
   floorplan: FloorplanViewModel;
   properties: PropertiesViewModel;
@@ -541,19 +566,25 @@ export interface ViewModel {
   configured_secret_keys: string[];
   last_ai_trace: AiRunTrace | null;
   ai_chat_history: AiChatMessageRecord[];
+  active_session_id: string;
+  ai_sessions: AiSessionSummaryDto[];
+  vault_status: VaultStatusMode;
 }
 
 export type DomainEvent =
   | { event: "document_updated"; revision: number }
-  | { event: "ai_state_changed"; state_name: string }
+  | { event: "ai_state_changed"; session_id?: string | null; state_name: string }
   | {
       event: "ai_progress";
+      session_id?: string | null;
       run_id: string;
       attempt: number;
       max_attempts: number;
       stage: string;
       detail: string;
     }
+  | { event: "ai_sessions_updated" }
+  | { event: "vault_status_changed"; status: VaultStatusMode }
   | { event: "saved"; path: string }
   | { event: "live_scene_synced"; path: string; revision: number }
   | { event: "selection_changed"; target: SelectionTarget }
@@ -569,4 +600,5 @@ export interface TauriDispatchResponse {
 export interface AiSettingsViewDto {
   settings: AiSettings;
   configured_secret_keys: string[];
+  vault_status?: VaultStatusMode;
 }

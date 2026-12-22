@@ -66,6 +66,7 @@ pub fn empty_project(name: &str, grid: ModuleGrid) -> ProjectDocument {
         locks: LockSet::default(),
         plugin_extensions: BTreeMap::new(),
         ai_chat_history: Vec::new(),
+        ai_sessions: Vec::new(),
     }
 }
 
@@ -477,6 +478,7 @@ pub fn sample_two_story_house() -> ProjectDocument {
         locks: LockSet::default(),
         plugin_extensions: BTreeMap::new(),
         ai_chat_history: Vec::new(),
+        ai_sessions: Vec::new(),
     }
 }
 

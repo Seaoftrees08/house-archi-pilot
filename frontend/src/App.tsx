@@ -6,6 +6,8 @@ import type {
   Diagnostic,
   LockTarget,
   PatchBatch,
+  ProviderKind,
+  ThinkingEffort,
   UiCommand,
   ViewModel,
 } from "./api/types";
@@ -34,13 +36,16 @@ export function App({ client: providedClient }: AppProps) {
     [providedClient],
   );
   const [viewModel, setViewModel] = useState<ViewModel | null>(null);
-  const [aiBusy, setAiBusy] = useState(false);
+  const [runningSessionIds, setRunningSessionIds] = useState<
+    Record<string, boolean>
+  >({});
   const [proposalBusy, setProposalBusy] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [thinkingEffort, setThinkingEffort] =
-    useState<import("./api/types").ThinkingEffort>("medium");
+    useState<ThinkingEffort>("medium");
   const vmSeqRef = useRef(0);
   const mountedRef = useRef(true);
+  const aiBusy = Object.values(runningSessionIds).some(Boolean);
 
   const activeMainTab = useUiStore((s) => s.activeMainTab);
   const leftSidebarOpen = useUiStore((s) => s.leftSidebarOpen);
@@ -89,7 +94,7 @@ export function App({ client: providedClient }: AppProps) {
       .listenDomainEvents((ev) => {
         if (!mountedRef.current) return;
         if (ev.event === "ai_progress") {
-          pushAiProgressStep(ev.detail);
+          pushAiProgressStep(ev.detail, ev.session_id ?? "default");
           return;
         }
         if (ev.event === "error_occurred") {
@@ -185,13 +190,28 @@ export function App({ client: providedClient }: AppProps) {
   }, [client, sendCommand, setStatusMessage, viewModel]);
 
   const handleSubmitAiPrompt = useCallback(
-    async (prompt: string) => {
+    async (
+      prompt: string,
+      sessionId?: string,
+      profileId?: string | null,
+    ) => {
+      const targetSid =
+        sessionId ?? viewModel?.active_session_id ?? "default";
       const seq = ++vmSeqRef.current;
-      clearAiProgressSteps();
-      setAiBusy(true);
+      clearAiProgressSteps(targetSid);
+      setRunningSessionIds((prev) => ({ ...prev, [targetSid]: true }));
       setAiError(null);
       try {
-        const resp = await client.submitAiPrompt(prompt, thinkingEffort);
+        const currentActiveSid = viewModel?.active_session_id ?? "default";
+        const resp =
+          targetSid !== currentActiveSid || profileId
+            ? await client.submitAiPrompt(
+                prompt,
+                thinkingEffort,
+                targetSid,
+                profileId ?? null,
+              )
+            : await client.submitAiPrompt(prompt, thinkingEffort);
         applyLatestViewModel(resp.view_model, seq);
       } catch (err) {
         if (mountedRef.current) {
@@ -199,22 +219,100 @@ export function App({ client: providedClient }: AppProps) {
         }
       } finally {
         if (mountedRef.current) {
-          setAiBusy(false);
-          clearAiProgressSteps();
+          setRunningSessionIds((prev) => {
+            const next = { ...prev };
+            delete next[targetSid];
+            return next;
+          });
+          clearAiProgressSteps(targetSid);
         }
       }
     },
-    [applyLatestViewModel, clearAiProgressSteps, client, thinkingEffort],
+    [
+      applyLatestViewModel,
+      clearAiProgressSteps,
+      client,
+      thinkingEffort,
+      viewModel?.active_session_id,
+    ],
   );
 
-  const handleCancelAiPrompt = useCallback(async () => {
+  const handleCancelAiPrompt = useCallback(
+    async (sessionId?: string) => {
+      try {
+        await client.cancelAiPrompt(
+          sessionId ?? viewModel?.active_session_id ?? null,
+        );
+        await refreshViewModel();
+      } catch (err) {
+        setStatusMessage(String(err));
+      }
+    },
+    [client, refreshViewModel, setStatusMessage, viewModel?.active_session_id],
+  );
+
+  const handleCreateSession = useCallback(async () => {
+    if (!client.createAiSession) return;
+    const seq = ++vmSeqRef.current;
     try {
-      await client.cancelAiPrompt();
-      await refreshViewModel();
+      const resp = await client.createAiSession(null, null);
+      applyLatestViewModel(resp.view_model, seq);
+      setAiError(null);
     } catch (err) {
       setStatusMessage(String(err));
     }
-  }, [client, refreshViewModel, setStatusMessage]);
+  }, [applyLatestViewModel, client, setStatusMessage]);
+
+  const handleSwitchSession = useCallback(
+    async (sessionId: string) => {
+      if (!client.switchAiSession) return;
+      const seq = ++vmSeqRef.current;
+      try {
+        const resp = await client.switchAiSession(sessionId);
+        applyLatestViewModel(resp.view_model, seq);
+        setAiError(null);
+      } catch (err) {
+        setStatusMessage(String(err));
+      }
+    },
+    [applyLatestViewModel, client, setStatusMessage],
+  );
+
+  const handleDeleteSession = useCallback(
+    async (sessionId: string) => {
+      if (!client.deleteAiSession) return;
+      const seq = ++vmSeqRef.current;
+      try {
+        const resp = await client.deleteAiSession(sessionId);
+        applyLatestViewModel(resp.view_model, seq);
+      } catch (err) {
+        setStatusMessage(String(err));
+      }
+    },
+    [applyLatestViewModel, client, setStatusMessage],
+  );
+
+  const handleUpdateSessionConfig = useCallback(
+    async (
+      sessionId: string,
+      profileId: string | null,
+      effort: ThinkingEffort | null,
+    ) => {
+      if (!client.updateAiSessionConfig) return;
+      const seq = ++vmSeqRef.current;
+      try {
+        const resp = await client.updateAiSessionConfig(
+          sessionId,
+          profileId,
+          effort,
+        );
+        applyLatestViewModel(resp.view_model, seq);
+      } catch (err) {
+        setStatusMessage(String(err));
+      }
+    },
+    [applyLatestViewModel, client, setStatusMessage],
+  );
 
   const handleApproveProposal = useCallback(
     async (
@@ -410,6 +508,42 @@ export function App({ client: providedClient }: AppProps) {
     [client, refreshViewModel],
   );
 
+  const handleFetchProviderModels = useCallback(
+    async (
+      kind: ProviderKind,
+      endpointUrl: string | null,
+      profileId: string | null,
+      apiKey: string | null,
+    ) => {
+      if (!client.fetchProviderModels) return [];
+      return await client.fetchProviderModels(
+        kind,
+        endpointUrl,
+        profileId,
+        apiKey,
+      );
+    },
+    [client],
+  );
+
+  const handleSetVaultPassphrase = useCallback(
+    async (passphrase: string | null) => {
+      if (!client.setVaultPassphrase) return;
+      await client.setVaultPassphrase(passphrase);
+      await refreshViewModel();
+    },
+    [client, refreshViewModel],
+  );
+
+  const handleUnlockSecretVault = useCallback(
+    async (passphrase: string) => {
+      if (!client.unlockSecretVault) return;
+      await client.unlockSecretVault(passphrase);
+      await refreshViewModel();
+    },
+    [client, refreshViewModel],
+  );
+
   const handleTriggerCalculation = useCallback(
     async (kind: CalculationKind) => {
       const resp = await sendCommand({
@@ -595,10 +729,20 @@ export function App({ client: providedClient }: AppProps) {
               <RightSidebar
                 viewModel={viewModel}
                 aiBusy={aiBusy}
+                runningSessionIds={runningSessionIds}
                 proposalBusy={proposalBusy}
                 aiError={aiError}
-                onSubmitAiPrompt={(p) => void handleSubmitAiPrompt(p)}
-                onCancelAiPrompt={() => void handleCancelAiPrompt()}
+                onSubmitAiPrompt={(p, sid, pid) =>
+                  void handleSubmitAiPrompt(p, sid, pid)
+                }
+                onCancelAiPrompt={(sid) => void handleCancelAiPrompt(sid)}
+                onCreateSession={() => void handleCreateSession()}
+                onSwitchSession={(sid) => void handleSwitchSession(sid)}
+                onDeleteSession={(sid) => void handleDeleteSession(sid)}
+                onUpdateSessionConfig={(sid, pid, eff) =>
+                  void handleUpdateSessionConfig(sid, pid, eff)
+                }
+                onUnlockSecretVault={handleUnlockSecretVault}
                 onApproveProposal={(r, k, rev) =>
                   void handleApproveProposal(r, k, rev)
                 }
@@ -620,10 +764,14 @@ export function App({ client: providedClient }: AppProps) {
         open={settingsOpen}
         aiSettings={viewModel.ai_settings}
         configuredSecretKeys={viewModel.configured_secret_keys}
+        vaultStatus={viewModel.vault_status}
         onClose={() => setSettingsOpen(false)}
         onUpdateSettings={handleUpdateAiSettings}
         onStoreApiKey={handleStoreApiKey}
         onDeleteApiKey={handleDeleteApiKey}
+        onFetchProviderModels={handleFetchProviderModels}
+        onSetVaultPassphrase={handleSetVaultPassphrase}
+        onUnlockSecretVault={handleUnlockSecretVault}
       />
     </div>
   );
