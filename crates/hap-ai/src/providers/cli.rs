@@ -152,12 +152,9 @@ impl LlmProvider for CliSubprocessProvider {
             ));
         }
 
-        Ok(LlmResponse {
-            raw_tool_json: stdout,
-            token_usage: TokenUsage::default(),
-            assistant_message: None,
-            raw_questions_json: None,
-            raw_plan_json: None,
-        })
+        Ok(crate::providers::parse_text_envelope_to_response(
+            &stdout,
+            TokenUsage::default(),
+        ))
     }
 }

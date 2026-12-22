@@ -87,6 +87,8 @@ async fn t_r05_conversation_history_and_hearing_reply_without_mutating_model() {
         ),
         raw_questions_json: None,
         raw_plan_json: None,
+        tool_calls: Vec::new(),
+        thinking_summary: None,
     };
     let mock = MockLlmProvider::new("openai", vec![Ok(reply)]);
     let mut orch = AiOrchestrator::new(store);
@@ -622,18 +624,27 @@ async fn quality_polish_detects_missing_door_and_dead_space_on_multi_room_plan()
     let outcome = execute_detached_ai(&input, &mock, rx).await;
 
     assert!(
-        matches!(outcome.next_state, AiWorkflowState::WaitingForApproval(ref p) if p.batch.operations.len() == 10),
-        "expected WaitingForApproval with 9 + 1 polish op, got {:?}",
+        matches!(outcome.next_state, AiWorkflowState::WaitingForApproval(ref p) if p.batch.operations.len() == 9),
+        "expected WaitingForApproval with 9 ops (legacy polish_turn removed), got {:?}",
         outcome.next_state
     );
-    let recorded = mock.recorded_requests();
-    assert!(recorded.len() >= 3);
+    let proposal = match outcome.next_state {
+        AiWorkflowState::WaitingForApproval(p) => p,
+        _ => unreachable!(),
+    };
+    let mut check_engine = engine.clone();
+    check_engine.apply(&proposal.batch).unwrap();
+    let val_cfg = hap_validator::ValidationConfig {
+        profile: hap_validator::ValidationProfile::BlueprintFull,
+        ..hap_validator::ValidationConfig::default()
+    };
+    let rep = hap_validator::validate_document(check_engine.document(), &val_cfg);
+    assert!(rep.has_rule("PLAN-003"), "expected PLAN-003 from hap-validator, got {:?}", rep.diagnostics);
     assert!(
-        recorded[2]
-            .user_prompt
-            .contains("プロ建築品質監査・ブラッシュアップ")
+        rep.diagnostics.iter().any(|d| d.rule_id == "PLAN-005C" && d.message.contains("収納")),
+        "expected storage warning from hap-validator, got {:?}",
+        rep.diagnostics
     );
-    assert!(recorded[2].user_prompt.contains("収納"));
 }
 
 #[tokio::test]
@@ -722,14 +733,50 @@ async fn quality_polish_detects_2f_dead_space_walkthrough_bedroom_and_bath_noise
     let mut orch = AiOrchestrator::new(store);
     let input = orch.prepare_detached_run(&engine, "gpt-test", "2階建てを作成して");
     let (_tx, rx) = tokio::sync::watch::channel(false);
-    let _outcome = execute_detached_ai(&input, &mock, rx).await;
+    let outcome = execute_detached_ai(&input, &mock, rx).await;
+    let proposal = match outcome.next_state {
+        AiWorkflowState::WaitingForApproval(p) => p,
+        other => panic!("expected WaitingForApproval, got {other:?}"),
+    };
+    let mut check_engine = engine.clone();
+    check_engine.apply(&proposal.batch).unwrap();
+    let val_cfg = hap_validator::ValidationConfig {
+        profile: hap_validator::ValidationProfile::BlueprintFull,
+        ..hap_validator::ValidationConfig::default()
+    };
+    let rep = hap_validator::validate_document(check_engine.document(), &val_cfg);
+    assert!(rep.has_rule("PLAN-001"), "expected PLAN-001, got {:?}", rep.diagnostics);
+    assert!(rep.has_rule("PLAN-003"), "expected PLAN-003, got {:?}", rep.diagnostics);
+    assert!(
+        rep.diagnostics
+            .iter()
+            .any(|d| d.rule_id == "PLAN-005C" && d.message.contains("騒音懸念")),
+        "expected acoustic warning, got {:?}",
+        rep.diagnostics
+    );
+    assert!(
+        rep.diagnostics
+            .iter()
+            .any(|d| d.rule_id == "PLAN-005C" && d.message.contains("収納")),
+        "expected storage warning, got {:?}",
+        rep.diagnostics
+    );
 
-    let recorded = mock.recorded_requests();
-    assert!(recorded.len() >= 3);
-    let polish_prompt = &recorded[2].user_prompt;
-    assert!(polish_prompt.contains("騒音・湿気懸念"));
-    assert!(polish_prompt.contains("未割当空白"));
-    assert!(polish_prompt.contains("他室を通り抜けずに到達できない部屋"));
-    assert!(polish_prompt.contains("子ども室1"));
-    assert!(polish_prompt.contains("収納"));
+    // 新規ツールスキーマにも空オブジェクトがないことを保証
+    assert_no_empty_object_schema(
+        &hap_ai::providers::calculate_area_budget_parameters_schema(),
+        "calculate_area_budget",
+    );
+    assert_no_empty_object_schema(
+        &hap_ai::providers::plan_architectural_zoning_parameters_schema(),
+        "plan_architectural_zoning",
+    );
+    assert_no_empty_object_schema(
+        &hap_ai::providers::compile_floorplan_blueprint_parameters_schema(),
+        "compile_floorplan_blueprint",
+    );
+    assert_no_empty_object_schema(
+        &hap_ai::providers::review_floorplan_parameters_schema(),
+        "review_floorplan",
+    );
 }

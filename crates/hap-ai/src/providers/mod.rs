@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 
 use crate::settings::{ProviderKind, ProviderProfile};
 use crate::{
-    AiProviderError, ChatTurn, CredentialStore, LlmProvider, LlmRequest, SecretRef,
-    sanitize_secrets,
+    AiProviderError, AiToolMode, ChatTurn, CredentialStore, LlmProvider, LlmRequest, LlmResponse,
+    LlmToolCall, SecretRef, TokenUsage, sanitize_secrets, strip_markdown_json_fence,
 };
 
 pub use agy::{AgyCliProvider, fetch_agy_cli_models};
@@ -489,6 +489,358 @@ pub fn plan_layout_steps_parameters_schema() -> Value {
             }
         }
     })
+}
+
+pub fn calculate_area_budget_parameters_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["target_floors", "desired_rooms"],
+        "properties": {
+            "target_floors": { "type": "integer", "description": "Target number of floors (1, 2, or 3)" },
+            "target_total_tsubo": { "type": "number", "description": "Optional target total floor area in tsubo" },
+            "subdivision": { "type": "integer", "description": "Grid subdivision factor (1=standard pitch, 2=half pitch)" },
+            "desired_rooms": {
+                "type": "array",
+                "description": "List of requested rooms with desired area in tatami",
+                "items": {
+                    "type": "object",
+                    "required": ["name", "kind", "floor_index", "desired_tatami"],
+                    "properties": {
+                        "name": { "type": "string" },
+                        "kind": {
+                            "type": "string",
+                            "enum": ["living", "kitchen", "bedroom", "bathroom", "toilet", "washroom", "entrance", "hallway", "storage", "balcony", "void", "other"]
+                        },
+                        "floor_index": { "type": "integer" },
+                        "desired_tatami": { "type": "number" }
+                    }
+                }
+            }
+        }
+    })
+}
+
+pub fn plan_architectural_zoning_parameters_schema() -> Value {
+    let side_enum = json!(["north", "south", "east", "west"]);
+    let zone_enum = json!(["north_west", "north", "north_east", "west", "center", "east", "south_west", "south", "south_east"]);
+    json!({
+        "type": "object",
+        "required": ["entrance_side", "daylight_rooms_side", "wet_zone_region", "floor_volumes", "acoustic_buffer_strategy", "rationale"],
+        "properties": {
+            "entrance_side": { "type": "string", "enum": side_enum },
+            "daylight_rooms_side": { "type": "string", "enum": side_enum },
+            "stair_region": { "type": "string", "enum": zone_enum },
+            "wet_zone_region": { "type": "string", "enum": zone_enum },
+            "floor_volumes": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["floor_index", "cols", "rows", "is_partial_upper_floor"],
+                    "properties": {
+                        "floor_index": { "type": "integer" },
+                        "cols": { "type": "integer" },
+                        "rows": { "type": "integer" },
+                        "is_partial_upper_floor": { "type": "boolean" },
+                        "hallway_hub_connected_rooms": {
+                            "type": "array",
+                            "items": { "type": "string" }
+                        }
+                    }
+                }
+            },
+            "acoustic_buffer_strategy": { "type": "string" },
+            "rationale": { "type": "string" }
+        }
+    })
+}
+
+pub fn compile_floorplan_blueprint_parameters_schema() -> Value {
+    let side_enum = json!(["north", "south", "east", "west"]);
+    let grid_rect_schema = json!({
+        "type": "object",
+        "required": ["x", "y", "w", "h"],
+        "properties": {
+            "x": { "type": "integer" },
+            "y": { "type": "integer" },
+            "w": { "type": "integer" },
+            "h": { "type": "integer" }
+        }
+    });
+    json!({
+        "type": "object",
+        "required": ["scope", "grid_cols", "grid_rows", "floors", "idempotency_key", "rationale"],
+        "properties": {
+            "scope": {
+                "type": "object",
+                "required": ["mode"],
+                "properties": {
+                    "mode": { "type": "string", "enum": ["full_building", "floor_only"] },
+                    "floor_id": { "type": "string", "description": "Required UUID when mode is floor_only" }
+                }
+            },
+            "subdivision": { "type": "integer" },
+            "grid_cols": { "type": "integer" },
+            "grid_rows": { "type": "integer" },
+            "floors": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["floor_index", "name", "rooms", "doors"],
+                    "properties": {
+                        "floor_index": { "type": "integer" },
+                        "name": { "type": "string" },
+                        "rooms": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "required": ["key", "name", "kind", "rects"],
+                                "properties": {
+                                    "key": { "type": "string" },
+                                    "name": { "type": "string" },
+                                    "kind": {
+                                        "type": "string",
+                                        "enum": ["living", "kitchen", "bedroom", "bathroom", "toilet", "washroom", "entrance", "hallway", "storage", "balcony", "void", "other"]
+                                    },
+                                    "rects": { "type": "array", "items": grid_rect_schema },
+                                    "ceiling_height_override": { "type": "integer" }
+                                }
+                            }
+                        },
+                        "doors": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "required": ["from", "to"],
+                                "properties": {
+                                    "from": { "type": "string" },
+                                    "to": { "type": "string" },
+                                    "prefer": { "type": "string", "enum": ["hinged", "sliding", "double", "open_passage"] }
+                                }
+                            }
+                        },
+                        "windows": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "required": ["room", "side"],
+                                "properties": {
+                                    "room": { "type": "string" },
+                                    "side": { "type": "string", "enum": side_enum },
+                                    "style": { "type": "string", "enum": ["sweep_window", "standard_window", "high_side_window", "small_window"] }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "stairs": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["rect", "kind", "from_floor_index", "to_floor_index", "entry_side_1f", "exit_side_2f"],
+                    "properties": {
+                        "rect": grid_rect_schema,
+                        "kind": { "type": "string", "enum": ["straight", "l_shaped", "u_shaped"] },
+                        "from_floor_index": { "type": "integer" },
+                        "to_floor_index": { "type": "integer" },
+                        "entry_side_1f": { "type": "string", "enum": side_enum },
+                        "exit_side_2f": { "type": "string", "enum": side_enum }
+                    }
+                }
+            },
+            "roof_kind": { "type": "string", "enum": ["gable", "hip", "shed", "flat"] },
+            "idempotency_key": { "type": "string" },
+            "rationale": { "type": "string" }
+        }
+    })
+}
+
+pub fn review_floorplan_parameters_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["verdict", "summary", "actionable_issues"],
+        "properties": {
+            "verdict": { "type": "string", "enum": ["approve", "revise"] },
+            "summary": { "type": "string" },
+            "actionable_issues": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["severity", "description", "suggestion"],
+                    "properties": {
+                        "severity": { "type": "string", "enum": ["critical", "major", "minor"] },
+                        "floor_index": { "type": "integer" },
+                        "room_keys": { "type": "array", "items": { "type": "string" } },
+                        "principle_axis": {
+                            "type": "string",
+                            "enum": ["zoning_acoustics", "daily_circulation", "passive_site", "structure_cost", "spatial_comfort", "storage_first", "future_flexibility"]
+                        },
+                        "description": { "type": "string" },
+                        "suggestion": { "type": "string" }
+                    }
+                }
+            }
+        }
+    })
+}
+
+/// プロバイダ横断のツール定義。
+#[derive(Debug, Clone)]
+pub struct ToolDefinition {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub parameters: Value,
+}
+
+/// `AiToolMode` に応じて許可されたツール定義のみを返す。
+pub fn tool_definitions_for_mode(mode: AiToolMode) -> Vec<ToolDefinition> {
+    match mode {
+        AiToolMode::DesignRouter => vec![
+            ToolDefinition {
+                name: "calculate_area_budget",
+                description: "Stage 1: Calculate deterministic area budgets, site approach/daylight sides, and recommended building grid sizes for a new floorplan or full-floor redesign.",
+                parameters: calculate_area_budget_parameters_schema(),
+            },
+            ToolDefinition {
+                name: "propose_layout_patch",
+                description: "Propose targeted incremental patches (e.g. adding a window, renaming a room, editing a locked floor) on an existing floorplan.",
+                parameters: propose_layout_patch_parameters_schema(),
+            },
+            ToolDefinition {
+                name: "ask_user_questions",
+                description: "Ask the user structured multiple-choice questions to clarify floorplan requirements.",
+                parameters: ask_user_questions_parameters_schema(),
+            },
+            ToolDefinition {
+                name: "plan_layout_steps",
+                description: "Legacy multi-step sequential layout plan tool (prefer calculate_area_budget for new designs).",
+                parameters: plan_layout_steps_parameters_schema(),
+            },
+        ],
+        AiToolMode::Stage2Zoning => vec![ToolDefinition {
+            name: "plan_architectural_zoning",
+            description: "Stage 2: Declare building zoning, entrance side, daylight side, stair core region, and floor volumes.",
+            parameters: plan_architectural_zoning_parameters_schema(),
+        }],
+        AiToolMode::Stage3Blueprint => vec![ToolDefinition {
+            name: "compile_floorplan_blueprint",
+            description: "Stage 3: Submit a grid-based architectural blueprint (rooms as GridRects, stairs, doors, windows) for deterministic Rust compilation and strict validation.",
+            parameters: compile_floorplan_blueprint_parameters_schema(),
+        }],
+        AiToolMode::IncrementalPatchOnly => vec![ToolDefinition {
+            name: "propose_layout_patch",
+            description: "Propose structured incremental layout patches respecting locked elements.",
+            parameters: propose_layout_patch_parameters_schema(),
+        }],
+        AiToolMode::ReviewerReadOnly => vec![ToolDefinition {
+            name: "review_floorplan",
+            description: "Return a read-only structured architectural review report.",
+            parameters: review_floorplan_parameters_schema(),
+        }],
+    }
+}
+
+/// テキスト JSON エンベロープ（`agy` / `cli` 用）を `LlmResponse` へ正規化する共通パーサ。
+pub fn parse_text_envelope_to_response(
+    response_text: &str,
+    token_usage: TokenUsage,
+) -> LlmResponse {
+    let trimmed = response_text.trim();
+    let clean = strip_markdown_json_fence(trimmed);
+    if let Ok(parsed) = serde_json::from_str::<Value>(clean) {
+        if let Some(tool_name) = parsed.get("tool").and_then(Value::as_str) {
+            if tool_name == "message" {
+                let text = parsed
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or(trimmed)
+                    .to_string();
+                return LlmResponse {
+                    raw_tool_json: String::new(),
+                    token_usage,
+                    assistant_message: Some(text),
+                    raw_questions_json: None,
+                    raw_plan_json: None,
+                    tool_calls: Vec::new(),
+                    thinking_summary: None,
+                };
+            }
+            let args_str = parsed
+                .get("args")
+                .or_else(|| parsed.get("arguments"))
+                .map(|a| a.to_string())
+                .unwrap_or_default();
+            let call = LlmToolCall {
+                name: tool_name.to_string(),
+                arguments_json: args_str.clone(),
+            };
+            return LlmResponse {
+                raw_tool_json: if tool_name == "propose_layout_patch" {
+                    args_str.clone()
+                } else {
+                    String::new()
+                },
+                token_usage,
+                assistant_message: None,
+                raw_questions_json: (tool_name == "ask_user_questions").then(|| args_str.clone()),
+                raw_plan_json: (tool_name == "plan_layout_steps").then_some(args_str),
+                tool_calls: vec![call],
+                thinking_summary: None,
+            };
+        }
+        if parsed.get("patches").is_some() {
+            return LlmResponse {
+                raw_tool_json: clean.to_string(),
+                token_usage,
+                assistant_message: None,
+                raw_questions_json: None,
+                raw_plan_json: None,
+                tool_calls: vec![LlmToolCall {
+                    name: "propose_layout_patch".to_string(),
+                    arguments_json: clean.to_string(),
+                }],
+                thinking_summary: None,
+            };
+        }
+        if parsed.get("questions").is_some() {
+            return LlmResponse {
+                raw_tool_json: String::new(),
+                token_usage,
+                assistant_message: None,
+                raw_questions_json: Some(clean.to_string()),
+                raw_plan_json: None,
+                tool_calls: vec![LlmToolCall {
+                    name: "ask_user_questions".to_string(),
+                    arguments_json: clean.to_string(),
+                }],
+                thinking_summary: None,
+            };
+        }
+        if parsed.get("steps").is_some() && parsed.get("summary").is_some() {
+            return LlmResponse {
+                raw_tool_json: String::new(),
+                token_usage,
+                assistant_message: None,
+                raw_questions_json: None,
+                raw_plan_json: Some(clean.to_string()),
+                tool_calls: vec![LlmToolCall {
+                    name: "plan_layout_steps".to_string(),
+                    arguments_json: clean.to_string(),
+                }],
+                thinking_summary: None,
+            };
+        }
+    }
+
+    LlmResponse {
+        raw_tool_json: String::new(),
+        token_usage,
+        assistant_message: Some(trimmed.to_string()),
+        raw_questions_json: None,
+        raw_plan_json: None,
+        tool_calls: Vec::new(),
+        thinking_summary: None,
+    }
 }
 
 /// プロファイルと資格情報ストアから実 `LlmProvider` を構築するファクトリ。

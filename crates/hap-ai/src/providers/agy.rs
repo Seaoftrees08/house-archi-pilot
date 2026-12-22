@@ -9,11 +9,13 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 use crate::providers::cli::MAX_CLI_OUTPUT_BYTES;
-use crate::providers::format_user_payload;
+use crate::providers::{
+    format_user_payload, parse_text_envelope_to_response, tool_definitions_for_mode,
+};
 use crate::settings::validate_cli_command;
 use crate::{
     AiProviderError, CredentialStore, LlmProvider, LlmRequest, LlmResponse, ThinkingEffort,
-    TokenUsage, sanitize_secrets, strip_markdown_json_fence,
+    TokenUsage, sanitize_secrets,
 };
 
 /// 公式 Antigravity CLI (`agy`) ヘッドレス実行アダプタ。
@@ -73,16 +75,20 @@ fn build_agy_prompt(request: &LlmRequest) -> String {
             history_block.push_str(&format!("{}: {}\n", turn.role, turn.content));
         }
     }
+    let tool_names: Vec<String> = tool_definitions_for_mode(request.tool_mode)
+        .into_iter()
+        .map(|t| format!("  - {}: {} (schema: {})", t.name, t.description, t.parameters))
+        .collect();
     format!(
         "{sys}\n\n[Execution Rules for Headless CAD Mode]\n\
 - Do NOT inspect, read, or write local workspace files or run shell commands.\n\
-- Respond ONLY with ONE raw JSON object (no markdown fences) using one of these shapes:\n\
-  1) {{\"tool\":\"propose_layout_patch\",\"args\":{{\"patches\":[...],\"idempotency_key\":\"...\",\"rationale\":\"...\"}}}}\n\
-  2) {{\"tool\":\"ask_user_questions\",\"args\":{{\"message\":\"...\",\"questions\":[...]}}}}\n\
-  3) {{\"tool\":\"plan_layout_steps\",\"args\":{{\"summary\":\"...\",\"steps\":[...]}}}}\n\
-  4) {{\"tool\":\"message\",\"text\":\"...\"}}\n\
+- Respond ONLY with ONE raw JSON object (no markdown fences) using:\n\
+  {{\"tool\":\"<tool_name>\",\"args\":{{...}}}}\n\
+  or {{\"tool\":\"message\",\"text\":\"...\"}}\n\
+- Allowed tools for this turn:\n{tools}\n\
 {history}\n[Current Request Payload]\n{payload}\n",
         sys = request.system_instruction,
+        tools = tool_names.join("\n"),
         history = history_block,
         payload = payload,
     )
@@ -152,94 +158,7 @@ fn parse_agy_stream_output(
         .unwrap_or("")
         .trim();
 
-    let clean = strip_markdown_json_fence(response_text);
-    if let Ok(parsed) = serde_json::from_str::<Value>(clean) {
-        if let Some(tool_name) = parsed.get("tool").and_then(|v| v.as_str()) {
-            let args_str = parsed
-                .get("args")
-                .map(|a| a.to_string())
-                .unwrap_or_default();
-            match tool_name {
-                "propose_layout_patch" => {
-                    return Ok(LlmResponse {
-                        raw_tool_json: args_str,
-                        token_usage,
-                        assistant_message: None,
-                        raw_questions_json: None,
-                        raw_plan_json: None,
-                    });
-                }
-                "ask_user_questions" => {
-                    return Ok(LlmResponse {
-                        raw_tool_json: String::new(),
-                        token_usage,
-                        assistant_message: None,
-                        raw_questions_json: Some(args_str),
-                        raw_plan_json: None,
-                    });
-                }
-                "plan_layout_steps" => {
-                    return Ok(LlmResponse {
-                        raw_tool_json: String::new(),
-                        token_usage,
-                        assistant_message: None,
-                        raw_questions_json: None,
-                        raw_plan_json: Some(args_str),
-                    });
-                }
-                "message" => {
-                    let text = parsed
-                        .get("text")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(response_text)
-                        .to_string();
-                    return Ok(LlmResponse {
-                        raw_tool_json: String::new(),
-                        token_usage,
-                        assistant_message: Some(text),
-                        raw_questions_json: None,
-                        raw_plan_json: None,
-                    });
-                }
-                _ => {}
-            }
-        }
-        if parsed.get("patches").is_some() {
-            return Ok(LlmResponse {
-                raw_tool_json: clean.to_string(),
-                token_usage,
-                assistant_message: None,
-                raw_questions_json: None,
-                raw_plan_json: None,
-            });
-        }
-        if parsed.get("questions").is_some() {
-            return Ok(LlmResponse {
-                raw_tool_json: String::new(),
-                token_usage,
-                assistant_message: None,
-                raw_questions_json: Some(clean.to_string()),
-                raw_plan_json: None,
-            });
-        }
-        if parsed.get("steps").is_some() && parsed.get("summary").is_some() {
-            return Ok(LlmResponse {
-                raw_tool_json: String::new(),
-                token_usage,
-                assistant_message: None,
-                raw_questions_json: None,
-                raw_plan_json: Some(clean.to_string()),
-            });
-        }
-    }
-
-    Ok(LlmResponse {
-        raw_tool_json: String::new(),
-        token_usage,
-        assistant_message: Some(response_text.to_string()),
-        raw_questions_json: None,
-        raw_plan_json: None,
-    })
+    Ok(parse_text_envelope_to_response(response_text, token_usage))
 }
 
 /// 公式 `agy models` サブコマンドから利用可能モデルスラグ一覧を取得する。

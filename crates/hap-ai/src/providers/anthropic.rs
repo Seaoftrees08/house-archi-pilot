@@ -4,13 +4,12 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use crate::providers::{
-    ask_user_questions_parameters_schema, build_http_client, format_user_payload,
-    map_http_status_error, map_reqwest_error, normalize_turns_with_user,
-    plan_layout_steps_parameters_schema, propose_layout_patch_parameters_schema, resolve_api_key,
+    build_http_client, format_user_payload, map_http_status_error, map_reqwest_error,
+    normalize_turns_with_user, resolve_api_key, tool_definitions_for_mode,
 };
 use crate::{
-    AiProviderError, CredentialStore, LlmProvider, LlmRequest, LlmResponse, SecretRef,
-    ThinkingEffort, TokenUsage,
+    AiProviderError, CredentialStore, LlmProvider, LlmRequest, LlmResponse, LlmToolCall, SecretRef,
+    ThinkingEffort, TokenUsage, sanitize_secrets,
 };
 
 pub const DEFAULT_ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com/v1";
@@ -87,6 +86,16 @@ impl LlmProvider for AnthropicProvider {
             ThinkingEffort::High => 10240,
             ThinkingEffort::ExtraHigh => 20480,
         };
+        let tools: Vec<Value> = tool_definitions_for_mode(request.tool_mode)
+            .into_iter()
+            .map(|t| {
+                json!({
+                    "name": t.name,
+                    "description": t.description,
+                    "input_schema": t.parameters
+                })
+            })
+            .collect();
         let mut payload = json!({
             "model": request.model_name,
             "max_tokens": budget_tokens + 4096,
@@ -96,23 +105,7 @@ impl LlmProvider for AnthropicProvider {
             },
             "system": request.system_instruction,
             "messages": messages,
-            "tools": [
-                {
-                    "name": "propose_layout_patch",
-                    "description": "Propose structured architectural layout patches.",
-                    "input_schema": propose_layout_patch_parameters_schema()
-                },
-                {
-                    "name": "ask_user_questions",
-                    "description": "Ask the user structured multiple-choice questions to clarify floorplan requirements.",
-                    "input_schema": ask_user_questions_parameters_schema()
-                },
-                {
-                    "name": "plan_layout_steps",
-                    "description": "Break a complex multi-floor or multi-room layout task into 2-4 small sequential steps.",
-                    "input_schema": plan_layout_steps_parameters_schema()
-                }
-            ],
+            "tools": tools,
             "tool_choice": {
                 "type": "auto"
             }
@@ -171,36 +164,61 @@ impl LlmProvider for AnthropicProvider {
         let mut raw_tool_json = None;
         let mut raw_questions_json = None;
         let mut raw_plan_json = None;
+        let mut tool_calls = Vec::new();
         let mut text_parts = Vec::new();
+        let mut thinking_parts = Vec::new();
         for block in content {
-            if block.get("type").and_then(Value::as_str) == Some("tool_use")
-                && let Some(input) = block.get("input")
-            {
-                let name = block.get("name").and_then(Value::as_str);
-                if name == Some("propose_layout_patch") {
-                    raw_tool_json = Some(input.to_string());
-                    break;
-                } else if name == Some("ask_user_questions") {
-                    raw_questions_json = Some(input.to_string());
-                    break;
-                } else if name == Some("plan_layout_steps") {
-                    raw_plan_json = Some(input.to_string());
-                    break;
+            match block.get("type").and_then(Value::as_str) {
+                Some("thinking") => {
+                    if let Some(t) = block.get("thinking").and_then(Value::as_str)
+                        && !t.trim().is_empty()
+                    {
+                        thinking_parts.push(t.trim().to_string());
+                    }
                 }
-            }
-            if block.get("type").and_then(Value::as_str) == Some("text")
-                && let Some(txt) = block.get("text").and_then(Value::as_str)
-            {
-                text_parts.push(txt.to_string());
+                Some("tool_use") => {
+                    if let Some(input) = block.get("input")
+                        && let Some(name) = block.get("name").and_then(Value::as_str)
+                    {
+                        let args_str = input.to_string();
+                        tool_calls.push(LlmToolCall {
+                            name: name.to_string(),
+                            arguments_json: args_str.clone(),
+                        });
+                        if name == "propose_layout_patch" && raw_tool_json.is_none() {
+                            raw_tool_json = Some(args_str);
+                        } else if name == "ask_user_questions" && raw_questions_json.is_none() {
+                            raw_questions_json = Some(args_str);
+                        } else if name == "plan_layout_steps" && raw_plan_json.is_none() {
+                            raw_plan_json = Some(args_str);
+                        }
+                    }
+                }
+                Some("text") => {
+                    if let Some(txt) = block.get("text").and_then(Value::as_str) {
+                        text_parts.push(txt.to_string());
+                    }
+                }
+                _ => {}
             }
         }
+        let thinking_summary = if thinking_parts.is_empty() {
+            None
+        } else {
+            Some(sanitize_secrets(&thinking_parts.join("\n"), &secrets))
+        };
         let (raw_tool_json, assistant_message, raw_questions_json, raw_plan_json) =
-            if let Some(json_str) = raw_tool_json {
-                (json_str, None, None, None)
-            } else if let Some(q_str) = raw_questions_json {
-                (String::new(), None, Some(q_str), None)
-            } else if let Some(p_str) = raw_plan_json {
-                (String::new(), None, None, Some(p_str))
+            if !tool_calls.is_empty() {
+                (
+                    raw_tool_json.unwrap_or_default(),
+                    if text_parts.is_empty() {
+                        None
+                    } else {
+                        Some(text_parts.join("\n"))
+                    },
+                    raw_questions_json,
+                    raw_plan_json,
+                )
             } else if !text_parts.is_empty() {
                 (String::new(), Some(text_parts.join("\n")), None, None)
             } else {
@@ -227,6 +245,8 @@ impl LlmProvider for AnthropicProvider {
             assistant_message,
             raw_questions_json,
             raw_plan_json,
+            tool_calls,
+            thinking_summary,
         })
     }
 }

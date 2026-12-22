@@ -4,13 +4,12 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use crate::providers::{
-    ask_user_questions_parameters_schema, build_http_client, format_user_payload,
-    map_http_status_error, map_reqwest_error, normalize_turns_with_user,
-    plan_layout_steps_parameters_schema, propose_layout_patch_parameters_schema, resolve_api_key,
+    build_http_client, format_user_payload, map_http_status_error, map_reqwest_error,
+    normalize_turns_with_user, resolve_api_key, tool_definitions_for_mode,
 };
 use crate::{
-    AiProviderError, CredentialStore, LlmProvider, LlmRequest, LlmResponse, SecretRef,
-    ThinkingEffort, TokenUsage,
+    AiProviderError, CredentialStore, LlmProvider, LlmRequest, LlmResponse, LlmToolCall, SecretRef,
+    ThinkingEffort, TokenUsage, sanitize_secrets,
 };
 
 pub const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com";
@@ -103,6 +102,16 @@ impl LlmProvider for GeminiProvider {
             ThinkingEffort::High => 12288,
             ThinkingEffort::ExtraHigh => 24576,
         };
+        let fn_decls: Vec<Value> = tool_definitions_for_mode(request.tool_mode)
+            .into_iter()
+            .map(|t| {
+                json!({
+                    "name": t.name,
+                    "description": t.description,
+                    "parameters": t.parameters
+                })
+            })
+            .collect();
         let mut payload = json!({
             "systemInstruction": {
                 "parts": [
@@ -117,23 +126,7 @@ impl LlmProvider for GeminiProvider {
             },
             "tools": [
                 {
-                    "functionDeclarations": [
-                        {
-                            "name": "propose_layout_patch",
-                            "description": "Propose structured architectural layout patches.",
-                            "parameters": propose_layout_patch_parameters_schema()
-                        },
-                        {
-                            "name": "ask_user_questions",
-                            "description": "Ask the user structured multiple-choice questions to clarify floorplan requirements.",
-                            "parameters": ask_user_questions_parameters_schema()
-                        },
-                        {
-                            "name": "plan_layout_steps",
-                            "description": "Break a complex multi-floor or multi-room layout task into 2-4 small sequential steps.",
-                            "parameters": plan_layout_steps_parameters_schema()
-                        }
-                    ]
+                    "functionDeclarations": fn_decls
                 }
             ],
             "toolConfig": {
@@ -195,33 +188,58 @@ impl LlmProvider for GeminiProvider {
         let mut raw_tool_json = None;
         let mut raw_questions_json = None;
         let mut raw_plan_json = None;
+        let mut tool_calls = Vec::new();
         let mut text_parts = Vec::new();
+        let mut thinking_parts = Vec::new();
         for part in parts {
             if part.get("thought").and_then(Value::as_bool) == Some(true) {
+                if let Some(t) = part.get("text").and_then(Value::as_str)
+                    && !t.trim().is_empty()
+                {
+                    thinking_parts.push(t.trim().to_string());
+                }
                 continue;
             }
             if let Some(args) = part.pointer("/functionCall/args") {
-                let name = part.pointer("/functionCall/name").and_then(Value::as_str);
-                if name == Some("ask_user_questions") {
-                    raw_questions_json = Some(args.to_string());
-                } else if name == Some("plan_layout_steps") {
-                    raw_plan_json = Some(args.to_string());
-                } else {
-                    raw_tool_json = Some(args.to_string());
+                let name = part
+                    .pointer("/functionCall/name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("propose_layout_patch");
+                let args_str = args.to_string();
+                tool_calls.push(LlmToolCall {
+                    name: name.to_string(),
+                    arguments_json: args_str.clone(),
+                });
+                if name == "ask_user_questions" && raw_questions_json.is_none() {
+                    raw_questions_json = Some(args_str);
+                } else if name == "plan_layout_steps" && raw_plan_json.is_none() {
+                    raw_plan_json = Some(args_str);
+                } else if name == "propose_layout_patch" && raw_tool_json.is_none() {
+                    raw_tool_json = Some(args_str);
                 }
-                break;
+                continue;
             }
             if let Some(text) = part.get("text").and_then(Value::as_str) {
                 text_parts.push(text.to_string());
             }
         }
+        let thinking_summary = if thinking_parts.is_empty() {
+            None
+        } else {
+            Some(sanitize_secrets(&thinking_parts.join("\n"), &secrets))
+        };
         let (raw_tool_json, assistant_message, raw_questions_json, raw_plan_json) =
-            if let Some(json_str) = raw_tool_json {
-                (json_str, None, None, None)
-            } else if let Some(q_str) = raw_questions_json {
-                (String::new(), None, Some(q_str), None)
-            } else if let Some(p_str) = raw_plan_json {
-                (String::new(), None, None, Some(p_str))
+            if !tool_calls.is_empty() {
+                (
+                    raw_tool_json.unwrap_or_default(),
+                    if text_parts.is_empty() {
+                        None
+                    } else {
+                        Some(text_parts.join("\n"))
+                    },
+                    raw_questions_json,
+                    raw_plan_json,
+                )
             } else if !text_parts.is_empty() {
                 let joined = text_parts.join("\n");
                 let trimmed = crate::strip_markdown_json_fence(&joined);
@@ -254,6 +272,8 @@ impl LlmProvider for GeminiProvider {
             assistant_message,
             raw_questions_json,
             raw_plan_json,
+            tool_calls,
+            thinking_summary,
         })
     }
 }

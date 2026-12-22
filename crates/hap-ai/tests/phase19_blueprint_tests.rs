@@ -1,0 +1,936 @@
+use std::sync::Arc;
+
+use hap_ai::{
+    AiOrchestrator, AiToolMode, AiWorkflowState, BlueprintCompileError, BlueprintDoor,
+    BlueprintFloor, BlueprintRoom, BlueprintScope, BlueprintStair, BlueprintWindow,
+    CalculateAreaBudgetArgs, CardinalSide, CompileFloorplanBlueprintArgs, DoorPreference,
+    FloorVolumePlan, GridRect, InMemoryCredentialStore, LlmResponse, LlmToolCall, MockLlmProvider,
+    RoomBudgetRequest, WindowStyle, ZoneRegion, ZoningPlan, calculate_area_budget,
+    compile_floorplan_blueprint, derive_site_orientations, execute_detached_ai,
+    validate_zoning_plan,
+};
+use hap_engine::{ChangeSource, PatchBatch, PatchEngine, PatchOp};
+use hap_model::fixtures::empty_project;
+use hap_model::{
+    Floor, FloorId, LockTarget, Mm, ModuleGrid, OpeningKind, Point2, RoadEdge, RoofKind, RoomKind,
+    StairKind,
+};
+use hap_validator::{ValidationConfig, ValidationProfile};
+
+fn setup_doc(grid: ModuleGrid, north_deg: f64, road_edge_idx: usize) -> hap_model::ProjectDocument {
+    let mut doc = empty_project("bp-test", grid);
+    doc.site.boundary = vec![
+        Point2::new(0, 0),
+        Point2::new(15_000, 0),
+        Point2::new(15_000, 15_000),
+        Point2::new(0, 15_000),
+    ];
+    doc.site.north_azimuth_deg = north_deg;
+    doc.site.road_edges = vec![RoadEdge {
+        edge_index: road_edge_idx,
+        width: Mm(6_000),
+        setback_required: false,
+    }];
+    doc.building.building_footprint_offset = Point2::new(0, 0);
+    doc.building.floors.push(Floor {
+        id: FloorId::new_v4(),
+        floor_index: 1,
+        name: "1F".to_string(),
+        fl_elevation: Mm(0),
+        floor_height: Mm(2_900),
+        default_ceiling_height: Mm(2_400),
+        rooms: Vec::new(),
+        walls: Vec::new(),
+        columns: Vec::new(),
+        openings: Vec::new(),
+        stairs: Vec::new(),
+    });
+    doc
+}
+
+fn bp_val_cfg() -> ValidationConfig {
+    ValidationConfig {
+        profile: ValidationProfile::BlueprintFull,
+        ..ValidationConfig::default()
+    }
+}
+
+fn sample_two_story_blueprint() -> CompileFloorplanBlueprintArgs {
+    // 10x8 グリッド（910mm）。南道路、1F/2F とも隙間ゼロ・全室ドア接続・窓付き。
+    // 1F:
+    //   y=6..8: BT(0..2) SC(2..4) LD(4..10)
+    //   y=4..6: WR(0..2) ST(2..4) LD(4..10)
+    //   y=2..4: HL(0..4)          LD(4..10)
+    //   y=0..2: TO(0..2) EN(2..4) LD(4..10)
+    let f1 = BlueprintFloor {
+        floor_index: 1,
+        name: "1F".to_string(),
+        rooms: vec![
+            BlueprintRoom {
+                key: "EN".to_string(),
+                name: "玄関".to_string(),
+                kind: RoomKind::Entrance,
+                rects: vec![GridRect { x: 2, y: 0, w: 2, h: 2 }],
+                ceiling_height_override: None,
+            },
+            BlueprintRoom {
+                key: "TO".to_string(),
+                name: "トイレ".to_string(),
+                kind: RoomKind::Toilet,
+                rects: vec![GridRect { x: 0, y: 0, w: 2, h: 2 }],
+                ceiling_height_override: None,
+            },
+            BlueprintRoom {
+                key: "HL".to_string(),
+                name: "1Fホール".to_string(),
+                kind: RoomKind::Hallway,
+                rects: vec![GridRect { x: 0, y: 2, w: 4, h: 2 }],
+                ceiling_height_override: None,
+            },
+            BlueprintRoom {
+                key: "WR".to_string(),
+                name: "洗面".to_string(),
+                kind: RoomKind::Washroom,
+                rects: vec![GridRect { x: 0, y: 4, w: 2, h: 2 }],
+                ceiling_height_override: None,
+            },
+            BlueprintRoom {
+                key: "BT".to_string(),
+                name: "浴室".to_string(),
+                kind: RoomKind::Bathroom,
+                rects: vec![GridRect { x: 0, y: 6, w: 2, h: 2 }],
+                ceiling_height_override: None,
+            },
+            BlueprintRoom {
+                key: "SC".to_string(),
+                name: "収納".to_string(),
+                kind: RoomKind::Storage,
+                rects: vec![GridRect { x: 2, y: 6, w: 2, h: 2 }],
+                ceiling_height_override: None,
+            },
+            BlueprintRoom {
+                key: "LD".to_string(),
+                name: "LDK".to_string(),
+                kind: RoomKind::Living,
+                rects: vec![GridRect { x: 4, y: 0, w: 6, h: 8 }],
+                ceiling_height_override: None,
+            },
+        ],
+        doors: vec![
+            BlueprintDoor {
+                from: "EXTERIOR".to_string(),
+                to: "EN".to_string(),
+                prefer: DoorPreference::Hinged,
+            },
+            BlueprintDoor {
+                from: "EN".to_string(),
+                to: "HL".to_string(),
+                prefer: DoorPreference::OpenPassage,
+            },
+            BlueprintDoor {
+                from: "HL".to_string(),
+                to: "TO".to_string(),
+                prefer: DoorPreference::Hinged,
+            },
+            BlueprintDoor {
+                from: "HL".to_string(),
+                to: "LD".to_string(),
+                prefer: DoorPreference::OpenPassage,
+            },
+            BlueprintDoor {
+                from: "HL".to_string(),
+                to: "WR".to_string(),
+                prefer: DoorPreference::Hinged,
+            },
+            BlueprintDoor {
+                from: "WR".to_string(),
+                to: "BT".to_string(),
+                prefer: DoorPreference::Sliding,
+            },
+            BlueprintDoor {
+                from: "LD".to_string(),
+                to: "SC".to_string(),
+                prefer: DoorPreference::Hinged,
+            },
+        ],
+        windows: vec![BlueprintWindow {
+            room: "LD".to_string(),
+            side: CardinalSide::South,
+            style: WindowStyle::SweepWindow,
+        }],
+    };
+
+    // 2F (10x8): 階段吹抜 ST(2,4,2x2)、exit_side_2f = South
+    //   y=6..8: CL(0..4)          B1(4..10)
+    //   y=4..6: CL(0..2) ST(2..4) B1(4..10)
+    //   y=2..4: H2(0..4)          B1(4..10)
+    //   y=0..2: B2(0..4)          B1(4..10)
+    let f2 = BlueprintFloor {
+        floor_index: 2,
+        name: "2F".to_string(),
+        rooms: vec![
+            BlueprintRoom {
+                key: "H2".to_string(),
+                name: "2Fホール".to_string(),
+                kind: RoomKind::Hallway,
+                rects: vec![GridRect { x: 0, y: 2, w: 4, h: 2 }],
+                ceiling_height_override: None,
+            },
+            BlueprintRoom {
+                key: "CL".to_string(),
+                name: "2F WIC".to_string(),
+                kind: RoomKind::Storage,
+                rects: vec![
+                    GridRect { x: 0, y: 4, w: 2, h: 4 },
+                    GridRect { x: 2, y: 6, w: 2, h: 2 },
+                ],
+                ceiling_height_override: None,
+            },
+            BlueprintRoom {
+                key: "B2".to_string(),
+                name: "子ども室".to_string(),
+                kind: RoomKind::Bedroom,
+                rects: vec![GridRect { x: 0, y: 0, w: 4, h: 2 }],
+                ceiling_height_override: None,
+            },
+            BlueprintRoom {
+                key: "B1".to_string(),
+                name: "主寝室".to_string(),
+                kind: RoomKind::Bedroom,
+                rects: vec![GridRect { x: 4, y: 0, w: 6, h: 8 }],
+                ceiling_height_override: None,
+            },
+        ],
+        doors: vec![
+            BlueprintDoor {
+                from: "H2".to_string(),
+                to: "B1".to_string(),
+                prefer: DoorPreference::Hinged,
+            },
+            BlueprintDoor {
+                from: "H2".to_string(),
+                to: "B2".to_string(),
+                prefer: DoorPreference::Hinged,
+            },
+            BlueprintDoor {
+                from: "H2".to_string(),
+                to: "CL".to_string(),
+                prefer: DoorPreference::Hinged,
+            },
+        ],
+        windows: vec![
+            BlueprintWindow {
+                room: "B1".to_string(),
+                side: CardinalSide::South,
+                style: WindowStyle::StandardWindow,
+            },
+            BlueprintWindow {
+                room: "B2".to_string(),
+                side: CardinalSide::South,
+                style: WindowStyle::StandardWindow,
+            },
+        ],
+    };
+
+    CompileFloorplanBlueprintArgs {
+        scope: BlueprintScope::FullBuilding,
+        subdivision: 1,
+        grid_cols: 10,
+        grid_rows: 8,
+        floors: vec![f1, f2],
+        stairs: vec![BlueprintStair {
+            rect: GridRect { x: 2, y: 4, w: 2, h: 2 },
+            kind: StairKind::UShaped,
+            from_floor_index: 1,
+            to_floor_index: 2,
+            entry_side_1f: CardinalSide::South,
+            exit_side_2f: CardinalSide::South,
+        }],
+        roof_kind: Some(RoofKind::Gable),
+        idempotency_key: "bp-sample-2f".to_string(),
+        rationale: "標準2階建て".to_string(),
+    }
+}
+
+#[test]
+fn t_19b_01_derive_site_orientations_all_azimuths() {
+    let cases = [
+        (0.0, 0, CardinalSide::South, CardinalSide::South),
+        (90.0, 1, CardinalSide::East, CardinalSide::West),
+        (180.0, 2, CardinalSide::North, CardinalSide::North),
+        (270.0, 3, CardinalSide::West, CardinalSide::East),
+    ];
+    for (az, road_idx, expected_app, expected_daylight) in cases {
+        let doc = setup_doc(ModuleGrid::Shaku910 {}, az, road_idx);
+        let (apps, day, _) = derive_site_orientations(&doc);
+        assert_eq!(apps[0].side, expected_app, "az={az}, road={road_idx}");
+        assert_eq!(day, expected_daylight, "az={az}");
+    }
+}
+
+#[test]
+fn t_19b_02_budget_suggests_partial_upper_floor_when_surplus_high() {
+    let doc = setup_doc(ModuleGrid::Shaku910 {}, 0.0, 0);
+    let args = CalculateAreaBudgetArgs {
+        target_floors: 2,
+        target_total_tsubo: Some(32.0),
+        subdivision: 1,
+        desired_rooms: vec![
+            RoomBudgetRequest {
+                name: "LDK".to_string(),
+                kind: RoomKind::Living,
+                floor_index: 1,
+                desired_tatami: 20.0,
+            },
+            RoomBudgetRequest {
+                name: "主寝室".to_string(),
+                kind: RoomKind::Bedroom,
+                floor_index: 1,
+                desired_tatami: 8.0,
+            },
+            RoomBudgetRequest {
+                name: "浴室".to_string(),
+                kind: RoomKind::Bathroom,
+                floor_index: 1,
+                desired_tatami: 2.0,
+            },
+            RoomBudgetRequest {
+                name: "子ども室".to_string(),
+                kind: RoomKind::Bedroom,
+                floor_index: 2,
+                desired_tatami: 6.0,
+            },
+        ],
+    };
+    let rep = calculate_area_budget(&doc, &args, &bp_val_cfg()).unwrap();
+    let f2 = rep.floor_budgets.iter().find(|f| f.floor_index == 2).unwrap();
+    assert!(
+        f2.recommended_grids
+            .iter()
+            .any(|g| g.label.contains("部分二階")),
+        "expected partial upper floor suggestion, got {:?}",
+        f2.recommended_grids
+    );
+    assert!(!f2.advice.is_empty());
+}
+
+#[test]
+fn t_19b_03_budget_respects_meter1000_module_grid() {
+    let doc = setup_doc(ModuleGrid::Meter1000 {}, 0.0, 0);
+    let args = CalculateAreaBudgetArgs {
+        target_floors: 1,
+        target_total_tsubo: None,
+        subdivision: 1,
+        desired_rooms: vec![RoomBudgetRequest {
+            name: "LDK".to_string(),
+            kind: RoomKind::Living,
+            floor_index: 1,
+            desired_tatami: 16.0,
+        }],
+    };
+    let rep = calculate_area_budget(&doc, &args, &bp_val_cfg()).unwrap();
+    assert_eq!(rep.derived_site.cell_mm, 1_000);
+}
+
+#[test]
+fn t_19b_04_zoning_rejects_mismatched_entrance_and_overhang() {
+    let doc = setup_doc(ModuleGrid::Shaku910 {}, 0.0, 0); // South road
+    let budget = calculate_area_budget(
+        &doc,
+        &CalculateAreaBudgetArgs {
+            target_floors: 2,
+            target_total_tsubo: None,
+            subdivision: 1,
+            desired_rooms: vec![RoomBudgetRequest {
+                name: "LDK".to_string(),
+                kind: RoomKind::Living,
+                floor_index: 1,
+                desired_tatami: 16.0,
+            }],
+        },
+        &bp_val_cfg(),
+    )
+    .unwrap();
+
+    let bad = ZoningPlan {
+        entrance_side: CardinalSide::North, // mismatch!
+        daylight_rooms_side: CardinalSide::South,
+        stair_region: None, // missing!
+        wet_zone_region: ZoneRegion::NorthWest,
+        floor_volumes: vec![
+            FloorVolumePlan {
+                floor_index: 1,
+                cols: 6,
+                rows: 6,
+                is_partial_upper_floor: false,
+                hallway_hub_connected_rooms: vec![],
+            },
+            FloorVolumePlan {
+                floor_index: 2,
+                cols: 8, // overhang!
+                rows: 6,
+                is_partial_upper_floor: false,
+                hallway_hub_connected_rooms: vec![],
+            },
+        ],
+        acoustic_buffer_strategy: "WIC緩衝".to_string(),
+        rationale: "テスト".to_string(),
+    };
+    let res = validate_zoning_plan(&bad, &budget);
+    assert!(!res.is_ok());
+    assert!(res.rule_ids.contains(&"ZONING-ENTRANCE".to_string()));
+    assert!(res.rule_ids.contains(&"ZONING-STAIR".to_string()));
+    assert!(res.rule_ids.contains(&"ZONING-OVERHANG".to_string()));
+}
+
+#[test]
+fn t_19b_05_06_07_10_compile_two_story_blueprint_l_shape_stair_corner_hug_load_bearing() {
+    let doc = setup_doc(ModuleGrid::Shaku910 {}, 0.0, 0);
+    let engine = PatchEngine::new(doc);
+    let bp = sample_two_story_blueprint();
+    let out = compile_floorplan_blueprint(&engine, &bp, None, &bp_val_cfg())
+        .expect("sample 2-story blueprint must compile cleanly under BlueprintFull");
+
+    // T-19B-05: L字 WIC (2F) 単純 CCW ポリゴン生成（6 頂点）
+    let mut applied = engine.clone();
+    applied.apply(&out.batch).unwrap();
+    let f1 = applied
+        .document()
+        .building
+        .floors
+        .iter()
+        .find(|f| f.floor_index == 1)
+        .unwrap();
+    let f2 = applied
+        .document()
+        .building
+        .floors
+        .iter()
+        .find(|f| f.floor_index == 2)
+        .unwrap();
+    let wic = f2.rooms.iter().find(|r| r.name == "2F WIC").unwrap();
+    assert_eq!(wic.polygon.len(), 6, "L-shape 2F WIC should have 6 vertices");
+
+    // T-19B-06: 1F 階段 + 2F Void (0mm 一致)
+    assert_eq!(f1.stairs.len(), 1);
+    let void_room = f2.rooms.iter().find(|r| r.is_void).unwrap();
+    assert_eq!(f1.stairs[0].footprint, void_room.polygon);
+
+    // T-19B-07: ドア隅寄せ適用
+    assert!(out.total_hinged_or_converted_doors > 0);
+    assert!(out.corner_hugged_doors > 0);
+
+    // T-19B-10: 2F 壁のうち下階被覆区間のみ is_load_bearing = true
+    assert!(f2.walls.iter().any(|w| w.is_load_bearing));
+    assert!(f2.walls.iter().any(|w| !w.is_load_bearing));
+}
+
+#[test]
+fn t_19b_08_09_narrow_wall_and_sliding_fallback() {
+    let doc = setup_doc(ModuleGrid::Shaku910 {}, 0.0, 0);
+    let engine = PatchEngine::new(doc);
+    let bp = CompileFloorplanBlueprintArgs {
+        scope: BlueprintScope::FullBuilding,
+        subdivision: 1,
+        grid_cols: 4,
+        grid_rows: 4,
+        floors: vec![BlueprintFloor {
+            floor_index: 1,
+            name: "1F".to_string(),
+            rooms: vec![
+                BlueprintRoom {
+                    key: "EN".to_string(),
+                    name: "玄関".to_string(),
+                    kind: RoomKind::Entrance,
+                    rects: vec![GridRect { x: 0, y: 0, w: 2, h: 4 }],
+                    ceiling_height_override: None,
+                },
+                BlueprintRoom {
+                    key: "TO".to_string(),
+                    name: "トイレ".to_string(),
+                    kind: RoomKind::Toilet,
+                    rects: vec![GridRect { x: 2, y: 0, w: 1, h: 2 }],
+                    ceiling_height_override: None,
+                },
+                BlueprintRoom {
+                    key: "SC".to_string(),
+                    name: "リビング".to_string(),
+                    kind: RoomKind::Living,
+                    rects: vec![GridRect { x: 2, y: 2, w: 2, h: 2 }],
+                    ceiling_height_override: None,
+                },
+                BlueprintRoom {
+                    key: "CL".to_string(),
+                    name: "納戸".to_string(),
+                    kind: RoomKind::Storage,
+                    rects: vec![GridRect { x: 3, y: 0, w: 1, h: 2 }],
+                    ceiling_height_override: None,
+                },
+            ],
+            doors: vec![
+                BlueprintDoor {
+                    from: "EXTERIOR".to_string(),
+                    to: "EN".to_string(),
+                    prefer: DoorPreference::Hinged,
+                },
+                // TO <-> SC 共有壁は 1P=910mm (< 700 + 600) の狭い壁
+                BlueprintDoor {
+                    from: "TO".to_string(),
+                    to: "SC".to_string(),
+                    prefer: DoorPreference::Hinged,
+                },
+                BlueprintDoor {
+                    from: "EN".to_string(),
+                    to: "SC".to_string(),
+                    prefer: DoorPreference::Hinged,
+                },
+                BlueprintDoor {
+                    from: "SC".to_string(),
+                    to: "CL".to_string(),
+                    prefer: DoorPreference::Hinged,
+                },
+            ],
+            windows: vec![],
+        }],
+        stairs: vec![],
+        roof_kind: Some(RoofKind::Flat),
+        idempotency_key: "narrow-wall-test".to_string(),
+        rationale: "狭い壁テスト".to_string(),
+    };
+    let out = compile_floorplan_blueprint(&engine, &bp, None, &bp_val_cfg())
+        .expect("narrow wall should compile via center/sliding fallback");
+    // 全ドアが生成されている
+    let door_count = out
+        .batch
+        .operations
+        .iter()
+        .filter(|op| {
+            matches!(
+                op,
+                PatchOp::AddOpening { opening, .. }
+                    if matches!(
+                        opening.kind,
+                        OpeningKind::HingedDoor | OpeningKind::SlidingDoor | OpeningKind::DoubleDoor
+                    )
+            )
+        })
+        .count();
+    assert_eq!(door_count, 4);
+}
+
+#[test]
+fn t_19b_11_floor_only_preserves_locked_1f_uuids() {
+    let doc = setup_doc(ModuleGrid::Shaku910 {}, 0.0, 0);
+    let mut engine = PatchEngine::new(doc);
+    let bp = sample_two_story_blueprint();
+    let initial = compile_floorplan_blueprint(&engine, &bp, None, &bp_val_cfg()).unwrap();
+    engine.apply(&initial.batch).unwrap();
+
+    let f1_before = engine
+        .document()
+        .building
+        .floors
+        .iter()
+        .find(|f| f.floor_index == 1)
+        .unwrap()
+        .clone();
+    let f2_id = engine
+        .document()
+        .building
+        .floors
+        .iter()
+        .find(|f| f.floor_index == 2)
+        .unwrap()
+        .id;
+
+    // 1F をロック
+    engine
+        .apply(&PatchBatch {
+            idempotency_key: "lock-f1".to_string(),
+            source: ChangeSource::Human,
+            description: "lock 1F".to_string(),
+            operations: vec![PatchOp::SetLock {
+                target: LockTarget::Floor(f1_before.id),
+                locked: true,
+            }],
+        })
+        .unwrap();
+
+    // 2F のみ FloorOnly 再設計
+    let mut f2_only = bp.floors[1].clone();
+    f2_only.rooms[2].name = "新主寝室".to_string();
+    let bp2 = CompileFloorplanBlueprintArgs {
+        scope: BlueprintScope::FloorOnly { floor_id: f2_id },
+        subdivision: 1,
+        grid_cols: 10,
+        grid_rows: 8,
+        floors: vec![f2_only],
+        stairs: vec![],
+        roof_kind: None,
+        idempotency_key: "f2-redesign".to_string(),
+        rationale: "2Fのみ再設計".to_string(),
+    };
+    let out2 = compile_floorplan_blueprint(&engine, &bp2, None, &bp_val_cfg())
+        .expect("floor_only 2F redesign with locked 1F must succeed");
+    engine.apply(&out2.batch).unwrap();
+
+    let f1_after = engine
+        .document()
+        .building
+        .floors
+        .iter()
+        .find(|f| f.floor_index == 1)
+        .unwrap();
+    assert_eq!(f1_before, *f1_after, "locked 1F must be bit-for-bit unchanged");
+}
+
+#[test]
+fn t_19b_12_floor_only_on_locked_floor_returns_error_and_fallback() {
+    let doc = setup_doc(ModuleGrid::Shaku910 {}, 0.0, 0);
+    let mut engine = PatchEngine::new(doc);
+    let f1_id = engine.document().building.floors[0].id;
+    engine
+        .apply(&PatchBatch {
+            idempotency_key: "lock-f1-err".to_string(),
+            source: ChangeSource::Human,
+            description: "lock 1F".to_string(),
+            operations: vec![PatchOp::SetLock {
+                target: LockTarget::Floor(f1_id),
+                locked: true,
+            }],
+        })
+        .unwrap();
+
+    let mut bp = sample_two_story_blueprint();
+    bp.scope = BlueprintScope::FloorOnly { floor_id: f1_id };
+    bp.floors = vec![bp.floors[0].clone()];
+    let err = compile_floorplan_blueprint(&engine, &bp, None, &bp_val_cfg()).unwrap_err();
+    assert_eq!(
+        err,
+        BlueprintCompileError::FloorContainsLockedElement { floor_id: f1_id }
+    );
+}
+
+#[test]
+fn t_19b_13_ascii_grid_reports_void_and_collision() {
+    let doc = setup_doc(ModuleGrid::Shaku910 {}, 0.0, 0);
+    let engine = PatchEngine::new(doc);
+    let bp = CompileFloorplanBlueprintArgs {
+        scope: BlueprintScope::FullBuilding,
+        subdivision: 1,
+        grid_cols: 3,
+        grid_rows: 3,
+        floors: vec![BlueprintFloor {
+            floor_index: 1,
+            name: "1F".to_string(),
+            rooms: vec![
+                BlueprintRoom {
+                    key: "A".to_string(),
+                    name: "南".to_string(),
+                    kind: RoomKind::Living,
+                    rects: vec![GridRect { x: 0, y: 0, w: 3, h: 1 }],
+                    ceiling_height_override: None,
+                },
+                BlueprintRoom {
+                    key: "B".to_string(),
+                    name: "北".to_string(),
+                    kind: RoomKind::Bedroom,
+                    rects: vec![GridRect { x: 0, y: 2, w: 3, h: 1 }],
+                    ceiling_height_override: None,
+                },
+                BlueprintRoom {
+                    key: "C".to_string(),
+                    name: "西".to_string(),
+                    kind: RoomKind::Storage,
+                    rects: vec![GridRect { x: 0, y: 1, w: 1, h: 1 }],
+                    ceiling_height_override: None,
+                },
+                BlueprintRoom {
+                    key: "D".to_string(),
+                    name: "東".to_string(),
+                    kind: RoomKind::Storage,
+                    rects: vec![
+                        GridRect { x: 2, y: 1, w: 1, h: 1 },
+                        GridRect { x: 2, y: 0, w: 1, h: 1 }, // 衝突 !
+                    ],
+                    ceiling_height_override: None,
+                },
+            ],
+            doors: vec![],
+            windows: vec![],
+        }],
+        stairs: vec![],
+        roof_kind: None,
+        idempotency_key: "ascii-err".to_string(),
+        rationale: "test".to_string(),
+    };
+    let err = compile_floorplan_blueprint(&engine, &bp, None, &bp_val_cfg()).unwrap_err();
+    match err {
+        BlueprintCompileError::ValidationFailed { ascii_grid, .. } => {
+            assert!(ascii_grid.contains('?'), "expected '?' void marker:\n{ascii_grid}");
+            assert!(ascii_grid.contains('!'), "expected '!' collision marker:\n{ascii_grid}");
+            assert!(ascii_grid.contains("[Room Metrics]"));
+        }
+        other => panic!("expected ValidationFailed, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn t_19b_14_orchestrator_three_stage_pipeline_retries_and_succeeds() {
+    let doc = setup_doc(ModuleGrid::Shaku910 {}, 0.0, 0);
+    let mut engine = PatchEngine::new(doc);
+    engine.set_validation_config(bp_val_cfg());
+    let store = Arc::new(InMemoryCredentialStore::default());
+
+    let budget_resp = LlmResponse {
+        tool_calls: vec![LlmToolCall {
+            name: "calculate_area_budget".to_string(),
+            arguments_json: serde_json::to_string(&CalculateAreaBudgetArgs {
+                target_floors: 2,
+                target_total_tsubo: Some(30.0),
+                subdivision: 1,
+                desired_rooms: vec![RoomBudgetRequest {
+                    name: "LDK".to_string(),
+                    kind: RoomKind::Living,
+                    floor_index: 1,
+                    desired_tatami: 18.0,
+                }],
+            })
+            .unwrap(),
+        }],
+        ..Default::default()
+    };
+
+    let zoning_resp = LlmResponse {
+        tool_calls: vec![LlmToolCall {
+            name: "plan_architectural_zoning".to_string(),
+            arguments_json: serde_json::to_string(&ZoningPlan {
+                entrance_side: CardinalSide::South,
+                daylight_rooms_side: CardinalSide::South,
+                stair_region: Some(ZoneRegion::Center),
+                wet_zone_region: ZoneRegion::NorthWest,
+                floor_volumes: vec![
+                    FloorVolumePlan {
+                        floor_index: 1,
+                        cols: 10,
+                        rows: 8,
+                        is_partial_upper_floor: false,
+                        hallway_hub_connected_rooms: vec![],
+                    },
+                    FloorVolumePlan {
+                        floor_index: 2,
+                        cols: 10,
+                        rows: 8,
+                        is_partial_upper_floor: false,
+                        hallway_hub_connected_rooms: vec!["主寝室".to_string(), "子ども室".to_string()],
+                    },
+                ],
+                acoustic_buffer_strategy: "WIC緩衝".to_string(),
+                rationale: "標準総二階".to_string(),
+            })
+            .unwrap(),
+        }],
+        ..Default::default()
+    };
+
+    // Stage 3 初回: 廊下過大 (PLAN-002)
+    let mut bad_bp = sample_two_story_blueprint();
+    bad_bp.floors[1].rooms = vec![
+        BlueprintRoom {
+            key: "H2".to_string(),
+            name: "巨大ホール".to_string(),
+            kind: RoomKind::Hallway,
+            rects: vec![GridRect { x: 0, y: 0, w: 6, h: 4 }], // 24 cells!
+            ceiling_height_override: None,
+        },
+        BlueprintRoom {
+            key: "B1".to_string(),
+            name: "寝室1".to_string(),
+            kind: RoomKind::Bedroom,
+            rects: vec![GridRect { x: 6, y: 0, w: 4, h: 8 }],
+            ceiling_height_override: None,
+        },
+        BlueprintRoom {
+            key: "B2".to_string(),
+            name: "寝室2".to_string(),
+            kind: RoomKind::Bedroom,
+            rects: vec![GridRect { x: 0, y: 4, w: 2, h: 4 }],
+            ceiling_height_override: None,
+        },
+        BlueprintRoom {
+            key: "ST2".to_string(),
+            name: "納戸".to_string(),
+            kind: RoomKind::Storage,
+            rects: vec![GridRect { x: 2, y: 6, w: 4, h: 2 }],
+            ceiling_height_override: None,
+        },
+        BlueprintRoom {
+            key: "ST3".to_string(),
+            name: "WIC".to_string(),
+            kind: RoomKind::Storage,
+            rects: vec![GridRect { x: 4, y: 4, w: 2, h: 2 }],
+            ceiling_height_override: None,
+        },
+    ];
+    bad_bp.floors[1].doors = vec![
+        BlueprintDoor { from: "H2".to_string(), to: "B1".to_string(), prefer: DoorPreference::Hinged },
+        BlueprintDoor { from: "H2".to_string(), to: "B2".to_string(), prefer: DoorPreference::Hinged },
+        BlueprintDoor { from: "H2".to_string(), to: "ST3".to_string(), prefer: DoorPreference::Hinged },
+        BlueprintDoor { from: "ST3".to_string(), to: "ST2".to_string(), prefer: DoorPreference::Hinged },
+    ];
+    let bp_bad_resp = LlmResponse {
+        tool_calls: vec![LlmToolCall {
+            name: "compile_floorplan_blueprint".to_string(),
+            arguments_json: serde_json::to_string(&bad_bp).unwrap(),
+        }],
+        ..Default::default()
+    };
+
+    let bp_good_resp = LlmResponse {
+        tool_calls: vec![LlmToolCall {
+            name: "compile_floorplan_blueprint".to_string(),
+            arguments_json: serde_json::to_string(&sample_two_story_blueprint()).unwrap(),
+        }],
+        ..Default::default()
+    };
+
+    let mock = MockLlmProvider::new(
+        "openai",
+        vec![Ok(budget_resp), Ok(zoning_resp), Ok(bp_bad_resp), Ok(bp_good_resp)],
+    );
+    let mut orch = AiOrchestrator::new(store);
+    let input = orch.prepare_detached_run(&engine, "gpt-test", "30坪総二階を作って");
+    let (_tx, rx) = tokio::sync::watch::channel(false);
+    let outcome = execute_detached_ai(&input, &mock, rx).await;
+
+    assert!(
+        matches!(outcome.next_state, AiWorkflowState::WaitingForApproval(_)),
+        "expected WaitingForApproval, got {:?}",
+        outcome.next_state
+    );
+    let reqs = mock.recorded_requests();
+    assert_eq!(reqs.len(), 4);
+    assert_eq!(reqs[0].tool_mode, AiToolMode::DesignRouter);
+    assert_eq!(reqs[1].tool_mode, AiToolMode::Stage2Zoning);
+    assert_eq!(reqs[2].tool_mode, AiToolMode::Stage3Blueprint);
+    assert_eq!(reqs[3].tool_mode, AiToolMode::Stage3Blueprint);
+    assert!(reqs[3].feedback_diagnostics.as_deref().unwrap().contains("PLAN-002"));
+}
+
+#[tokio::test]
+async fn t_19b_15_orchestrator_halts_on_two_consecutive_identical_violations() {
+    let doc = setup_doc(ModuleGrid::Shaku910 {}, 0.0, 0);
+    let mut engine = PatchEngine::new(doc);
+    engine.set_validation_config(bp_val_cfg());
+    let store = Arc::new(InMemoryCredentialStore::default());
+
+    let budget_resp = LlmResponse {
+        tool_calls: vec![LlmToolCall {
+            name: "calculate_area_budget".to_string(),
+            arguments_json: serde_json::to_string(&CalculateAreaBudgetArgs {
+                target_floors: 1,
+                target_total_tsubo: None,
+                subdivision: 1,
+                desired_rooms: vec![RoomBudgetRequest {
+                    name: "LDK".to_string(),
+                    kind: RoomKind::Living,
+                    floor_index: 1,
+                    desired_tatami: 12.0,
+                }],
+            })
+            .unwrap(),
+        }],
+        ..Default::default()
+    };
+    let zoning_resp = LlmResponse {
+        tool_calls: vec![LlmToolCall {
+            name: "plan_architectural_zoning".to_string(),
+            arguments_json: serde_json::to_string(&ZoningPlan {
+                entrance_side: CardinalSide::South,
+                daylight_rooms_side: CardinalSide::South,
+                stair_region: None,
+                wet_zone_region: ZoneRegion::NorthWest,
+                floor_volumes: vec![FloorVolumePlan {
+                    floor_index: 1,
+                    cols: 3,
+                    rows: 3,
+                    is_partial_upper_floor: false,
+                    hallway_hub_connected_rooms: vec![],
+                }],
+                acoustic_buffer_strategy: "平屋".to_string(),
+                rationale: "平屋".to_string(),
+            })
+            .unwrap(),
+        }],
+        ..Default::default()
+    };
+    // 同じ PLAN-001 違反を 3 回並べておき、2 回連続で打ち切られる（計 4 回呼び出し）ことを確認
+    let bad_bp = CompileFloorplanBlueprintArgs {
+        scope: BlueprintScope::FullBuilding,
+        subdivision: 1,
+        grid_cols: 3,
+        grid_rows: 3,
+        floors: vec![BlueprintFloor {
+            floor_index: 1,
+            name: "1F".to_string(),
+            rooms: vec![
+                BlueprintRoom {
+                    key: "A".to_string(),
+                    name: "南".to_string(),
+                    kind: RoomKind::Living,
+                    rects: vec![GridRect { x: 0, y: 0, w: 3, h: 1 }],
+                    ceiling_height_override: None,
+                },
+                BlueprintRoom {
+                    key: "B".to_string(),
+                    name: "北".to_string(),
+                    kind: RoomKind::Bedroom,
+                    rects: vec![GridRect { x: 0, y: 2, w: 3, h: 1 }],
+                    ceiling_height_override: None,
+                },
+                BlueprintRoom {
+                    key: "C".to_string(),
+                    name: "西".to_string(),
+                    kind: RoomKind::Storage,
+                    rects: vec![GridRect { x: 0, y: 1, w: 1, h: 1 }],
+                    ceiling_height_override: None,
+                },
+                BlueprintRoom {
+                    key: "D".to_string(),
+                    name: "東".to_string(),
+                    kind: RoomKind::Storage,
+                    rects: vec![GridRect { x: 2, y: 1, w: 1, h: 1 }],
+                    ceiling_height_override: None,
+                },
+            ],
+            doors: vec![],
+            windows: vec![],
+        }],
+        stairs: vec![],
+        roof_kind: None,
+        idempotency_key: "loop-guard".to_string(),
+        rationale: "loop".to_string(),
+    };
+    let make_bad = || {
+        Ok(LlmResponse {
+            tool_calls: vec![LlmToolCall {
+                name: "compile_floorplan_blueprint".to_string(),
+                arguments_json: serde_json::to_string(&bad_bp).unwrap(),
+            }],
+            ..Default::default()
+        })
+    };
+
+    let mock = MockLlmProvider::new(
+        "openai",
+        vec![Ok(budget_resp), Ok(zoning_resp), make_bad(), make_bad(), make_bad()],
+    );
+    let mut orch = AiOrchestrator::new(store);
+    let input = orch.prepare_detached_run(&engine, "gpt-test", "平屋を作って");
+    let (_tx, rx) = tokio::sync::watch::channel(false);
+    let outcome = execute_detached_ai(&input, &mock, rx).await;
+
+    assert!(matches!(outcome.next_state, AiWorkflowState::Escalated { .. }));
+    assert_eq!(mock.call_count(), 4, "must halt after 2 consecutive identical PLAN-001 errors");
+    assert!(mock.call_count() <= hap_ai::MAX_TOTAL_LLM_CALLS);
+}

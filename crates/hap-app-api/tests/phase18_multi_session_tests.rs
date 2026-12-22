@@ -70,6 +70,8 @@ impl LlmProvider for DelayedMockProvider {
                 assistant_message: None,
                 raw_questions_json: None,
                 raw_plan_json: None,
+                tool_calls: Vec::new(),
+                thinking_summary: None,
             })
         })
     }
