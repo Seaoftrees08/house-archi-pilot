@@ -9,7 +9,8 @@
 | 1 | `fab4174` | `gemini` / `gemini-helium` | `medium` | (未実装) | `false` | `1/8`* (実質 `0/8`) | 15m 29s | HTTP 503 ×6・120s timeout ×1・`STRUCT-003` 誤検知・`E-06` 誤 PASS → `4f2d21c` / `cc6dcb2` で修正 |
 | 2 | `404519c` | `gemini` / `gemini-4-hydrogen` | `medium` | `0s` | `false` | `5/8` (`62.5%`) | 12m 26s | HTTP 503/429 ゼロ。`ZONING-VOLUME` 部分二階誤拒否・`E-05` 旧経路落ち・120s timeout → `0f19835` で修正 |
 | 3 | `0f19835` | `gemini` / `gemini-helium` | `medium` | `0s` | `false` | `6/8` (`75.0%`) | 11m 53s | HTTP 503/429/timeout ゼロ。Stage 2/3 入力 tok -30〜40%。`PLAN-003` 個室付属 CL・`FloorOnly` 柱削除/1F 既存 `PLAN-003` → `2e2be1b` で修正 |
-| 4 | `2e2be1b` | `gemini` / `gemini-helium` | `medium` | `0s` | `true` | **`7/8` (`87.5%`)** | **2m 51s** | **4.2 倍高速化**・HTTP 503/429/timeout ゼロ。`E-01`/`E-03`/`E-04` 一発合格。`E-05` Stage 2 `ZONING-UNDERFLOOR`（ロック済み 1F `10x8=80 < 84`）を発見 |
+| 4 | `2e2be1b` | `gemini` / `gemini-helium` | `medium` | `0s` | `true` | **`7/8` (`87.5%`)** | **2m 51s** | **4.2 倍高速化**・HTTP 503/429/timeout ゼロ。`E-01`/`E-03`/`E-04` 一発合格。`E-05` Stage 2 `ZONING-UNDERFLOOR`（ロック済み 1F `10x8=80 < 84`）→ `21722d1` で修正 |
+| 5 | `21722d1` | `gemini` / `gemini-helium` | `medium` | `0s` | `true` | **`8/8` (`100.0%`)** | **1m 50s** | **全 8 ケース合格（100%）**・HTTP 503/429/timeout ゼロ。`E-05` も一発合格（`retries=0`, `Lock=OK`）。`E-01`〜`E-05` すべて `Void=0.00m²`・廊下率 `<=17.9%` |
 
 ---
 
@@ -128,4 +129,35 @@
 
 #### 主な診断・所見
 - `E-03`: `PLAN-003` 修正が一発で有効（`retries=0`、`Score=78`、`62.9s`）。
-- `E-05`: `ZONING-UNDERFLOOR` — ロック済み 1F（`10x8=80` マス固定）に対して Stage 1 が所要室 `84` マスを算出したため、変更不能な 1F を Stage 2 検証が拒否して停止（設計上の境界バグ）。
+- `E-05`: `ZONING-UNDERFLOOR` — ロック済み 1F（`10x8=80` マス固定）に対して Stage 1 が所要室 `84` マスを算出したため、変更不能な 1F を Stage 2 検証が拒否して停止（設計上の境界バグ、`21722d1` で修正）。
+
+---
+
+## Run 5 (`21722d1`)
+### 条件
+- commit HEAD: `21722d1`
+- AI Model: `gemini/gemini-helium`
+- thinking_level: `medium`
+- interval_secs: `0s`
+- parallel: `true`
+
+### 結果
+- 所要時間: **1m 50s**（`110.41s` — Run 3 の `11m 53s` 比 **6.4 倍高速化**）
+- 集計: **`8/8 (100.0%)`**（HTTP 503 / 429 / タイムアウト: 0 件）
+
+| Case | Pass | Stop Reason | Void (m²) | Max Hall (%) | Unreach | Lock | Score | Calls | Retries | ms | Api (ms) | Wait (ms) | Tok (in/out) |
+| :--- | :---: | :--- | ---: | ---: | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| E-01 | PASS | `waiting_for_approval` | 0.00 | 17.1 | 0 | OK | 61 | 3 | 0 | 93996 | 93983 | 0 | 14660/3316 |
+| E-02 | PASS | `waiting_for_approval` | 0.00 | 11.1 | 0 | OK | 67 | 4 | 1 | 110379 | 110368 | 0 | 19112/5177 |
+| E-03 | PASS | `waiting_for_approval` | 0.00 | 17.9 | 0 | OK | 67 | 3 | 0 | 54564 | 54557 | 0 | 14156/2965 |
+| E-04 | PASS | `waiting_for_approval` | 0.00 | 11.4 | 0 | OK | 96 | 3 | 0 | 62214 | 62208 | 0 | 13588/1858 |
+| E-05 | PASS | `waiting_for_approval` | 0.00 | 15.4 | 2 | OK | 38 | 3 | 0 | 60396 | 60385 | 0 | 18974/1996 |
+| E-06 | PASS | `ask_user_questions` | 0.00 | 0.0 | 0 | OK | - | 1 | 0 | 11477 | 11477 | 0 | 8018/832 |
+| E-07 | PASS | `waiting_for_approval` | 4.97 | 11.1 | 5 | OK | 51 | 2 | 1 | 18099 | 18089 | 0 | 23541/1003 |
+| E-08 | PASS | `waiting_for_approval` | 1.66 | 10.5 | 4 | OK | 40 | 1 | 0 | 14440 | 14439 | 0 | 12413/867 |
+
+#### 主な診断・所見
+- **全 8 ケース合格（`8/8 = 100.0%`）**、6/8 ケースが一発合格（`retries=0`）、全ケースでロック非改変 `100%`。
+- 新規設計 `E-01`〜`E-04` はすべて `Void = 0.00m²`・`Unreach = 0`・廊下率 `11.1〜17.9%`（目標 `<= 20.0%` 以内）・平均スコア `72.8`。
+- `E-05`（1F ロック＋2F 再設計）は `retries=0`・`60.4s` で通過（`Unreach=2` / `Score=38` は既存ロック済み 1F `sample_two_story_house()` 由来）。
+- `E-07` / `E-08` の `Void` / `Unreach` も同じく既存 fixture 由来で、部分修正およびロック保護自体は正常通過。
