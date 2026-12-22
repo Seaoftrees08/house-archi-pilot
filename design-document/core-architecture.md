@@ -84,13 +84,13 @@ flowchart TD
 
 | クレート名 | 主な責務 | 実装 Phase |
 | :--- | :--- | :--- |
-| `hap-model` | 座標・寸法型 `Mm(i64)`、型安全 ID、`ProjectDocument`、敷地・建物・階・部屋・壁・柱・建具・階段・屋根・ロック・エラー型、`#[serde(deny_unknown_fields)]` 厳格スキーマ | Phase 0〜2 |
+| `hap-model` | 座標・寸法型 `Mm(i64)`、型安全 ID、`ProjectDocument`、敷地・建物・階・部屋・壁・柱・建具・階段・屋根・ロック・エラー型、`DesignBrief`・`AiActivityItem`、`#[serde(deny_unknown_fields)]` 厳格スキーマ | Phase 0〜2, 1.5 |
 | `hap-geometry` | `i128` 中間計算を用いた 2D 整数幾何（Shoelace 面積、線分交差、多角形閉合・自己交差・包含判定、ドア開閉軌跡干渉） | Phase 1, 3 |
-| `hap-validator` | 敷地・建ぺい率/容積率/高さ制限、部屋閉合、寸法整合、建具干渉、上下階壁ズレ・通し柱・階段整合の決定論的検査と `ValidationReport` 生成 | Phase 1, 3 |
-| `hap-engine` | `PatchBatch` / `PatchOp` の原子的適用、`LockedElementViolation` 強制拒否、`idempotency_key` 重複防止、Undo/Redo スタック | Phase 4 |
+| `hap-validator` | 敷地・建ぺい率/容積率/高さ制限、部屋閉合、寸法整合、建具干渉、上下階壁ズレ・オーバーハング分離・通し柱・階段乗降整合、`WALL-*` / `PLAN-*` 品質検証と `ValidationProfile` 切替・`ValidationReport` 生成 | Phase 1, 3, 1.5a-1 |
+| `hap-engine` | `PatchBatch` / `PatchOp` の原子的適用、`LockedElementViolation` 強制拒否、`idempotency_key` 重複防止、`ValidationProfile` 連携・非退行判定、Undo/Redo スタック | Phase 4, 1.5a-1 |
 | `hap-storage` | `.hap-savefile`（ZIP + `manifest.json` + `project.json` + `assets/`）の原子的保存・読込・SHA-256 検証・マイグレーション、3D 連携 `live-scene.json` 出力 | Phase 5 |
 | `hap-estimator` | 延床面積（吹抜・施工面積係数）およびグレード別単価に基づくリアルタイム概算計算・内訳出力 | Phase 6 |
-| `hap-ai` | `LlmProvider` トレイト（BYOK・秘密情報隔離）、Read/Write提案ツール契約、最大 2 回の有界自動修正ループ、`WAITING_FOR_APPROVAL` 状態機械、実行トレース | Phase 7 |
+| `hap-ai` | `LlmProvider` トレイト（BYOK・暗号化 Vault）、3 ステージ決定論パイプライン（面積バジェット・ゾーニング・非対称 Blueprint コンパイラ）、有界自動修正ループ（最大 2 回）、`WAITING_FOR_APPROVAL` 状態機械、別 AI レビュー（1.5b）、実行トレース・2 層 Evals | Phase 7, 9, 17, 18, 1.5 |
 | `hap-plugin-api` | `Plugins/` マニフェスト読込、`ReadOnlyModelView`、`PluginExtensionPatch`（自名前空間のみ追記可） | Phase 8 |
 | `hap-app-api` | 薄い UI 向けのファサード（`AppController`、`UiCommand`、`ViewModel`、`DomainEvent`）。手動性能計算トリガー枠も保持 | Phase 8 |
 | `hap-tauri` | Tauri コマンドバインディングとウィンドウ初期化のみを行う最薄シェル（業務ロジック保持禁止） | Phase 8 |
@@ -127,3 +127,9 @@ flowchart TD
    - 差分パッチエンジン（冪等性・ロック保護・Undo/Redo）・`.hap-savefile` / 3D 連携・概算エンジン
 5. [05. アプリ内 AI・薄い UI・プラグイン境界](./001_plan-core-design/05-ai-ui-and-plugin-boundaries.md)
    - `hap-ai` 状態機械と BYOK 契約、`hap-app-api` / Tauri 境界、`hap-plugin-api` 隔離契約
+
+また、後続フェーズの詳細設計は連番フォルダ配下へ格納する（詳細設計間の矛盾は新しい連番を優先する）：
+- `002_plan-milestone1-gui-and-byok/` — Phase 9〜13（BYOK 実プロバイダ・Tauri v2 GUI・2D キャンバス）
+- `003_plan-milestone1-brushup/` — Phase 14〜17（Milestone 1 抜け漏れ監査＆VS Code レイアウト刷新）
+- `004_milestone1-ai-ux-and-security/` — Phase 18（暗号化 Vault・Cline 式 BYOK・マルチセッション AI チャット）
+- `005_plan-milestone1-5-ai-floorplan-quality/` — **Milestone 1.5（Phase 1.5a-1 / 1.5a-2 / 1.5b）**：安全装置正本化・3 ステージ非対称 Blueprint コンパイラ・2 層 Evals・アクティビティ UI・`DesignBrief`・別 AI レビュー
