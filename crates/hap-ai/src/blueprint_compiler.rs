@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use hap_engine::{ChangeSource, EngineError, PatchBatch, PatchEngine, PatchOp};
-use hap_geometry::{
-    door_sweep_geometry, door_sweep_intersects_polygon, door_sweep_intersects_segment,
-    door_sweeps_interfere, wall_segments_covered_within_tolerance,
-};
 use hap_model::{
     Floor, FloorId, Mm, Opening, OpeningId, OpeningKind, Point2, ProjectDocument, Roof, RoofKind,
     Room, RoomId, RoomKind, Stair, StairId, SwingDirection, SwingSide, Wall, WallId, WallRole,
+};
+use hap_validator::geometry::{
+    door_sweep_geometry, door_sweep_intersects_polygon, door_sweep_intersects_segment,
+    door_sweeps_interfere, wall_segments_covered_within_tolerance,
 };
 use hap_validator::{Severity, ValidationConfig, ValidationProfile, ValidationReport};
 
