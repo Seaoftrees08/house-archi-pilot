@@ -4,12 +4,11 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use crate::providers::{
-    ask_user_questions_parameters_schema, build_http_client, format_user_payload,
-    map_http_status_error, map_reqwest_error, plan_layout_steps_parameters_schema,
-    propose_layout_patch_parameters_schema, resolve_api_key, validate_local_endpoint,
+    build_http_client, format_user_payload, map_http_status_error, map_reqwest_error,
+    resolve_api_key, tool_definitions_for_mode, validate_local_endpoint,
 };
 use crate::{
-    AiProviderError, CredentialStore, LlmProvider, LlmRequest, LlmResponse, SecretRef,
+    AiProviderError, CredentialStore, LlmProvider, LlmRequest, LlmResponse, LlmToolCall, SecretRef,
     ThinkingEffort, TokenUsage,
 };
 
@@ -171,35 +170,23 @@ impl LlmProvider for OpenAiCompatibleProvider {
             "content": format_user_payload(&request)
         }));
 
+        let tools: Vec<Value> = tool_definitions_for_mode(request.tool_mode)
+            .into_iter()
+            .map(|t| {
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters": t.parameters
+                    }
+                })
+            })
+            .collect();
         let mut payload = json!({
             "model": request.model_name,
             "messages": messages,
-            "tools": [
-                {
-                    "type": "function",
-                    "function": {
-                        "name": "propose_layout_patch",
-                        "description": "Propose structured architectural layout patches.",
-                        "parameters": propose_layout_patch_parameters_schema()
-                    }
-                },
-                {
-                    "type": "function",
-                    "function": {
-                        "name": "ask_user_questions",
-                        "description": "Ask the user structured multiple-choice questions to clarify floorplan requirements.",
-                        "parameters": ask_user_questions_parameters_schema()
-                    }
-                },
-                {
-                    "type": "function",
-                    "function": {
-                        "name": "plan_layout_steps",
-                        "description": "Decompose a complex or multi-floor layout request into sequential execution steps.",
-                        "parameters": plan_layout_steps_parameters_schema()
-                    }
-                }
-            ],
+            "tools": tools,
             "tool_choice": "auto"
         });
         if !self.local
@@ -263,31 +250,50 @@ impl LlmProvider for OpenAiCompatibleProvider {
             .pointer("/choices/0/message")
             .ok_or_else(|| AiProviderError::Other("missing choices[0].message".to_string()))?;
 
-        let (raw_tool_json, assistant_message, raw_questions_json, raw_plan_json) =
-            if let Some(tool_call) = message.pointer("/tool_calls/0")
-                && let Some(args) = tool_call.pointer("/function/arguments")
-            {
-                let raw = match args {
-                    Value::String(s) => s.clone(),
-                    other => other.to_string(),
-                };
-                match tool_call.pointer("/function/name").and_then(Value::as_str) {
-                    Some("ask_user_questions") => (String::new(), None, Some(raw), None),
-                    Some("plan_layout_steps") => (String::new(), None, None, Some(raw)),
-                    _ => (raw, None, None, None),
+        let mut tool_calls = Vec::new();
+        let mut raw_tool_json = String::new();
+        let mut raw_questions_json = None;
+        let mut raw_plan_json = None;
+        let mut assistant_message = None;
+
+        if let Some(arr) = message.get("tool_calls").and_then(Value::as_array)
+            && !arr.is_empty()
+        {
+            for tc in arr {
+                if let Some(args) = tc.pointer("/function/arguments") {
+                    let raw = match args {
+                        Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    };
+                    let name = tc
+                        .pointer("/function/name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("propose_layout_patch");
+                    tool_calls.push(LlmToolCall {
+                        name: name.to_string(),
+                        arguments_json: raw.clone(),
+                    });
+                    if name == "ask_user_questions" && raw_questions_json.is_none() {
+                        raw_questions_json = Some(raw);
+                    } else if name == "plan_layout_steps" && raw_plan_json.is_none() {
+                        raw_plan_json = Some(raw);
+                    } else if name == "propose_layout_patch" && raw_tool_json.is_empty() {
+                        raw_tool_json = raw;
+                    }
                 }
-            } else if let Some(Value::String(content)) = message.get("content") {
-                let trimmed = crate::strip_markdown_json_fence(content);
-                if trimmed.starts_with('{') && trimmed.contains("\"patches\"") {
-                    (trimmed.to_string(), None, None, None)
-                } else {
-                    (String::new(), Some(content.clone()), None, None)
-                }
+            }
+        } else if let Some(Value::String(content)) = message.get("content") {
+            let trimmed = crate::strip_markdown_json_fence(content);
+            if trimmed.starts_with('{') && trimmed.contains("\"patches\"") {
+                raw_tool_json = trimmed.to_string();
             } else {
-                return Err(AiProviderError::Other(
-                    "OpenAI response contained neither tool_calls nor content".to_string(),
-                ));
-            };
+                assistant_message = Some(content.clone());
+            }
+        } else {
+            return Err(AiProviderError::Other(
+                "OpenAI response contained neither tool_calls nor content".to_string(),
+            ));
+        }
 
         let input_tokens = parsed
             .pointer("/usage/prompt_tokens")
@@ -307,6 +313,8 @@ impl LlmProvider for OpenAiCompatibleProvider {
             assistant_message,
             raw_questions_json,
             raw_plan_json,
+            tool_calls,
+            thinking_summary: None,
         })
     }
 }

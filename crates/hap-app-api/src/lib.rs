@@ -27,7 +27,7 @@ use hap_plugin_api::{PluginError, PluginExtensionPatch, PluginHost};
 use hap_storage::{
     AssetPayload, StorageError, load_project, save_project, write_live_scene_snapshot,
 };
-use hap_validator::{ValidationReport, validate_document};
+pub use hap_validator::{ValidationConfig, ValidationProfile, ValidationReport, validate_document};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::watch;
@@ -648,6 +648,18 @@ impl AppController {
 
     pub fn new_empty(name: &str, grid: ModuleGrid, live_scene_dir: Option<PathBuf>) -> Self {
         Self::with_default_store(starter_project(name, grid), live_scene_dir)
+    }
+
+    pub fn with_validation_profile(mut self, profile: ValidationProfile) -> Self {
+        self.set_validation_profile(profile);
+        self
+    }
+
+    pub fn set_validation_profile(&mut self, profile: ValidationProfile) {
+        let mut cfg = self.engine.validation_config().clone();
+        cfg.profile = profile;
+        self.engine.set_validation_config(cfg);
+        self.recompute_derived();
     }
 
     fn build_internal(
