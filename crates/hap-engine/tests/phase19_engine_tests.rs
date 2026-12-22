@@ -2,7 +2,7 @@ use hap_engine::{ChangeSource, EngineError, PatchBatch, PatchEngine, PatchOp};
 use hap_model::fixtures::empty_project;
 use hap_model::{
     Floor, FloorId, Mm, ModuleGrid, Opening, OpeningId, OpeningKind, Point2, Room, RoomId,
-    RoomKind, SwingDirection, SwingSide, Wall, WallId, WallRole,
+    RoomKind, Stair, StairId, StairKind, SwingDirection, SwingSide, Wall, WallId, WallRole,
 };
 use hap_validator::{Severity, ValidationProfile};
 
@@ -235,4 +235,105 @@ fn t_19v_14_blueprint_full_fails_closed_on_plan001() {
         .dry_run_with_profile(&batch, ValidationProfile::BlueprintFull)
         .expect_err("BlueprintFull must fail closed on PLAN-001");
     assert!(matches!(err, EngineError::ValidationFailed(rep) if rep.has_rule("PLAN-001")));
+}
+
+#[test]
+fn t_19v_18_incremental_patch_rejects_invalid_stair_size_regression() {
+    let mut doc = empty_project("stair-inc-test", ModuleGrid::Shaku910 {});
+    let f1_id = FloorId::new_v4();
+    let f2_id = FloorId::new_v4();
+    let existing_stair_id = StairId::new_v4();
+    let existing_stair = Stair {
+        id: existing_stair_id,
+        kind: StairKind::Straight,
+        footprint: rect(2, 0, 3, 4),
+        width: Mm(910),
+        step_count: 14,
+        riser_height: Mm(207),
+        tread_depth: Mm(210),
+        from_floor: f1_id,
+        to_floor: f2_id,
+    };
+    doc.building.floors.push(Floor {
+        id: f1_id,
+        floor_index: 1,
+        name: "1F".to_string(),
+        fl_elevation: Mm(0),
+        floor_height: Mm(2_900),
+        default_ceiling_height: Mm(2_400),
+        rooms: vec![make_room("ホール", RoomKind::Hallway, rect(0, 0, 2, 4))],
+        walls: Vec::new(),
+        columns: Vec::new(),
+        openings: Vec::new(),
+        stairs: vec![existing_stair.clone()],
+    });
+    doc.building.floors.push(Floor {
+        id: f2_id,
+        floor_index: 2,
+        name: "2F".to_string(),
+        fl_elevation: Mm(2_900),
+        floor_height: Mm(2_700),
+        default_ceiling_height: Mm(2_400),
+        rooms: vec![
+            make_room("階段吹抜", RoomKind::Void, rect(2, 0, 3, 4)),
+            make_room("2Fホール", RoomKind::Hallway, rect(0, 0, 2, 4)),
+            make_room("吹抜2", RoomKind::Void, rect(3, 0, 4, 2)),
+        ],
+        walls: Vec::new(),
+        columns: Vec::new(),
+        openings: Vec::new(),
+        stairs: Vec::new(),
+    });
+    let engine = PatchEngine::new(doc);
+
+    // 1. 不正サイズ階段 (1Px2P) の新規追加は IncrementalPatch で PLAN-005A Error 拒否される
+    let bad_new_stair = Stair {
+        id: StairId::new_v4(),
+        kind: StairKind::Straight,
+        footprint: rect(3, 0, 4, 2),
+        width: Mm(910),
+        step_count: 14,
+        riser_height: Mm(207),
+        tread_depth: Mm(210),
+        from_floor: f1_id,
+        to_floor: f2_id,
+    };
+    let add_batch = PatchBatch {
+        idempotency_key: "inc-add-small-stair".to_string(),
+        source: ChangeSource::AiProposal,
+        description: "不正サイズ階段を追加".to_string(),
+        operations: vec![PatchOp::AddStair {
+            floor_id: f1_id,
+            stair: bad_new_stair,
+        }],
+    };
+    let err_add = engine
+        .dry_run_with_profile(&add_batch, ValidationProfile::IncrementalPatch)
+        .expect_err("adding 1Px2P stair must fail PLAN-005A under IncrementalPatch");
+    assert!(matches!(
+        err_add,
+        EngineError::ValidationFailed(rep)
+            if rep.diagnostics.iter().any(|d| d.rule_id == "PLAN-005A" && d.severity == Severity::Error)
+    ));
+
+    // 2. 適法サイズ (1Px4P) の既存階段を 1Px2P へ縮小する UpdateStair も拒否される
+    let mut shrunk = existing_stair;
+    shrunk.footprint = rect(2, 0, 3, 2);
+    let upd_batch = PatchBatch {
+        idempotency_key: "inc-shrink-stair".to_string(),
+        source: ChangeSource::AiProposal,
+        description: "階段を1Px2Pへ縮小".to_string(),
+        operations: vec![PatchOp::UpdateStair {
+            floor_id: f1_id,
+            stair: shrunk,
+        }],
+    };
+    let err_upd = engine
+        .dry_run_with_profile(&upd_batch, ValidationProfile::IncrementalPatch)
+        .expect_err("shrinking stair to 1Px2P must fail PLAN-005A under IncrementalPatch");
+    assert!(matches!(
+        err_upd,
+        EngineError::ValidationFailed(rep)
+            if rep.diagnostics.iter().any(|d| d.rule_id == "PLAN-005A" && d.severity == Severity::Error)
+    ));
 }

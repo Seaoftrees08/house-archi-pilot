@@ -1,6 +1,6 @@
 # Milestone 1.5 Phase 1.5a-1 実 LLM ベンチマーク記録
 
-層 2 実 LLM ベンチマーク（[phase19_evals_live_bench.rs](../crates/hap-ai/tests/phase19_evals_live_bench.rs)）の commit 別実行履歴です（書式: [benchmark-log-tenplate.md](./benchmark-log-tenplate.md)）。
+層 2 実 LLM ベンチマーク（[phase19_evals_live_bench.rs](../crates/hap-ai/tests/phase19_evals_live_bench.rs)）の commit 別実行履歴です（書式: [benchmark-log-template.md](./benchmark-log-template.md)）。
 
 ## 比較サマリー
 

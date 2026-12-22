@@ -1622,3 +1622,289 @@ fn t_19b_19_zoning_skips_underfloor_on_locked_floor_only() {
         r_overhang.rule_ids
     );
 }
+
+#[test]
+fn t_19b_20_living_void_coexists_with_stair_void_and_stair_open_edge_keeps_exterior_wall() {
+    let doc = setup_doc(ModuleGrid::Shaku910 {}, 0.0, 0);
+    let engine = PatchEngine::new(doc);
+
+    // 1F: 6x6 グリッド。2x2 階段 ST=(x=0..2, y=4..6) の北辺 (y=6) は屋外、東辺 (x=2) はホール (y=4..6)。
+    // entry_side_1f を North（屋外に面する）にしても、非通行側のため外壁が抜けず WALL-001 にならないこと。
+    // 2F: 階段吹抜 (0..2, 4..6) と別個のリビング吹抜 RoomKind::Void (4..6, 0..2) を併用。
+    let f1 = BlueprintFloor {
+        floor_index: 1,
+        name: "1F".to_string(),
+        rooms: vec![
+            BlueprintRoom {
+                key: "EN".to_string(),
+                name: "玄関".to_string(),
+                kind: RoomKind::Entrance,
+                rects: vec![GridRect {
+                    x: 2,
+                    y: 0,
+                    w: 2,
+                    h: 2,
+                }],
+                ceiling_height_override: None,
+            },
+            BlueprintRoom {
+                key: "HL".to_string(),
+                name: "ホール".to_string(),
+                kind: RoomKind::Hallway,
+                rects: vec![
+                    GridRect {
+                        x: 0,
+                        y: 0,
+                        w: 2,
+                        h: 4,
+                    },
+                    GridRect {
+                        x: 2,
+                        y: 2,
+                        w: 2,
+                        h: 4,
+                    },
+                ],
+                ceiling_height_override: None,
+            },
+            BlueprintRoom {
+                key: "LD".to_string(),
+                name: "LDK".to_string(),
+                kind: RoomKind::Living,
+                rects: vec![GridRect {
+                    x: 4,
+                    y: 0,
+                    w: 2,
+                    h: 6,
+                }],
+                ceiling_height_override: None,
+            },
+        ],
+        doors: vec![
+            BlueprintDoor {
+                from: "EXTERIOR".to_string(),
+                to: "EN".to_string(),
+                prefer: DoorPreference::Hinged,
+            },
+            BlueprintDoor {
+                from: "EN".to_string(),
+                to: "HL".to_string(),
+                prefer: DoorPreference::OpenPassage,
+            },
+            BlueprintDoor {
+                from: "HL".to_string(),
+                to: "LD".to_string(),
+                prefer: DoorPreference::Sliding,
+            },
+        ],
+        windows: vec![BlueprintWindow {
+            room: "LD".to_string(),
+            side: CardinalSide::South,
+            style: WindowStyle::SweepWindow,
+        }],
+    };
+    let f2 = BlueprintFloor {
+        floor_index: 2,
+        name: "2F".to_string(),
+        rooms: vec![
+            BlueprintRoom {
+                key: "HL2".to_string(),
+                name: "2Fホール".to_string(),
+                kind: RoomKind::Hallway,
+                rects: vec![GridRect {
+                    x: 2,
+                    y: 0,
+                    w: 2,
+                    h: 6,
+                }],
+                ceiling_height_override: None,
+            },
+            BlueprintRoom {
+                key: "BR".to_string(),
+                name: "主寝室".to_string(),
+                kind: RoomKind::Bedroom,
+                rects: vec![
+                    GridRect {
+                        x: 0,
+                        y: 0,
+                        w: 2,
+                        h: 4,
+                    },
+                    GridRect {
+                        x: 4,
+                        y: 2,
+                        w: 2,
+                        h: 4,
+                    },
+                ],
+                ceiling_height_override: None,
+            },
+            BlueprintRoom {
+                key: "LV".to_string(),
+                name: "リビング吹抜".to_string(),
+                kind: RoomKind::Void,
+                rects: vec![GridRect {
+                    x: 4,
+                    y: 0,
+                    w: 2,
+                    h: 2,
+                }],
+                ceiling_height_override: None,
+            },
+        ],
+        doors: vec![BlueprintDoor {
+            from: "HL2".to_string(),
+            to: "BR".to_string(),
+            prefer: DoorPreference::Hinged,
+        }],
+        windows: vec![BlueprintWindow {
+            room: "BR".to_string(),
+            side: CardinalSide::North,
+            style: WindowStyle::StandardWindow,
+        }],
+    };
+    let bp = CompileFloorplanBlueprintArgs {
+        scope: BlueprintScope::FullBuilding,
+        subdivision: 1,
+        grid_cols: 6,
+        grid_rows: 6,
+        floors: vec![f1, f2],
+        stairs: vec![BlueprintStair {
+            rect: GridRect {
+                x: 0,
+                y: 4,
+                w: 2,
+                h: 2,
+            },
+            kind: StairKind::LShaped,
+            from_floor_index: 1,
+            to_floor_index: 2,
+            // 屋外側を誤って開放指定しても外壁は省略されない
+            entry_side_1f: CardinalSide::North,
+            exit_side_2f: CardinalSide::East,
+        }],
+        roof_kind: Some(RoofKind::Gable),
+        idempotency_key: "void-coexist-and-stair-ext".to_string(),
+        rationale: "リビング吹抜共存と階段屋外壁保護".to_string(),
+    };
+    match compile_floorplan_blueprint(&engine, &bp, None, &bp_val_cfg()) {
+        Ok(out) => {
+            assert!(!out.report.has_rule("PLAN-001"));
+            assert!(!out.report.has_rule("WALL-001"));
+        }
+        Err(BlueprintCompileError::ValidationFailed { rule_ids, .. }) => {
+            assert!(
+                !rule_ids.iter().any(|r| r == "PLAN-001" || r == "WALL-001"),
+                "living Void must coexist with stair void and stair exterior wall must remain intact, got {rule_ids:?}"
+            );
+        }
+        Err(other) => panic!("unexpected compile error: {other}"),
+    }
+}
+
+#[test]
+fn t_19b_21_zoning_entrance_side_enforced_hard_on_1f_entrance() {
+    let doc = setup_doc(ModuleGrid::Shaku910 {}, 0.0, 0);
+    let engine = PatchEngine::new(doc);
+
+    // 玄関 EN が北外壁 (y=4) のみに接する 1F
+    let bp = CompileFloorplanBlueprintArgs {
+        scope: BlueprintScope::FullBuilding,
+        subdivision: 1,
+        grid_cols: 4,
+        grid_rows: 4,
+        floors: vec![BlueprintFloor {
+            floor_index: 1,
+            name: "1F".to_string(),
+            rooms: vec![
+                BlueprintRoom {
+                    key: "EN".to_string(),
+                    name: "玄関".to_string(),
+                    kind: RoomKind::Entrance,
+                    rects: vec![GridRect {
+                        x: 1,
+                        y: 2,
+                        w: 2,
+                        h: 2,
+                    }],
+                    ceiling_height_override: None,
+                },
+                BlueprintRoom {
+                    key: "LD".to_string(),
+                    name: "LDK".to_string(),
+                    kind: RoomKind::Living,
+                    rects: vec![
+                        GridRect {
+                            x: 0,
+                            y: 0,
+                            w: 4,
+                            h: 2,
+                        },
+                        GridRect {
+                            x: 0,
+                            y: 2,
+                            w: 1,
+                            h: 2,
+                        },
+                        GridRect {
+                            x: 3,
+                            y: 2,
+                            w: 1,
+                            h: 2,
+                        },
+                    ],
+                    ceiling_height_override: None,
+                },
+            ],
+            doors: vec![
+                BlueprintDoor {
+                    from: "EXTERIOR".to_string(),
+                    to: "EN".to_string(),
+                    prefer: DoorPreference::Hinged,
+                },
+                BlueprintDoor {
+                    from: "EN".to_string(),
+                    to: "LD".to_string(),
+                    prefer: DoorPreference::OpenPassage,
+                },
+            ],
+            windows: vec![BlueprintWindow {
+                room: "LD".to_string(),
+                side: CardinalSide::South,
+                style: WindowStyle::SweepWindow,
+            }],
+        }],
+        stairs: vec![],
+        roof_kind: Some(RoofKind::Flat),
+        idempotency_key: "zoning-entrance-mismatch".to_string(),
+        rationale: "玄関方位不一致テスト".to_string(),
+    };
+    let zoning_south = ZoningPlan {
+        entrance_side: CardinalSide::South,
+        daylight_rooms_side: CardinalSide::South,
+        stair_region: None,
+        wet_zone_region: ZoneRegion::NorthWest,
+        floor_volumes: vec![FloorVolumePlan {
+            floor_index: 1,
+            cols: 4,
+            rows: 4,
+            is_partial_upper_floor: false,
+            hallway_hub_connected_rooms: vec![],
+        }],
+        acoustic_buffer_strategy: "平屋".to_string(),
+        rationale: "南玄関指定".to_string(),
+    };
+    let err = compile_floorplan_blueprint(&engine, &bp, Some(&zoning_south), &bp_val_cfg())
+        .expect_err(
+            "north-facing 1F entrance must fail ZONING-ENTRANCE when zoning requires South",
+        );
+    match err {
+        BlueprintCompileError::ValidationFailed { rule_ids, .. } => {
+            assert!(
+                rule_ids.iter().any(|r| r == "ZONING-ENTRANCE"),
+                "expected ZONING-ENTRANCE, got {rule_ids:?}"
+            );
+        }
+        other => panic!("expected ValidationFailed ZONING-ENTRANCE, got {other}"),
+    }
+}

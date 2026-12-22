@@ -433,9 +433,11 @@ impl PatchEngine {
                     }
                     "PLAN-003" => !a.unreachable_room_ids.is_subset(&b.unreachable_room_ids),
                     "PLAN-004" => !a.disconnected_room_ids.is_subset(&b.disconnected_room_ids),
-                    "PLAN-005A" => !a
-                        .hard_equipment_violations
-                        .is_subset(&b.hard_equipment_violations),
+                    "PLAN-005A" => {
+                        !a.hard_equipment_violations
+                            .is_subset(&b.hard_equipment_violations)
+                            || !a.hard_stair_violations.is_subset(&b.hard_stair_violations)
+                    }
                     "PLAN-005B" => !a
                         .narrow_habitable_violations
                         .is_subset(&b.narrow_habitable_violations),

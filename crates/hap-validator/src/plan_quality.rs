@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use hap_geometry::{abs_double_area, is_valid_simple_polygon};
 use hap_model::{
-    Floor, FloorId, Opening, OpeningKind, Point2, ProjectDocument, Room, RoomId, RoomKind, Wall,
-    WallRole,
+    Floor, FloorId, Opening, OpeningKind, Point2, ProjectDocument, Room, RoomId, RoomKind, StairId,
+    Wall, WallRole,
 };
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +21,7 @@ pub struct FloorPlanMetrics {
     pub unreachable_room_ids: BTreeSet<RoomId>,
     pub disconnected_room_ids: BTreeSet<RoomId>,
     pub hard_equipment_violations: BTreeSet<RoomId>,
+    pub hard_stair_violations: BTreeSet<StairId>,
     pub narrow_habitable_violations: BTreeSet<RoomId>,
 }
 
@@ -35,6 +36,7 @@ impl FloorPlanMetrics {
             unreachable_room_ids: BTreeSet::new(),
             disconnected_room_ids: BTreeSet::new(),
             hard_equipment_violations: BTreeSet::new(),
+            hard_stair_violations: BTreeSet::new(),
             narrow_habitable_violations: BTreeSet::new(),
         }
     }
@@ -1177,23 +1179,23 @@ fn evaluate_floor_internal(
             let long_mm = long_c as i128 * sub;
             let ok_straight = short_mm >= p && long_mm >= 4 * p;
             let ok_turn = short_mm >= 2 * p && long_mm >= 2 * p;
-            if !ok_straight
-                && !ok_turn
-                && let Some(rep) = report.as_deref_mut()
-            {
-                rep.diagnostics.push(Diagnostic {
-                    rule_id: "PLAN-005A".to_string(),
-                    severity: Severity::Error,
-                    floor_id: Some(floor.id),
-                    target_ids: vec![stair.id.to_string()],
-                    location: stair.footprint.first().copied(),
-                    message: format!(
-                        "階段の最大内接矩形が {}x{}mm で最小 1Px4P ({}x{}mm) または 2Px2P ({}x{}mm) 未満です",
-                        short_mm, long_mm, p, 4 * p, 2 * p, 2 * p
-                    ),
-                    expected: Some(format!(">= {}x{}mm or {}x{}mm", p, 4 * p, 2 * p, 2 * p)),
-                    actual: Some(format!("{short_mm}x{long_mm}mm")),
-                });
+            if !ok_straight && !ok_turn {
+                metrics.hard_stair_violations.insert(stair.id);
+                if let Some(rep) = report.as_deref_mut() {
+                    rep.diagnostics.push(Diagnostic {
+                        rule_id: "PLAN-005A".to_string(),
+                        severity: Severity::Error,
+                        floor_id: Some(floor.id),
+                        target_ids: vec![stair.id.to_string()],
+                        location: stair.footprint.first().copied(),
+                        message: format!(
+                            "階段の最大内接矩形が {}x{}mm で最小 1Px4P ({}x{}mm) または 2Px2P ({}x{}mm) 未満です",
+                            short_mm, long_mm, p, 4 * p, 2 * p, 2 * p
+                        ),
+                        expected: Some(format!(">= {}x{}mm or {}x{}mm", p, 4 * p, 2 * p, 2 * p)),
+                        actual: Some(format!("{short_mm}x{long_mm}mm")),
+                    });
+                }
             }
         }
     }
@@ -1392,6 +1394,7 @@ pub fn score_floorplan_quality(
 
     for d in &report.diagnostics {
         let pts: u8 = match d.rule_id.as_str() {
+            "PLAN-005A" if d.severity == Severity::Warning => 3,
             "PLAN-001" | "PLAN-002" | "PLAN-003" | "PLAN-004" | "PLAN-005A" | "PLAN-005B" => 15,
             "PLAN-005C" => {
                 if d.message.contains("複雑または突起") || d.message.contains("極小収納")

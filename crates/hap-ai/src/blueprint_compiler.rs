@@ -1243,8 +1243,8 @@ pub fn compile_floorplan_blueprint(
                 if min_x < max_x && min_y < max_y {
                     let used_cols = max_x - min_x;
                     let used_rows = max_y - min_y;
-                    let max_cols = vol.cols.saturating_mul(args.subdivision as u16);
-                    let max_rows = vol.rows.saturating_mul(args.subdivision as u16);
+                    let max_cols = vol.cols;
+                    let max_rows = vol.rows;
                     if used_cols > max_cols || used_rows > max_rows {
                         return Err(BlueprintCompileError::ValidationFailed {
                             rule_ids: vec!["ZONING-VOLUME".to_string()],
@@ -1493,11 +1493,20 @@ pub fn compile_floorplan_blueprint(
         // Step 2: CCW 外周ポリゴン生成
         let mut built_rooms: Vec<Room> = Vec::new();
         for (r_idx, meta) in raster.rooms.iter().enumerate() {
-            // Void 部屋が既に floor_void_rects で自動生成されている場合は二重生成しない
-            if meta.kind == RoomKind::Void && !floor_void_rects.is_empty() {
-                continue;
-            }
-            let cells_for_room = room_cells_map.get(&r_idx).cloned().unwrap_or_default();
+            let raw_cells = room_cells_map.get(&r_idx).cloned().unwrap_or_default();
+            let cells_for_room: Vec<(usize, usize)> = if meta.kind == RoomKind::Void {
+                // 階段吹抜（floor_void_rects）に上書き済みのセルのみ除外し、別の居室吹き抜けは保持する
+                let remaining: Vec<(usize, usize)> = raw_cells
+                    .into_iter()
+                    .filter(|&(x, y)| !matches!(raster.cells[y * cols + x], CellOwner::Void(_)))
+                    .collect();
+                if remaining.is_empty() && !floor_void_rects.is_empty() {
+                    continue;
+                }
+                remaining
+            } else {
+                raw_cells
+            };
             if cells_for_room.is_empty() {
                 rule_ids.push("BLUEPRINT-EMPTY-ROOM".to_string());
                 errors.push(format!("部屋 '{}' のセルが空です。", meta.name));
@@ -1655,15 +1664,16 @@ pub fn compile_floorplan_blueprint(
                 if a_in && b_in && side_a == side_b {
                     continue;
                 }
-                // 階段開放辺スキップ
+                // 階段開放辺スキップ（通行可能部屋と接する単位辺のみ壁を省略）
                 let p0 = (x, y);
                 let p1 = (x + 1, y);
-                if floor_stairs_from
+                if (floor_stairs_from
                     .iter()
                     .any(|(_, st)| is_stair_open_edge(p0, p1, &st.rect, st.entry_side_1f))
                     || floor_void_rects.iter().any(|(_, rect, st_opt)| {
                         st_opt.is_some_and(|st| is_stair_open_edge(p0, p1, rect, st.exit_side_2f))
-                    })
+                    }))
+                    && (is_passable_room(side_a) || is_passable_room(side_b))
                 {
                     continue;
                 }
@@ -1737,12 +1747,13 @@ pub fn compile_floorplan_blueprint(
                 }
                 let p0 = (x, y);
                 let p1 = (x, y + 1);
-                if floor_stairs_from
+                if (floor_stairs_from
                     .iter()
                     .any(|(_, st)| is_stair_open_edge(p0, p1, &st.rect, st.entry_side_1f))
                     || floor_void_rects.iter().any(|(_, rect, st_opt)| {
                         st_opt.is_some_and(|st| is_stair_open_edge(p0, p1, rect, st.exit_side_2f))
-                    })
+                    }))
+                    && (is_passable_room(side_a) || is_passable_room(side_b))
                 {
                     continue;
                 }
@@ -1839,10 +1850,28 @@ pub fn compile_floorplan_blueprint(
                 })
                 .collect();
 
-            // 玄関ドアは Stage 2 entrance_side 側外壁を最優先
+            // 玄関ドアは Stage 2 entrance_side 側外壁をハード強制（勝手口等は優先のみ）
             let mut sorted_candidates = matching_walls;
             if door.from == "EXTERIOR" {
                 let target_side = zoning.map(|z| z.entrance_side);
+                let is_main_entrance = bf.floor_index == 1
+                    && key_to_idx
+                        .get(&door.to)
+                        .is_some_and(|&i| raster.rooms[i].kind == RoomKind::Entrance);
+                if is_main_entrance && let Some(req_side) = target_side {
+                    sorted_candidates.retain(|mw| mw.exterior_side == Some(req_side));
+                    if sorted_candidates.is_empty() {
+                        rule_ids.push("ZONING-ENTRANCE".to_string());
+                        errors.push(format!(
+                            "階 '{}' の玄関ドア ({} -> {}) は確定 ZoningPlan.entrance_side '{}' 側外壁に配置してください。",
+                            bf.name,
+                            door.from,
+                            door.to,
+                            req_side.as_str()
+                        ));
+                        continue;
+                    }
+                }
                 sorted_candidates.sort_by_key(|mw| {
                     let side_match = if target_side.is_some() && mw.exterior_side == target_side {
                         0

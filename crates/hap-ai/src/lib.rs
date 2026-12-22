@@ -1538,7 +1538,13 @@ async fn execute_ai_attempts(
             .await;
         }
 
-        if let Some(raw_q) = resp.raw_questions_json.as_ref() {
+        let raw_questions = resp
+            .tool_calls
+            .iter()
+            .find(|c| c.name == "ask_user_questions")
+            .map(|c| c.arguments_json.as_str())
+            .or(resp.raw_questions_json.as_deref());
+        if let Some(raw_q) = raw_questions {
             tool_calls.push("ask_user_questions".to_string());
             let clean_q = strip_markdown_json_fence(raw_q);
             match serde_json::from_str::<AskUserQuestionsArgs>(clean_q) {
@@ -1687,7 +1693,13 @@ async fn execute_ai_attempts(
             }
         }
 
-        if resp.raw_tool_json.trim().is_empty()
+        let raw_patch_json = resp
+            .tool_calls
+            .iter()
+            .find(|c| c.name == "propose_layout_patch")
+            .map(|c| c.arguments_json.as_str())
+            .unwrap_or(resp.raw_tool_json.as_str());
+        if raw_patch_json.trim().is_empty()
             && let Some(msg) = resp.assistant_message.as_ref()
         {
             let safe_msg = sanitize_secrets(msg, &input.secrets);
@@ -1724,7 +1736,7 @@ async fn execute_ai_attempts(
             ),
         );
 
-        let clean_json = strip_markdown_json_fence(&resp.raw_tool_json);
+        let clean_json = strip_markdown_json_fence(raw_patch_json);
         let filled_json =
             prefill_missing_patch_defaults(clean_json, input.engine_snapshot.document());
         let args: ProposeLayoutPatchArgs = match serde_json::from_str(&filled_json) {
@@ -1831,6 +1843,7 @@ async fn execute_ai_attempts(
                         &batch.operations,
                         &batch.idempotency_key,
                         &safe_rationale,
+                        patch_profile,
                     ) {
                         IncrementalApplyResult::AllAccepted {
                             mut report,
@@ -2202,6 +2215,7 @@ fn try_rescue_opening_open004(
     key: &str,
     rationale: &str,
     attempt_tag: usize,
+    patch_profile: ValidationProfile,
 ) -> Option<(PatchOp, ValidationReport, String)> {
     let flip_side = |s: SwingSide| match s {
         SwingSide::Left => SwingSide::Right,
@@ -2265,7 +2279,7 @@ fn try_rescue_opening_open004(
             description: rationale.to_string(),
             operations: vec![rescued_op.clone()],
         };
-        if let Ok(res) = cand.apply(&batch) {
+        if let Ok(res) = cand.apply_with_profile(&batch, patch_profile) {
             let note = format!(
                 "建具 {} (wall={}, offset={}mm) の OPEN-004 干渉を{}で自動救済",
                 opening.id, opening.wall_id, opening.offset_from_start.0, method_label
@@ -2387,6 +2401,7 @@ fn try_apply_incremental(
     ops: &[PatchOp],
     key: &str,
     rationale: &str,
+    patch_profile: ValidationProfile,
 ) -> IncrementalApplyResult {
     let full_batch = PatchBatch {
         idempotency_key: key.to_string(),
@@ -2395,7 +2410,7 @@ fn try_apply_incremental(
         operations: ops.to_vec(),
     };
 
-    let full_report = match working_engine.apply(&full_batch) {
+    let full_report = match working_engine.apply_with_profile(&full_batch, patch_profile) {
         Ok(res) => {
             return IncrementalApplyResult::AllAccepted {
                 report: res.report,
@@ -2410,8 +2425,15 @@ fn try_apply_incremental(
     if ops.len() <= 1 {
         if let Some(PatchOp::AddOpening { floor_id, opening }) = ops.first()
             && is_open004_only_report(&full_report)
-            && let Some((rescued_op, res_report, note)) =
-                try_rescue_opening_open004(working_engine, *floor_id, opening, key, rationale, 0)
+            && let Some((rescued_op, res_report, note)) = try_rescue_opening_open004(
+                working_engine,
+                *floor_id,
+                opening,
+                key,
+                rationale,
+                0,
+                patch_profile,
+            )
         {
             return IncrementalApplyResult::AllAccepted {
                 report: res_report,
@@ -2448,7 +2470,7 @@ fn try_apply_incremental(
             description: rationale.to_string(),
             operations: group.clone(),
         };
-        match cand.apply(&group_batch) {
+        match cand.apply_with_profile(&group_batch, patch_profile) {
             Ok(res) => {
                 reports.push(res.report);
                 accepted_ops.extend(group);
@@ -2464,7 +2486,7 @@ fn try_apply_incremental(
                         description: rationale.to_string(),
                         operations: vec![single_op.clone()],
                     };
-                    match cand.apply(&single_batch) {
+                    match cand.apply_with_profile(&single_batch, patch_profile) {
                         Ok(res) => {
                             reports.push(res.report);
                             accepted_ops.push(single_op);
@@ -2480,6 +2502,7 @@ fn try_apply_incremental(
                                         key,
                                         rationale,
                                         seq * 100 + i,
+                                        patch_profile,
                                     )
                             {
                                 reports.push(res_report);
@@ -3098,19 +3121,45 @@ async fn execute_incremental_patch_fallback(
         },
         None => Some(provider.generate(req).await),
     };
-    let Some(Ok(resp)) = resp_res else {
-        return make_escalated(
-            input,
-            provider,
-            start,
-            reason_note.to_string(),
-            vec![reason_note.to_string()],
-            "fallback_failed",
-            tool_calls,
-            retries_used,
-            validation_reports,
-            total_usage,
-        );
+    let resp = match resp_res {
+        None => {
+            return DetachedAiOutcome {
+                run_id: input.run_id.clone(),
+                base_revision: input.base_revision,
+                next_state: AiWorkflowState::Idle,
+                trace: AiRunTrace {
+                    run_id: input.run_id.clone(),
+                    provider_id: provider.provider_id().to_string(),
+                    model_name: input.model_name.clone(),
+                    prompt_version: PROMPT_VERSION.to_string(),
+                    tool_calls,
+                    retry_count: retries_used,
+                    validation_reports,
+                    token_usage: total_usage,
+                    stop_reason: "cancelled_by_user".to_string(),
+                    latency_ms: start.elapsed().as_millis() as u64,
+                },
+                cancelled: true,
+                assistant_message: None,
+                questions: Vec::new(),
+            };
+        }
+        Some(Err(err)) => {
+            let msg = sanitize_secrets(&err.to_string(), &input.secrets);
+            return make_escalated(
+                input,
+                provider,
+                start,
+                format!("{reason_note} / provider error: {msg}"),
+                vec![reason_note.to_string(), msg],
+                "fallback_failed",
+                tool_calls,
+                retries_used,
+                validation_reports,
+                total_usage,
+            );
+        }
+        Some(Ok(r)) => r,
     };
     total_usage.input_tokens += resp.token_usage.input_tokens;
     total_usage.output_tokens += resp.token_usage.output_tokens;
@@ -3452,6 +3501,7 @@ async fn execute_orchestrated_plan(
                 &args.patches,
                 &safe_key,
                 &safe_rationale,
+                effective_patch_profile(&input.engine_snapshot),
             ) {
                 IncrementalApplyResult::AllAccepted {
                     mut report,
