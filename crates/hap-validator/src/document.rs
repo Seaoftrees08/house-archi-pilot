@@ -1225,8 +1225,9 @@ fn canonical_line_key(a: Point2, b: Point2) -> (i128, i128, i128) {
 }
 
 fn merge_collinear_segments(segments: &[(Point2, Point2)]) -> Vec<(Point2, Point2)> {
-    let mut groups: BTreeMap<(i128, i128, i128), Vec<(i128, Point2, i128, Point2)>> =
-        BTreeMap::new();
+    type LineKey = (i128, i128, i128);
+    type LineSpan = (i128, Point2, i128, Point2);
+    let mut groups: BTreeMap<LineKey, Vec<LineSpan>> = BTreeMap::new();
     for &(a, b) in segments {
         if a == b {
             continue;

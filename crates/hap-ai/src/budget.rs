@@ -227,7 +227,7 @@ fn max_grid_in_site(doc: &ProjectDocument, cell_mm: i64) -> (u16, u16, f64) {
 }
 
 fn pick_best_rect_for_cells(target_cells: usize, max_cols: u16, max_rows: u16) -> (u16, u16) {
-    let mut best = (max_cols.min(10).max(4), max_rows.min(8).max(4));
+    let mut best = (max_cols.clamp(4, 10), max_rows.clamp(4, 8));
     let mut best_score = i64::MAX;
     let target = target_cells.max(16) as i64;
 

@@ -1503,9 +1503,7 @@ pub fn compile_floorplan_blueprint(
             let y0 = origin_y + st.rect.y as i64 * cell_mm;
             let x1 = x0 + st.rect.w as i64 * cell_mm;
             let y1 = y0 + st.rect.h as i64 * cell_mm;
-            let short_mm = ((st.rect.w.min(st.rect.h)) as i64 * cell_mm)
-                .min(910)
-                .max(750);
+            let short_mm = ((st.rect.w.min(st.rect.h)) as i64 * cell_mm).clamp(750, 910);
             built_stairs.push(Stair {
                 id: StairId::new_v4(),
                 kind: st.kind,
@@ -1955,7 +1953,7 @@ pub fn compile_floorplan_blueprint(
                 .filter(|f| !keep_ids.contains(&f.id))
                 .map(|f| (f.floor_index, f.id))
                 .collect();
-            remove_floors.sort_by(|a, b| b.0.cmp(&a.0));
+            remove_floors.sort_by_key(|a| std::cmp::Reverse(a.0));
             for (_, fid) in remove_floors {
                 ops.push(PatchOp::RemoveFloor { floor_id: fid });
             }

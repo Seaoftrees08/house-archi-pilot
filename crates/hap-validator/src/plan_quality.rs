@@ -560,8 +560,7 @@ fn largest_inscribed_rectangle(cells: &[(i64, i64)]) -> (usize, usize, usize) {
             }
         }
         let mut stack: Vec<(usize, usize)> = Vec::new(); // (start_col, height)
-        for col in 0..=w {
-            let cur_h = if col < w { heights[col] } else { 0 };
+        for (col, &cur_h) in heights.iter().chain(std::iter::once(&0)).enumerate() {
             let mut start = col;
             while let Some(&(s_col, s_h)) = stack.last() {
                 if s_h > cur_h {
@@ -1164,28 +1163,29 @@ fn evaluate_floor_internal(
             let long_mm = long_c as i128 * sub;
             let ok_straight = short_mm >= p && long_mm >= 4 * p;
             let ok_turn = short_mm >= 2 * p && long_mm >= 2 * p;
-            if !ok_straight && !ok_turn {
-                if let Some(rep) = report.as_deref_mut() {
-                    rep.diagnostics.push(Diagnostic {
-                        rule_id: "PLAN-005A".to_string(),
-                        severity: Severity::Error,
-                        floor_id: Some(floor.id),
-                        target_ids: vec![stair.id.to_string()],
-                        location: stair.footprint.first().copied(),
-                        message: format!(
-                            "階段の最大内接矩形が {}x{}mm で最小 1Px4P ({}x{}mm) または 2Px2P ({}x{}mm) 未満です",
-                            short_mm, long_mm, p, 4 * p, 2 * p, 2 * p
-                        ),
-                        expected: Some(format!(">= {}x{}mm or {}x{}mm", p, 4 * p, 2 * p, 2 * p)),
-                        actual: Some(format!("{short_mm}x{long_mm}mm")),
-                    });
-                }
+            if !ok_straight
+                && !ok_turn
+                && let Some(rep) = report.as_deref_mut()
+            {
+                rep.diagnostics.push(Diagnostic {
+                    rule_id: "PLAN-005A".to_string(),
+                    severity: Severity::Error,
+                    floor_id: Some(floor.id),
+                    target_ids: vec![stair.id.to_string()],
+                    location: stair.footprint.first().copied(),
+                    message: format!(
+                        "階段の最大内接矩形が {}x{}mm で最小 1Px4P ({}x{}mm) または 2Px2P ({}x{}mm) 未満です",
+                        short_mm, long_mm, p, 4 * p, 2 * p, 2 * p
+                    ),
+                    expected: Some(format!(">= {}x{}mm or {}x{}mm", p, 4 * p, 2 * p, 2 * p)),
+                    actual: Some(format!("{short_mm}x{long_mm}mm")),
+                });
             }
         }
     }
 
     // 5. PLAN-005C ②③⑤（階単位ソフト制約）
-    if let Some(rep) = report.as_deref_mut() {
+    if let Some(rep) = report {
         let p2 = (pitch_mm as i128) * (pitch_mm as i128);
         let tiny_storages: Vec<&Room> = floor
             .rooms
@@ -1380,9 +1380,8 @@ pub fn score_floorplan_quality(
         let pts: u8 = match d.rule_id.as_str() {
             "PLAN-001" | "PLAN-002" | "PLAN-003" | "PLAN-004" | "PLAN-005A" | "PLAN-005B" => 15,
             "PLAN-005C" => {
-                if d.message.contains("複雑または突起") {
-                    8
-                } else if d.message.contains("極小収納") {
+                if d.message.contains("複雑または突起") || d.message.contains("極小収納")
+                {
                     8
                 } else if d.message.contains("騒音懸念") {
                     6

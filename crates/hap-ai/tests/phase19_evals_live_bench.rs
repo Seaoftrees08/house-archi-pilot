@@ -227,8 +227,8 @@ async fn eval_l2_live_benchmark_8_cases() {
         let outcome = execute_detached_ai(&input, provider.as_ref(), rx).await;
         let latency_ms = t0.elapsed().as_millis() as u64;
 
-        let mut internal_void_m2 = 0.0;
-        let mut max_hallway_ratio_pct = 0.0;
+        let mut internal_void_m2: f64 = 0.0;
+        let mut max_hallway_ratio_pct: f64 = 0.0;
         let mut unreachable_rooms = 0;
         let mut quality_score = None;
         let mut lock_preserved = true;
