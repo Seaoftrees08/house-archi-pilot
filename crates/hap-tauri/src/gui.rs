@@ -551,6 +551,7 @@ pub fn run() {
                 store,
                 Some(ai_settings_path),
             );
+            controller.set_validation_profile(hap_app_api::ValidationProfile::HumanDraft);
             if let Err(err) = controller.hydrate_credentials() {
                 eprintln!("warning: failed to hydrate credentials on startup: {err}");
             }

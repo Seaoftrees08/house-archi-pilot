@@ -95,8 +95,14 @@ fn check_locks(engine: &PatchEngine, scope: &BlueprintScope) -> Result<(), Bluep
                 )));
             };
             let locked = locks.locked_floors.contains(floor_id)
-                || floor.rooms.iter().any(|r| locks.locked_rooms.contains(&r.id))
-                || floor.walls.iter().any(|w| locks.locked_walls.contains(&w.id))
+                || floor
+                    .rooms
+                    .iter()
+                    .any(|r| locks.locked_rooms.contains(&r.id))
+                || floor
+                    .walls
+                    .iter()
+                    .any(|w| locks.locked_walls.contains(&w.id))
                 || floor
                     .columns
                     .iter()
@@ -296,11 +302,9 @@ fn trace_ccw_polygon(
 
     for start in all_starts {
         loop {
-            let next_opt = adj.get(&start).and_then(|ns| {
-                ns.iter()
-                    .copied()
-                    .find(|&n| !used.contains(&(start, n)))
-            });
+            let next_opt = adj
+                .get(&start)
+                .and_then(|ns| ns.iter().copied().find(|&n| !used.contains(&(start, n))));
             let Some(first_next) = next_opt else {
                 break;
             };
@@ -480,8 +484,7 @@ fn find_internal_voids_in_raster(raster: &FloorRaster) -> BTreeSet<(usize, usize
     let mut voids = BTreeSet::new();
     for y in 0..raster.rows {
         for x in 0..raster.cols {
-            if raster.cells[y * raster.cols + x] == CellOwner::Empty
-                && !ext[(y + 1) * w + (x + 1)]
+            if raster.cells[y * raster.cols + x] == CellOwner::Empty && !ext[(y + 1) * w + (x + 1)]
             {
                 voids.insert((x, y));
             }
@@ -527,7 +530,10 @@ fn raster_ascii_report(
     for (r_idx, meta) in raster.rooms.iter().enumerate() {
         let c = counts.get(&r_idx).copied().unwrap_or(0);
         let tatami = c as f64 * cell_area_m2 / 1.6562;
-        out.push_str(&format!("- {} ({}): {} cells ({tatami:.1}畳)\n", meta.key, meta.name, c));
+        out.push_str(&format!(
+            "- {} ({}): {} cells ({tatami:.1}畳)\n",
+            meta.key, meta.name, c
+        ));
     }
     if !voids.is_empty() {
         let mut adj = BTreeSet::new();
@@ -545,7 +551,11 @@ fn raster_ascii_report(
                 }
             }
         }
-        let coords: Vec<String> = voids.iter().take(20).map(|(x, y)| format!("({x},{y})")).collect();
+        let coords: Vec<String> = voids
+            .iter()
+            .take(20)
+            .map(|(x, y)| format!("({x},{y})"))
+            .collect();
         let adj_list: Vec<String> = adj.into_iter().collect();
         out.push_str(&format!(
             "- ? (未割当空白): {} cells [{}] 隣接候補=[{}]\n",
@@ -703,13 +713,25 @@ fn merge_unit_edges_to_walls(
         let mut flush = |lo: usize, hi: usize| {
             let (start, end) = if k.horiz {
                 (
-                    Point2::new(origin_x + lo as i64 * cell_mm, origin_y + k.fixed as i64 * cell_mm),
-                    Point2::new(origin_x + hi as i64 * cell_mm, origin_y + k.fixed as i64 * cell_mm),
+                    Point2::new(
+                        origin_x + lo as i64 * cell_mm,
+                        origin_y + k.fixed as i64 * cell_mm,
+                    ),
+                    Point2::new(
+                        origin_x + hi as i64 * cell_mm,
+                        origin_y + k.fixed as i64 * cell_mm,
+                    ),
                 )
             } else {
                 (
-                    Point2::new(origin_x + k.fixed as i64 * cell_mm, origin_y + lo as i64 * cell_mm),
-                    Point2::new(origin_x + k.fixed as i64 * cell_mm, origin_y + hi as i64 * cell_mm),
+                    Point2::new(
+                        origin_x + k.fixed as i64 * cell_mm,
+                        origin_y + lo as i64 * cell_mm,
+                    ),
+                    Point2::new(
+                        origin_x + k.fixed as i64 * cell_mm,
+                        origin_y + hi as i64 * cell_mm,
+                    ),
                 )
             };
             let role = if k.role_ext {
@@ -760,7 +782,8 @@ fn opening_interferes(
     existing_openings: &[(Opening, Wall)],
 ) -> bool {
     let w_len = wall_len_mm(candidate_wall);
-    if candidate.offset_from_start.0 < 0 || candidate.offset_from_start.0 + candidate.width.0 > w_len
+    if candidate.offset_from_start.0 < 0
+        || candidate.offset_from_start.0 + candidate.width.0 > w_len
     {
         return true;
     }
@@ -885,22 +908,70 @@ fn place_door_with_corner_hug(
         let margins = [200_i64, 150, 250, 300];
         for m in margins {
             // 1. 始点隅寄せ（標準開き）
-            push_hinged(&mut candidates, m, SwingSide::Left, SwingDirection::Pull, true);
-            push_hinged(&mut candidates, m, SwingSide::Right, SwingDirection::Pull, true);
+            push_hinged(
+                &mut candidates,
+                m,
+                SwingSide::Left,
+                SwingDirection::Pull,
+                true,
+            );
+            push_hinged(
+                &mut candidates,
+                m,
+                SwingSide::Right,
+                SwingDirection::Pull,
+                true,
+            );
         }
         for m in margins {
             // 2. 終点隅寄せ（標準開き）
             let off = w_len - eff_w - m;
-            push_hinged(&mut candidates, off, SwingSide::Left, SwingDirection::Pull, true);
-            push_hinged(&mut candidates, off, SwingSide::Right, SwingDirection::Pull, true);
+            push_hinged(
+                &mut candidates,
+                off,
+                SwingSide::Left,
+                SwingDirection::Pull,
+                true,
+            );
+            push_hinged(
+                &mut candidates,
+                off,
+                SwingSide::Right,
+                SwingDirection::Pull,
+                true,
+            );
         }
         for m in [200_i64, 150] {
             // 3. 始点/終点隅寄せ（逆開き）
-            push_hinged(&mut candidates, m, SwingSide::Left, SwingDirection::Push, true);
-            push_hinged(&mut candidates, m, SwingSide::Right, SwingDirection::Push, true);
+            push_hinged(
+                &mut candidates,
+                m,
+                SwingSide::Left,
+                SwingDirection::Push,
+                true,
+            );
+            push_hinged(
+                &mut candidates,
+                m,
+                SwingSide::Right,
+                SwingDirection::Push,
+                true,
+            );
             let off = w_len - eff_w - m;
-            push_hinged(&mut candidates, off, SwingSide::Left, SwingDirection::Push, true);
-            push_hinged(&mut candidates, off, SwingSide::Right, SwingDirection::Push, true);
+            push_hinged(
+                &mut candidates,
+                off,
+                SwingSide::Left,
+                SwingDirection::Push,
+                true,
+            );
+            push_hinged(
+                &mut candidates,
+                off,
+                SwingSide::Right,
+                SwingDirection::Push,
+                true,
+            );
         }
         // 4. 中央配置
         let center = (w_len - eff_w) / 2;
@@ -950,12 +1021,8 @@ fn place_window_on_wall(
     let w_len = wall_len_mm(wall);
     let (widths, height_mm, sill_mm, kind): (&[i64], i64, i64, OpeningKind) = match style {
         WindowStyle::SweepWindow => (&[2_560, 1_650, 1_200, 900], 2_000, 0, OpeningKind::Window),
-        WindowStyle::StandardWindow => {
-            (&[1_650, 1_200, 900, 700], 1_100, 900, OpeningKind::Window)
-        }
-        WindowStyle::HighSideWindow => {
-            (&[1_200, 900, 600], 500, 1_800, OpeningKind::FixedWindow)
-        }
+        WindowStyle::StandardWindow => (&[1_650, 1_200, 900, 700], 1_100, 900, OpeningKind::Window),
+        WindowStyle::HighSideWindow => (&[1_200, 900, 600], 500, 1_800, OpeningKind::FixedWindow),
         WindowStyle::SmallWindow => (&[600, 450], 600, 1_200, OpeningKind::Window),
     };
 
@@ -1196,9 +1263,7 @@ pub fn compile_floorplan_blueprint(
         let floor_id = floor_id_by_index[&bf.floor_index];
         let (origin_x, origin_y) = compute_origin(doc, &args.scope, bf.floor_index, cell_mm);
         let existing_floor = doc.building.floors.iter().find(|f| f.id == floor_id);
-        let floor_height = existing_floor
-            .map(|f| f.floor_height)
-            .unwrap_or(Mm(2_900));
+        let floor_height = existing_floor.map(|f| f.floor_height).unwrap_or(Mm(2_900));
         let default_ceiling_height = existing_floor
             .map(|f| f.default_ceiling_height)
             .unwrap_or(Mm(2_400));
@@ -1418,13 +1483,16 @@ pub fn compile_floorplan_blueprint(
         // 1F Stair オブジェクト生成
         let mut built_stairs: Vec<Stair> = Vec::new();
         for (_, st) in &floor_stairs_from {
-            let to_fid = floor_id_by_index.get(&st.to_floor_index).copied().or_else(|| {
-                doc.building
-                    .floors
-                    .iter()
-                    .find(|f| f.floor_index == st.to_floor_index)
-                    .map(|f| f.id)
-            });
+            let to_fid = floor_id_by_index
+                .get(&st.to_floor_index)
+                .copied()
+                .or_else(|| {
+                    doc.building
+                        .floors
+                        .iter()
+                        .find(|f| f.floor_index == st.to_floor_index)
+                        .map(|f| f.id)
+                });
             let Some(to_floor) = to_fid else {
                 return Err(BlueprintCompileError::InvalidInput(format!(
                     "stair destination floor_index {} not found",
@@ -1469,7 +1537,10 @@ pub fn compile_floorplan_blueprint(
         };
         for (_, st) in &floor_stairs_from {
             let adj = stair_side_adjacent_cell(&st.rect, st.entry_side_1f);
-            if !adj.iter().any(|&(ax, ay)| is_passable_room(raster.get(ax, ay))) {
+            if !adj
+                .iter()
+                .any(|&(ax, ay)| is_passable_room(raster.get(ax, ay)))
+            {
                 rule_ids.push("STRUCT-003".to_string());
                 errors.push(format!(
                     "階 '{}' の階段上がり口 ({:?}) が通行可能部屋に接していません。",
@@ -1480,7 +1551,10 @@ pub fn compile_floorplan_blueprint(
         for (_, rect, st_opt) in &floor_void_rects {
             if let Some(st) = st_opt {
                 let adj = stair_side_adjacent_cell(rect, st.exit_side_2f);
-                if !adj.iter().any(|&(ax, ay)| is_passable_room(raster.get(ax, ay))) {
+                if !adj
+                    .iter()
+                    .any(|&(ax, ay)| is_passable_room(raster.get(ax, ay)))
+                {
                     rule_ids.push("STRUCT-003".to_string());
                     errors.push(format!(
                         "階 '{}' の階段上がり切り口 ({:?}) が通行可能部屋に接していません。",
@@ -1540,9 +1614,12 @@ pub fn compile_floorplan_blueprint(
                 let is_load_bearing = if bf.floor_index <= 1 {
                     role == WallRole::Exterior
                 } else {
-                    let wp0 = Point2::new(origin_x + x as i64 * cell_mm, origin_y + y as i64 * cell_mm);
-                    let wp1 =
-                        Point2::new(origin_x + (x + 1) as i64 * cell_mm, origin_y + y as i64 * cell_mm);
+                    let wp0 =
+                        Point2::new(origin_x + x as i64 * cell_mm, origin_y + y as i64 * cell_mm);
+                    let wp1 = Point2::new(
+                        origin_x + (x + 1) as i64 * cell_mm,
+                        origin_y + y as i64 * cell_mm,
+                    );
                     wall_segments_covered_within_tolerance(
                         wp0,
                         wp1,
@@ -1615,9 +1692,12 @@ pub fn compile_floorplan_blueprint(
                 let is_load_bearing = if bf.floor_index <= 1 {
                     role == WallRole::Exterior
                 } else {
-                    let wp0 = Point2::new(origin_x + x as i64 * cell_mm, origin_y + y as i64 * cell_mm);
-                    let wp1 =
-                        Point2::new(origin_x + x as i64 * cell_mm, origin_y + (y + 1) as i64 * cell_mm);
+                    let wp0 =
+                        Point2::new(origin_x + x as i64 * cell_mm, origin_y + y as i64 * cell_mm);
+                    let wp1 = Point2::new(
+                        origin_x + x as i64 * cell_mm,
+                        origin_y + (y + 1) as i64 * cell_mm,
+                    );
                     wall_segments_covered_within_tolerance(
                         wp0,
                         wp1,
@@ -1736,7 +1816,11 @@ pub fn compile_floorplan_blueprint(
                     _ => 780,
                 }
             };
-            let std_height = if door.from == "EXTERIOR" { 2_100 } else { 2_000 };
+            let std_height = if door.from == "EXTERIOR" {
+                2_100
+            } else {
+                2_000
+            };
 
             let mut placed = false;
             for mw in sorted_candidates {
@@ -1862,7 +1946,8 @@ pub fn compile_floorplan_blueprint(
                 }
             }
             // 余剰階の削除（floor_index 降順）
-            let keep_ids: BTreeSet<FloorId> = compiled_floors.iter().map(|cf| cf.floor_id).collect();
+            let keep_ids: BTreeSet<FloorId> =
+                compiled_floors.iter().map(|cf| cf.floor_id).collect();
             let mut remove_floors: Vec<(i32, FloorId)> = doc
                 .building
                 .floors
@@ -1875,7 +1960,8 @@ pub fn compile_floorplan_blueprint(
                 ops.push(PatchOp::RemoveFloor { floor_id: fid });
             }
             // 新規階の追加（floor_index 昇順）
-            let existing_ids: BTreeSet<FloorId> = doc.building.floors.iter().map(|f| f.id).collect();
+            let existing_ids: BTreeSet<FloorId> =
+                doc.building.floors.iter().map(|f| f.id).collect();
             for cf in &compiled_floors {
                 if !existing_ids.contains(&cf.floor_id) {
                     ops.push(PatchOp::AddFloor {
@@ -2018,7 +2104,11 @@ pub fn compile_floorplan_blueprint(
         Err(EngineError::ValidationFailed(rep)) => {
             let mut rids = Vec::new();
             let mut msgs = Vec::new();
-            for d in rep.diagnostics.iter().filter(|d| d.severity == Severity::Error) {
+            for d in rep
+                .diagnostics
+                .iter()
+                .filter(|d| d.severity == Severity::Error)
+            {
                 if !rids.contains(&d.rule_id) {
                     rids.push(d.rule_id.clone());
                 }

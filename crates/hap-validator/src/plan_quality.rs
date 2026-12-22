@@ -905,7 +905,12 @@ fn evaluate_floor_internal(
             let candidates: Vec<String> = floor
                 .rooms
                 .iter()
-                .filter(|r| matches!(r.kind, RoomKind::Bedroom | RoomKind::Living | RoomKind::Storage))
+                .filter(|r| {
+                    matches!(
+                        r.kind,
+                        RoomKind::Bedroom | RoomKind::Living | RoomKind::Storage
+                    )
+                })
                 .map(|r| r.name.clone())
                 .collect();
             let reason = if exceeds_max_hab && ratio_x100 > max_ratio_x100 {
@@ -914,9 +919,7 @@ fn evaluate_floor_internal(
                     config.max_hallway_ratio_percent
                 )
             } else if exceeds_max_hab {
-                format!(
-                    "2F以上廊下 ({hall_tatami:.1}畳) が最大居室 ({max_hab_tatami:.1}畳) を超過"
-                )
+                format!("2F以上廊下 ({hall_tatami:.1}畳) が最大居室 ({max_hab_tatami:.1}畳) を超過")
             } else {
                 format!(
                     "廊下比率 {ratio_pct:.1}% > 上限 {}%",
@@ -1326,13 +1329,8 @@ pub(crate) fn validate_plan_quality(
     let mut storage_count = 0usize;
 
     for floor in &doc.building.floors {
-        let _ = evaluate_floor_internal(
-            floor,
-            &doc.building.floors,
-            pitch_mm,
-            config,
-            Some(report),
-        );
+        let _ =
+            evaluate_floor_internal(floor, &doc.building.floors, pitch_mm, config, Some(report));
         for r in &floor.rooms {
             if r.is_void || r.kind == RoomKind::Void || r.kind == RoomKind::Balcony {
                 continue;

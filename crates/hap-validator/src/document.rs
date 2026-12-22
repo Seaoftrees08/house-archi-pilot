@@ -752,7 +752,10 @@ fn max_overhang_distance_mm(poly: &[Point2], lower_polys: &[&[Point2]]) -> f64 {
             let px = a.x.0 as f64 + (b.x.0 - a.x.0) as f64 * t;
             let py = a.y.0 as f64 + (b.y.0 - a.y.0) as f64 * t;
             let pt = Point2::new(px.round() as i64, py.round() as i64);
-            if lower_polys.iter().any(|lp| point_in_polygon_inclusive(pt, lp)) {
+            if lower_polys
+                .iter()
+                .any(|lp| point_in_polygon_inclusive(pt, lp))
+            {
                 continue;
             }
             let mut min_d = f64::MAX;
@@ -796,11 +799,7 @@ fn project_interval_on_edge(a: Point2, b: Point2, s0: Point2, s1: Point2) -> Opt
     let p1 = (s1.x.as_i128() - ax) as f64 * ux + (s1.y.as_i128() - ay) as f64 * uy;
     let lo = p0.min(p1).max(0.0);
     let hi = p0.max(p1).min(len);
-    if hi > lo + 1e-3 {
-        Some((lo, hi))
-    } else {
-        None
-    }
+    if hi > lo + 1e-3 { Some((lo, hi)) } else { None }
 }
 
 fn merge_intervals(mut intervals: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
@@ -955,7 +954,9 @@ fn validate_floor_walls(floor: &Floor, report: &mut ValidationReport) {
     // WALL-003: 部屋貫通壁（非吹抜部屋ポリゴンの厳密内部を通る壁）
     for wall in &floor.walls {
         for room in &floor.rooms {
-            if room.is_void || room.kind == RoomKind::Void || !is_valid_simple_polygon(&room.polygon)
+            if room.is_void
+                || room.kind == RoomKind::Void
+                || !is_valid_simple_polygon(&room.polygon)
             {
                 continue;
             }

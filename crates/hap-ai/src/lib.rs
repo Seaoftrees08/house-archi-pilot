@@ -2890,10 +2890,7 @@ async fn execute_three_stage_pipeline(
                         input,
                         provider,
                         start,
-                        format!(
-                            "Blueprint validation failed (rules={:?})",
-                            rule_ids
-                        ),
+                        format!("Blueprint validation failed (rules={:?})", rule_ids),
                         vec![safe_diag],
                         "blueprint_validation_failed",
                         tool_calls,

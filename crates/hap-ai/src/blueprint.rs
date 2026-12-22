@@ -126,7 +126,9 @@ pub struct CompileFloorplanBlueprintArgs {
 /// Stage 3 Blueprint コンパイルエラー。
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum BlueprintCompileError {
-    #[error("document contains locked elements; use floor_only on unlocked floor or propose_layout_patch")]
+    #[error(
+        "document contains locked elements; use floor_only on unlocked floor or propose_layout_patch"
+    )]
     DocumentContainsLockedElement,
 
     #[error("target floor {floor_id} contains locked elements; fall back to propose_layout_patch")]

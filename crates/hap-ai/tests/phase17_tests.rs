@@ -639,9 +639,15 @@ async fn quality_polish_detects_missing_door_and_dead_space_on_multi_room_plan()
         ..hap_validator::ValidationConfig::default()
     };
     let rep = hap_validator::validate_document(check_engine.document(), &val_cfg);
-    assert!(rep.has_rule("PLAN-003"), "expected PLAN-003 from hap-validator, got {:?}", rep.diagnostics);
     assert!(
-        rep.diagnostics.iter().any(|d| d.rule_id == "PLAN-005C" && d.message.contains("収納")),
+        rep.has_rule("PLAN-003"),
+        "expected PLAN-003 from hap-validator, got {:?}",
+        rep.diagnostics
+    );
+    assert!(
+        rep.diagnostics
+            .iter()
+            .any(|d| d.rule_id == "PLAN-005C" && d.message.contains("収納")),
         "expected storage warning from hap-validator, got {:?}",
         rep.diagnostics
     );
@@ -745,8 +751,16 @@ async fn quality_polish_detects_2f_dead_space_walkthrough_bedroom_and_bath_noise
         ..hap_validator::ValidationConfig::default()
     };
     let rep = hap_validator::validate_document(check_engine.document(), &val_cfg);
-    assert!(rep.has_rule("PLAN-001"), "expected PLAN-001, got {:?}", rep.diagnostics);
-    assert!(rep.has_rule("PLAN-003"), "expected PLAN-003, got {:?}", rep.diagnostics);
+    assert!(
+        rep.has_rule("PLAN-001"),
+        "expected PLAN-001, got {:?}",
+        rep.diagnostics
+    );
+    assert!(
+        rep.has_rule("PLAN-003"),
+        "expected PLAN-003, got {:?}",
+        rep.diagnostics
+    );
     assert!(
         rep.diagnostics
             .iter()

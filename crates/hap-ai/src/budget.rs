@@ -227,10 +227,7 @@ fn max_grid_in_site(doc: &ProjectDocument, cell_mm: i64) -> (u16, u16, f64) {
 }
 
 fn pick_best_rect_for_cells(target_cells: usize, max_cols: u16, max_rows: u16) -> (u16, u16) {
-    let mut best = (
-        max_cols.min(10).max(4),
-        max_rows.min(8).max(4),
-    );
+    let mut best = (max_cols.min(10).max(4), max_rows.min(8).max(4));
     let mut best_score = i64::MAX;
     let target = target_cells.max(16) as i64;
 
@@ -255,7 +252,11 @@ fn pick_best_rect_for_cells(target_cells: usize, max_cols: u16, max_rows: u16) -
     best
 }
 
-fn desired_room_cells(room: &RoomBudgetRequest, cell_mm: i64, subdivision: u8) -> (usize, Option<String>) {
+fn desired_room_cells(
+    room: &RoomBudgetRequest,
+    cell_mm: i64,
+    subdivision: u8,
+) -> (usize, Option<String>) {
     let cell_area_m2 = (cell_mm as f64 / 1000.0).powi(2);
     let desired_m2 = room.desired_tatami.max(0.5) * 1.6562;
     let raw_cells = (desired_m2 / cell_area_m2).ceil() as usize;
@@ -384,10 +385,11 @@ pub fn calculate_area_budget(
         let recommended_storage_cells = min_rec_storage.saturating_sub(storage_cells);
         let core_cells = req_cells + stair_cells + recommended_storage_cells;
         let max_hall_pct = config.max_hallway_ratio_percent.max(10) as f64;
-        let max_hallway_cells =
-            ((core_cells as f64 * (max_hall_pct / 100.0)) / (1.0 - max_hall_pct / 100.0)).floor()
-                as usize;
-        let estimated_total_cells = core_cells + max_hallway_cells.min(core_cells / 4).max(2 * s * s);
+        let max_hallway_cells = ((core_cells as f64 * (max_hall_pct / 100.0))
+            / (1.0 - max_hall_pct / 100.0))
+            .floor() as usize;
+        let estimated_total_cells =
+            core_cells + max_hallway_cells.min(core_cells / 4).max(2 * s * s);
 
         let mut recommended_grids = Vec::new();
         let mut advice = Vec::new();

@@ -77,7 +77,12 @@ fn build_agy_prompt(request: &LlmRequest) -> String {
     }
     let tool_names: Vec<String> = tool_definitions_for_mode(request.tool_mode)
         .into_iter()
-        .map(|t| format!("  - {}: {} (schema: {})", t.name, t.description, t.parameters))
+        .map(|t| {
+            format!(
+                "  - {}: {} (schema: {})",
+                t.name, t.description, t.parameters
+            )
+        })
         .collect();
     format!(
         "{sys}\n\n[Execution Rules for Headless CAD Mode]\n\

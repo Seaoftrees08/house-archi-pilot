@@ -70,49 +70,84 @@ fn sample_two_story_blueprint() -> CompileFloorplanBlueprintArgs {
                 key: "EN".to_string(),
                 name: "玄関".to_string(),
                 kind: RoomKind::Entrance,
-                rects: vec![GridRect { x: 2, y: 0, w: 2, h: 2 }],
+                rects: vec![GridRect {
+                    x: 2,
+                    y: 0,
+                    w: 2,
+                    h: 2,
+                }],
                 ceiling_height_override: None,
             },
             BlueprintRoom {
                 key: "TO".to_string(),
                 name: "トイレ".to_string(),
                 kind: RoomKind::Toilet,
-                rects: vec![GridRect { x: 0, y: 0, w: 2, h: 2 }],
+                rects: vec![GridRect {
+                    x: 0,
+                    y: 0,
+                    w: 2,
+                    h: 2,
+                }],
                 ceiling_height_override: None,
             },
             BlueprintRoom {
                 key: "HL".to_string(),
                 name: "1Fホール".to_string(),
                 kind: RoomKind::Hallway,
-                rects: vec![GridRect { x: 0, y: 2, w: 4, h: 2 }],
+                rects: vec![GridRect {
+                    x: 0,
+                    y: 2,
+                    w: 4,
+                    h: 2,
+                }],
                 ceiling_height_override: None,
             },
             BlueprintRoom {
                 key: "WR".to_string(),
                 name: "洗面".to_string(),
                 kind: RoomKind::Washroom,
-                rects: vec![GridRect { x: 0, y: 4, w: 2, h: 2 }],
+                rects: vec![GridRect {
+                    x: 0,
+                    y: 4,
+                    w: 2,
+                    h: 2,
+                }],
                 ceiling_height_override: None,
             },
             BlueprintRoom {
                 key: "BT".to_string(),
                 name: "浴室".to_string(),
                 kind: RoomKind::Bathroom,
-                rects: vec![GridRect { x: 0, y: 6, w: 2, h: 2 }],
+                rects: vec![GridRect {
+                    x: 0,
+                    y: 6,
+                    w: 2,
+                    h: 2,
+                }],
                 ceiling_height_override: None,
             },
             BlueprintRoom {
                 key: "SC".to_string(),
                 name: "収納".to_string(),
                 kind: RoomKind::Storage,
-                rects: vec![GridRect { x: 2, y: 6, w: 2, h: 2 }],
+                rects: vec![GridRect {
+                    x: 2,
+                    y: 6,
+                    w: 2,
+                    h: 2,
+                }],
                 ceiling_height_override: None,
             },
             BlueprintRoom {
                 key: "LD".to_string(),
                 name: "LDK".to_string(),
                 kind: RoomKind::Living,
-                rects: vec![GridRect { x: 4, y: 0, w: 6, h: 8 }],
+                rects: vec![GridRect {
+                    x: 4,
+                    y: 0,
+                    w: 6,
+                    h: 8,
+                }],
                 ceiling_height_override: None,
             },
         ],
@@ -173,7 +208,12 @@ fn sample_two_story_blueprint() -> CompileFloorplanBlueprintArgs {
                 key: "H2".to_string(),
                 name: "2Fホール".to_string(),
                 kind: RoomKind::Hallway,
-                rects: vec![GridRect { x: 0, y: 2, w: 4, h: 2 }],
+                rects: vec![GridRect {
+                    x: 0,
+                    y: 2,
+                    w: 4,
+                    h: 2,
+                }],
                 ceiling_height_override: None,
             },
             BlueprintRoom {
@@ -181,8 +221,18 @@ fn sample_two_story_blueprint() -> CompileFloorplanBlueprintArgs {
                 name: "2F WIC".to_string(),
                 kind: RoomKind::Storage,
                 rects: vec![
-                    GridRect { x: 0, y: 4, w: 2, h: 4 },
-                    GridRect { x: 2, y: 6, w: 2, h: 2 },
+                    GridRect {
+                        x: 0,
+                        y: 4,
+                        w: 2,
+                        h: 4,
+                    },
+                    GridRect {
+                        x: 2,
+                        y: 6,
+                        w: 2,
+                        h: 2,
+                    },
                 ],
                 ceiling_height_override: None,
             },
@@ -190,14 +240,24 @@ fn sample_two_story_blueprint() -> CompileFloorplanBlueprintArgs {
                 key: "B2".to_string(),
                 name: "子ども室".to_string(),
                 kind: RoomKind::Bedroom,
-                rects: vec![GridRect { x: 0, y: 0, w: 4, h: 2 }],
+                rects: vec![GridRect {
+                    x: 0,
+                    y: 0,
+                    w: 4,
+                    h: 2,
+                }],
                 ceiling_height_override: None,
             },
             BlueprintRoom {
                 key: "B1".to_string(),
                 name: "主寝室".to_string(),
                 kind: RoomKind::Bedroom,
-                rects: vec![GridRect { x: 4, y: 0, w: 6, h: 8 }],
+                rects: vec![GridRect {
+                    x: 4,
+                    y: 0,
+                    w: 6,
+                    h: 8,
+                }],
                 ceiling_height_override: None,
             },
         ],
@@ -239,7 +299,12 @@ fn sample_two_story_blueprint() -> CompileFloorplanBlueprintArgs {
         grid_rows: 8,
         floors: vec![f1, f2],
         stairs: vec![BlueprintStair {
-            rect: GridRect { x: 2, y: 4, w: 2, h: 2 },
+            rect: GridRect {
+                x: 2,
+                y: 4,
+                w: 2,
+                h: 2,
+            },
             kind: StairKind::UShaped,
             from_floor_index: 1,
             to_floor_index: 2,
@@ -303,7 +368,11 @@ fn t_19b_02_budget_suggests_partial_upper_floor_when_surplus_high() {
         ],
     };
     let rep = calculate_area_budget(&doc, &args, &bp_val_cfg()).unwrap();
-    let f2 = rep.floor_budgets.iter().find(|f| f.floor_index == 2).unwrap();
+    let f2 = rep
+        .floor_budgets
+        .iter()
+        .find(|f| f.floor_index == 2)
+        .unwrap();
     assert!(
         f2.recommended_grids
             .iter()
@@ -409,7 +478,11 @@ fn t_19b_05_06_07_10_compile_two_story_blueprint_l_shape_stair_corner_hug_load_b
         .find(|f| f.floor_index == 2)
         .unwrap();
     let wic = f2.rooms.iter().find(|r| r.name == "2F WIC").unwrap();
-    assert_eq!(wic.polygon.len(), 6, "L-shape 2F WIC should have 6 vertices");
+    assert_eq!(
+        wic.polygon.len(),
+        6,
+        "L-shape 2F WIC should have 6 vertices"
+    );
 
     // T-19B-06: 1F 階段 + 2F Void (0mm 一致)
     assert_eq!(f1.stairs.len(), 1);
@@ -442,28 +515,48 @@ fn t_19b_08_09_narrow_wall_and_sliding_fallback() {
                     key: "EN".to_string(),
                     name: "玄関".to_string(),
                     kind: RoomKind::Entrance,
-                    rects: vec![GridRect { x: 0, y: 0, w: 2, h: 4 }],
+                    rects: vec![GridRect {
+                        x: 0,
+                        y: 0,
+                        w: 2,
+                        h: 4,
+                    }],
                     ceiling_height_override: None,
                 },
                 BlueprintRoom {
                     key: "TO".to_string(),
                     name: "トイレ".to_string(),
                     kind: RoomKind::Toilet,
-                    rects: vec![GridRect { x: 2, y: 0, w: 1, h: 2 }],
+                    rects: vec![GridRect {
+                        x: 2,
+                        y: 0,
+                        w: 1,
+                        h: 2,
+                    }],
                     ceiling_height_override: None,
                 },
                 BlueprintRoom {
                     key: "SC".to_string(),
                     name: "リビング".to_string(),
                     kind: RoomKind::Living,
-                    rects: vec![GridRect { x: 2, y: 2, w: 2, h: 2 }],
+                    rects: vec![GridRect {
+                        x: 2,
+                        y: 2,
+                        w: 2,
+                        h: 2,
+                    }],
                     ceiling_height_override: None,
                 },
                 BlueprintRoom {
                     key: "CL".to_string(),
                     name: "納戸".to_string(),
                     kind: RoomKind::Storage,
-                    rects: vec![GridRect { x: 3, y: 0, w: 1, h: 2 }],
+                    rects: vec![GridRect {
+                        x: 3,
+                        y: 0,
+                        w: 1,
+                        h: 2,
+                    }],
                     ceiling_height_override: None,
                 },
             ],
@@ -581,7 +674,10 @@ fn t_19b_11_floor_only_preserves_locked_1f_uuids() {
         .iter()
         .find(|f| f.floor_index == 1)
         .unwrap();
-    assert_eq!(f1_before, *f1_after, "locked 1F must be bit-for-bit unchanged");
+    assert_eq!(
+        f1_before, *f1_after,
+        "locked 1F must be bit-for-bit unchanged"
+    );
 }
 
 #[test]
@@ -628,21 +724,36 @@ fn t_19b_13_ascii_grid_reports_void_and_collision() {
                     key: "A".to_string(),
                     name: "南".to_string(),
                     kind: RoomKind::Living,
-                    rects: vec![GridRect { x: 0, y: 0, w: 3, h: 1 }],
+                    rects: vec![GridRect {
+                        x: 0,
+                        y: 0,
+                        w: 3,
+                        h: 1,
+                    }],
                     ceiling_height_override: None,
                 },
                 BlueprintRoom {
                     key: "B".to_string(),
                     name: "北".to_string(),
                     kind: RoomKind::Bedroom,
-                    rects: vec![GridRect { x: 0, y: 2, w: 3, h: 1 }],
+                    rects: vec![GridRect {
+                        x: 0,
+                        y: 2,
+                        w: 3,
+                        h: 1,
+                    }],
                     ceiling_height_override: None,
                 },
                 BlueprintRoom {
                     key: "C".to_string(),
                     name: "西".to_string(),
                     kind: RoomKind::Storage,
-                    rects: vec![GridRect { x: 0, y: 1, w: 1, h: 1 }],
+                    rects: vec![GridRect {
+                        x: 0,
+                        y: 1,
+                        w: 1,
+                        h: 1,
+                    }],
                     ceiling_height_override: None,
                 },
                 BlueprintRoom {
@@ -650,8 +761,18 @@ fn t_19b_13_ascii_grid_reports_void_and_collision() {
                     name: "東".to_string(),
                     kind: RoomKind::Storage,
                     rects: vec![
-                        GridRect { x: 2, y: 1, w: 1, h: 1 },
-                        GridRect { x: 2, y: 0, w: 1, h: 1 }, // 衝突 !
+                        GridRect {
+                            x: 2,
+                            y: 1,
+                            w: 1,
+                            h: 1,
+                        },
+                        GridRect {
+                            x: 2,
+                            y: 0,
+                            w: 1,
+                            h: 1,
+                        }, // 衝突 !
                     ],
                     ceiling_height_override: None,
                 },
@@ -667,8 +788,14 @@ fn t_19b_13_ascii_grid_reports_void_and_collision() {
     let err = compile_floorplan_blueprint(&engine, &bp, None, &bp_val_cfg()).unwrap_err();
     match err {
         BlueprintCompileError::ValidationFailed { ascii_grid, .. } => {
-            assert!(ascii_grid.contains('?'), "expected '?' void marker:\n{ascii_grid}");
-            assert!(ascii_grid.contains('!'), "expected '!' collision marker:\n{ascii_grid}");
+            assert!(
+                ascii_grid.contains('?'),
+                "expected '?' void marker:\n{ascii_grid}"
+            );
+            assert!(
+                ascii_grid.contains('!'),
+                "expected '!' collision marker:\n{ascii_grid}"
+            );
             assert!(ascii_grid.contains("[Room Metrics]"));
         }
         other => panic!("expected ValidationFailed, got {other:?}"),
@@ -722,7 +849,10 @@ async fn t_19b_14_orchestrator_three_stage_pipeline_retries_and_succeeds() {
                         cols: 10,
                         rows: 8,
                         is_partial_upper_floor: false,
-                        hallway_hub_connected_rooms: vec!["主寝室".to_string(), "子ども室".to_string()],
+                        hallway_hub_connected_rooms: vec![
+                            "主寝室".to_string(),
+                            "子ども室".to_string(),
+                        ],
                     },
                 ],
                 acoustic_buffer_strategy: "WIC緩衝".to_string(),
@@ -740,43 +870,84 @@ async fn t_19b_14_orchestrator_three_stage_pipeline_retries_and_succeeds() {
             key: "H2".to_string(),
             name: "巨大ホール".to_string(),
             kind: RoomKind::Hallway,
-            rects: vec![GridRect { x: 0, y: 0, w: 6, h: 4 }], // 24 cells!
+            rects: vec![GridRect {
+                x: 0,
+                y: 0,
+                w: 6,
+                h: 4,
+            }], // 24 cells!
             ceiling_height_override: None,
         },
         BlueprintRoom {
             key: "B1".to_string(),
             name: "寝室1".to_string(),
             kind: RoomKind::Bedroom,
-            rects: vec![GridRect { x: 6, y: 0, w: 4, h: 8 }],
+            rects: vec![GridRect {
+                x: 6,
+                y: 0,
+                w: 4,
+                h: 8,
+            }],
             ceiling_height_override: None,
         },
         BlueprintRoom {
             key: "B2".to_string(),
             name: "寝室2".to_string(),
             kind: RoomKind::Bedroom,
-            rects: vec![GridRect { x: 0, y: 4, w: 2, h: 4 }],
+            rects: vec![GridRect {
+                x: 0,
+                y: 4,
+                w: 2,
+                h: 4,
+            }],
             ceiling_height_override: None,
         },
         BlueprintRoom {
             key: "ST2".to_string(),
             name: "納戸".to_string(),
             kind: RoomKind::Storage,
-            rects: vec![GridRect { x: 2, y: 6, w: 4, h: 2 }],
+            rects: vec![GridRect {
+                x: 2,
+                y: 6,
+                w: 4,
+                h: 2,
+            }],
             ceiling_height_override: None,
         },
         BlueprintRoom {
             key: "ST3".to_string(),
             name: "WIC".to_string(),
             kind: RoomKind::Storage,
-            rects: vec![GridRect { x: 4, y: 4, w: 2, h: 2 }],
+            rects: vec![GridRect {
+                x: 4,
+                y: 4,
+                w: 2,
+                h: 2,
+            }],
             ceiling_height_override: None,
         },
     ];
     bad_bp.floors[1].doors = vec![
-        BlueprintDoor { from: "H2".to_string(), to: "B1".to_string(), prefer: DoorPreference::Hinged },
-        BlueprintDoor { from: "H2".to_string(), to: "B2".to_string(), prefer: DoorPreference::Hinged },
-        BlueprintDoor { from: "H2".to_string(), to: "ST3".to_string(), prefer: DoorPreference::Hinged },
-        BlueprintDoor { from: "ST3".to_string(), to: "ST2".to_string(), prefer: DoorPreference::Hinged },
+        BlueprintDoor {
+            from: "H2".to_string(),
+            to: "B1".to_string(),
+            prefer: DoorPreference::Hinged,
+        },
+        BlueprintDoor {
+            from: "H2".to_string(),
+            to: "B2".to_string(),
+            prefer: DoorPreference::Hinged,
+        },
+        BlueprintDoor {
+            from: "H2".to_string(),
+            to: "ST3".to_string(),
+            prefer: DoorPreference::Hinged,
+        },
+        BlueprintDoor {
+            from: "ST3".to_string(),
+            to: "ST2".to_string(),
+            prefer: DoorPreference::Hinged,
+        },
     ];
     let bp_bad_resp = LlmResponse {
         tool_calls: vec![LlmToolCall {
@@ -796,7 +967,12 @@ async fn t_19b_14_orchestrator_three_stage_pipeline_retries_and_succeeds() {
 
     let mock = MockLlmProvider::new(
         "openai",
-        vec![Ok(budget_resp), Ok(zoning_resp), Ok(bp_bad_resp), Ok(bp_good_resp)],
+        vec![
+            Ok(budget_resp),
+            Ok(zoning_resp),
+            Ok(bp_bad_resp),
+            Ok(bp_good_resp),
+        ],
     );
     let mut orch = AiOrchestrator::new(store);
     let input = orch.prepare_detached_run(&engine, "gpt-test", "30坪総二階を作って");
@@ -814,7 +990,13 @@ async fn t_19b_14_orchestrator_three_stage_pipeline_retries_and_succeeds() {
     assert_eq!(reqs[1].tool_mode, AiToolMode::Stage2Zoning);
     assert_eq!(reqs[2].tool_mode, AiToolMode::Stage3Blueprint);
     assert_eq!(reqs[3].tool_mode, AiToolMode::Stage3Blueprint);
-    assert!(reqs[3].feedback_diagnostics.as_deref().unwrap().contains("PLAN-002"));
+    assert!(
+        reqs[3]
+            .feedback_diagnostics
+            .as_deref()
+            .unwrap()
+            .contains("PLAN-002")
+    );
 }
 
 #[tokio::test]
@@ -878,28 +1060,48 @@ async fn t_19b_15_orchestrator_halts_on_two_consecutive_identical_violations() {
                     key: "A".to_string(),
                     name: "南".to_string(),
                     kind: RoomKind::Living,
-                    rects: vec![GridRect { x: 0, y: 0, w: 3, h: 1 }],
+                    rects: vec![GridRect {
+                        x: 0,
+                        y: 0,
+                        w: 3,
+                        h: 1,
+                    }],
                     ceiling_height_override: None,
                 },
                 BlueprintRoom {
                     key: "B".to_string(),
                     name: "北".to_string(),
                     kind: RoomKind::Bedroom,
-                    rects: vec![GridRect { x: 0, y: 2, w: 3, h: 1 }],
+                    rects: vec![GridRect {
+                        x: 0,
+                        y: 2,
+                        w: 3,
+                        h: 1,
+                    }],
                     ceiling_height_override: None,
                 },
                 BlueprintRoom {
                     key: "C".to_string(),
                     name: "西".to_string(),
                     kind: RoomKind::Storage,
-                    rects: vec![GridRect { x: 0, y: 1, w: 1, h: 1 }],
+                    rects: vec![GridRect {
+                        x: 0,
+                        y: 1,
+                        w: 1,
+                        h: 1,
+                    }],
                     ceiling_height_override: None,
                 },
                 BlueprintRoom {
                     key: "D".to_string(),
                     name: "東".to_string(),
                     kind: RoomKind::Storage,
-                    rects: vec![GridRect { x: 2, y: 1, w: 1, h: 1 }],
+                    rects: vec![GridRect {
+                        x: 2,
+                        y: 1,
+                        w: 1,
+                        h: 1,
+                    }],
                     ceiling_height_override: None,
                 },
             ],
@@ -923,14 +1125,27 @@ async fn t_19b_15_orchestrator_halts_on_two_consecutive_identical_violations() {
 
     let mock = MockLlmProvider::new(
         "openai",
-        vec![Ok(budget_resp), Ok(zoning_resp), make_bad(), make_bad(), make_bad()],
+        vec![
+            Ok(budget_resp),
+            Ok(zoning_resp),
+            make_bad(),
+            make_bad(),
+            make_bad(),
+        ],
     );
     let mut orch = AiOrchestrator::new(store);
     let input = orch.prepare_detached_run(&engine, "gpt-test", "平屋を作って");
     let (_tx, rx) = tokio::sync::watch::channel(false);
     let outcome = execute_detached_ai(&input, &mock, rx).await;
 
-    assert!(matches!(outcome.next_state, AiWorkflowState::Escalated { .. }));
-    assert_eq!(mock.call_count(), 4, "must halt after 2 consecutive identical PLAN-001 errors");
+    assert!(matches!(
+        outcome.next_state,
+        AiWorkflowState::Escalated { .. }
+    ));
+    assert_eq!(
+        mock.call_count(),
+        4,
+        "must halt after 2 consecutive identical PLAN-001 errors"
+    );
     assert!(mock.call_count() <= hap_ai::MAX_TOTAL_LLM_CALLS);
 }

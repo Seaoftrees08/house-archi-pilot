@@ -75,7 +75,10 @@ impl ZoningValidationResult {
 }
 
 /// Stage 2 の `ZoningPlan` を Stage 1 算出結果と照合して決定論検証する。
-pub fn validate_zoning_plan(plan: &ZoningPlan, budget: &AreaBudgetReport) -> ZoningValidationResult {
+pub fn validate_zoning_plan(
+    plan: &ZoningPlan,
+    budget: &AreaBudgetReport,
+) -> ZoningValidationResult {
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
     let mut rule_ids = Vec::new();
@@ -184,7 +187,12 @@ pub fn validate_zoning_plan(plan: &ZoningPlan, budget: &AreaBudgetReport) -> Zon
             rule_ids.push("ZONING-OVERHANG".to_string());
             errors.push(format!(
                 "{}F ({}x{}) が下階 {}F ({}x{}) より大きくオーバーハングします。",
-                upper.floor_index, upper.cols, upper.rows, lower.floor_index, lower.cols, lower.rows
+                upper.floor_index,
+                upper.cols,
+                upper.rows,
+                lower.floor_index,
+                lower.cols,
+                lower.rows
             ));
         }
     }

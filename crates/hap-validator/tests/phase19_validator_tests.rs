@@ -112,14 +112,22 @@ fn base_single_floor_doc(floor: Floor) -> hap_model::ProjectDocument {
 fn t_19v_01_plan001_internal_void_vs_l_shape_exterior() {
     // 1) 中央に閉じ込められた 1P x 1P 空白 -> PLAN-001 Error
     let mut f = make_floor(1, "1F");
-    f.rooms.push(make_room("南室", RoomKind::Living, rect(0, 0, 3, 1)));
-    f.rooms.push(make_room("北室", RoomKind::Bedroom, rect(0, 2, 3, 3)));
-    f.rooms.push(make_room("西室", RoomKind::Storage, rect(0, 1, 1, 2)));
-    f.rooms.push(make_room("東室", RoomKind::Storage, rect(2, 1, 3, 2)));
-    f.walls.push(make_wall(0, 0, 3, 0, WallRole::Exterior, true));
-    f.walls.push(make_wall(3, 0, 3, 3, WallRole::Exterior, true));
-    f.walls.push(make_wall(3, 3, 0, 3, WallRole::Exterior, true));
-    f.walls.push(make_wall(0, 3, 0, 0, WallRole::Exterior, true));
+    f.rooms
+        .push(make_room("南室", RoomKind::Living, rect(0, 0, 3, 1)));
+    f.rooms
+        .push(make_room("北室", RoomKind::Bedroom, rect(0, 2, 3, 3)));
+    f.rooms
+        .push(make_room("西室", RoomKind::Storage, rect(0, 1, 1, 2)));
+    f.rooms
+        .push(make_room("東室", RoomKind::Storage, rect(2, 1, 3, 2)));
+    f.walls
+        .push(make_wall(0, 0, 3, 0, WallRole::Exterior, true));
+    f.walls
+        .push(make_wall(3, 0, 3, 3, WallRole::Exterior, true));
+    f.walls
+        .push(make_wall(3, 3, 0, 3, WallRole::Exterior, true));
+    f.walls
+        .push(make_wall(0, 3, 0, 0, WallRole::Exterior, true));
     let doc = base_single_floor_doc(f);
     let rep = validate_document(&doc, &blueprint_cfg());
     assert!(
@@ -132,15 +140,22 @@ fn t_19v_01_plan001_internal_void_vs_l_shape_exterior() {
 
     // 2) L字の凹み（外周接続）は屋外判定となり PLAN-001 なし
     let mut f2 = make_floor(1, "1F");
-    f2.rooms.push(make_room("LDK", RoomKind::Living, rect(0, 0, 4, 2)));
+    f2.rooms
+        .push(make_room("LDK", RoomKind::Living, rect(0, 0, 4, 2)));
     f2.rooms
         .push(make_room("寝室", RoomKind::Bedroom, rect(0, 2, 2, 4)));
-    f2.walls.push(make_wall(0, 0, 4, 0, WallRole::Exterior, true));
-    f2.walls.push(make_wall(4, 0, 4, 2, WallRole::Exterior, true));
-    f2.walls.push(make_wall(4, 2, 2, 2, WallRole::Exterior, true));
-    f2.walls.push(make_wall(2, 2, 2, 4, WallRole::Exterior, true));
-    f2.walls.push(make_wall(2, 4, 0, 4, WallRole::Exterior, true));
-    f2.walls.push(make_wall(0, 4, 0, 0, WallRole::Exterior, true));
+    f2.walls
+        .push(make_wall(0, 0, 4, 0, WallRole::Exterior, true));
+    f2.walls
+        .push(make_wall(4, 0, 4, 2, WallRole::Exterior, true));
+    f2.walls
+        .push(make_wall(4, 2, 2, 2, WallRole::Exterior, true));
+    f2.walls
+        .push(make_wall(2, 2, 2, 4, WallRole::Exterior, true));
+    f2.walls
+        .push(make_wall(2, 4, 0, 4, WallRole::Exterior, true));
+    f2.walls
+        .push(make_wall(0, 4, 0, 0, WallRole::Exterior, true));
     let doc2 = base_single_floor_doc(f2);
     let rep2 = validate_document(&doc2, &blueprint_cfg());
     assert!(
@@ -384,20 +399,16 @@ fn t_19v_07_plan005c_reward_hacking_warnings_and_score_deduction() {
     let doc = base_single_floor_doc(f);
     let rep = validate_document(&doc, &blueprint_cfg());
     assert!(
-        rep.diagnostics
-            .iter()
-            .any(|d| d.rule_id == "PLAN-005C"
-                && d.severity == Severity::Warning
-                && d.message.contains("複雑または突起")),
+        rep.diagnostics.iter().any(|d| d.rule_id == "PLAN-005C"
+            && d.severity == Severity::Warning
+            && d.message.contains("複雑または突起")),
         "expected protrusion warning, got {:?}",
         rep.diagnostics
     );
     assert!(
-        rep.diagnostics
-            .iter()
-            .any(|d| d.rule_id == "PLAN-005C"
-                && d.severity == Severity::Warning
-                && d.message.contains("極小収納")),
+        rep.diagnostics.iter().any(|d| d.rule_id == "PLAN-005C"
+            && d.severity == Severity::Warning
+            && d.message.contains("極小収納")),
         "expected tiny storage warning, got {:?}",
         rep.diagnostics
     );
@@ -416,10 +427,14 @@ fn t_19v_08_struct001_exterior_wall_support_ratio() {
     let mut f1 = make_floor(1, "1F");
     f1.rooms
         .push(make_room("LDK", RoomKind::Living, rect(0, 0, 6, 6)));
-    f1.walls.push(make_wall(0, 0, 6, 0, WallRole::Exterior, true));
-    f1.walls.push(make_wall(6, 0, 6, 6, WallRole::Exterior, true));
-    f1.walls.push(make_wall(6, 6, 0, 6, WallRole::Exterior, true));
-    f1.walls.push(make_wall(0, 6, 0, 0, WallRole::Exterior, true));
+    f1.walls
+        .push(make_wall(0, 0, 6, 0, WallRole::Exterior, true));
+    f1.walls
+        .push(make_wall(6, 0, 6, 6, WallRole::Exterior, true));
+    f1.walls
+        .push(make_wall(6, 6, 0, 6, WallRole::Exterior, true));
+    f1.walls
+        .push(make_wall(0, 6, 0, 0, WallRole::Exterior, true));
 
     // ケースA: 2F (4x4, 1F南西寄せ) -> 外壁 16P 中 8P (50%) が下階直上 -> Warningのみ、Errorなし
     let mut f2_ok = make_floor(2, "2F");
@@ -477,12 +492,9 @@ fn t_19v_08_struct001_exterior_wall_support_ratio() {
     doc.building.floors = vec![f1, f2_bad];
     let rep_bad = validate_document(&doc, &blueprint_cfg());
     assert!(
-        rep_bad
-            .diagnostics
-            .iter()
-            .any(|d| d.rule_id == "STRUCT-001"
-                && d.severity == Severity::Error
-                && d.message.contains("外壁直下率")),
+        rep_bad.diagnostics.iter().any(|d| d.rule_id == "STRUCT-001"
+            && d.severity == Severity::Error
+            && d.message.contains("外壁直下率")),
         "0% support ratio must error, got {:?}",
         rep_bad.diagnostics
     );
@@ -493,29 +505,31 @@ fn t_19v_09_struct001_overhang_and_balcony_cantilever() {
     let mut f1 = make_floor(1, "1F");
     f1.rooms
         .push(make_room("LDK", RoomKind::Living, rect(0, 0, 4, 4)));
-    f1.walls.push(make_wall(0, 0, 4, 0, WallRole::Exterior, true));
-    f1.walls.push(make_wall(4, 0, 4, 4, WallRole::Exterior, true));
-    f1.walls.push(make_wall(4, 4, 0, 4, WallRole::Exterior, true));
-    f1.walls.push(make_wall(0, 4, 0, 0, WallRole::Exterior, true));
+    f1.walls
+        .push(make_wall(0, 0, 4, 0, WallRole::Exterior, true));
+    f1.walls
+        .push(make_wall(4, 0, 4, 4, WallRole::Exterior, true));
+    f1.walls
+        .push(make_wall(4, 4, 0, 4, WallRole::Exterior, true));
+    f1.walls
+        .push(make_wall(0, 4, 0, 0, WallRole::Exterior, true));
 
     // 1P 片持ちバルコニー -> Warning のみ
     let mut f2_bal_ok = make_floor(2, "2F");
     f2_bal_ok
         .rooms
         .push(make_room("寝室", RoomKind::Bedroom, rect(0, 0, 4, 4)));
-    f2_bal_ok
-        .rooms
-        .push(make_room("バルコニー", RoomKind::Balcony, rect(0, -1, 4, 0)));
+    f2_bal_ok.rooms.push(make_room(
+        "バルコニー",
+        RoomKind::Balcony,
+        rect(0, -1, 4, 0),
+    ));
     let mut doc = base_single_floor_doc(f1.clone());
     doc.building.floors.push(f2_bal_ok);
     let rep = validate_document(&doc, &blueprint_cfg());
-    assert!(
-        rep.diagnostics
-            .iter()
-            .any(|d| d.rule_id == "STRUCT-001"
-                && d.severity == Severity::Warning
-                && d.message.contains("バルコニー"))
-    );
+    assert!(rep.diagnostics.iter().any(|d| d.rule_id == "STRUCT-001"
+        && d.severity == Severity::Warning
+        && d.message.contains("バルコニー")));
     assert!(
         !rep.diagnostics
             .iter()
@@ -527,18 +541,16 @@ fn t_19v_09_struct001_overhang_and_balcony_cantilever() {
     f2_bal_bad
         .rooms
         .push(make_room("寝室", RoomKind::Bedroom, rect(0, 0, 4, 4)));
-    f2_bal_bad
-        .rooms
-        .push(make_room("過大バルコニー", RoomKind::Balcony, rect(0, -2, 4, 0)));
+    f2_bal_bad.rooms.push(make_room(
+        "過大バルコニー",
+        RoomKind::Balcony,
+        rect(0, -2, 4, 0),
+    ));
     doc.building.floors = vec![f1.clone(), f2_bal_bad];
     let rep2 = validate_document(&doc, &blueprint_cfg());
-    assert!(
-        rep2.diagnostics
-            .iter()
-            .any(|d| d.rule_id == "STRUCT-001"
-                && d.severity == Severity::Error
-                && d.message.contains("過大バルコニー"))
-    );
+    assert!(rep2.diagnostics.iter().any(|d| d.rule_id == "STRUCT-001"
+        && d.severity == Severity::Error
+        && d.message.contains("過大バルコニー")));
 
     // 2F 居室はみ出し -> Error
     let mut f2_room_bad = make_floor(2, "2F");
@@ -547,13 +559,9 @@ fn t_19v_09_struct001_overhang_and_balcony_cantilever() {
         .push(make_room("宙浮き寝室", RoomKind::Bedroom, rect(0, 0, 5, 4)));
     doc.building.floors = vec![f1, f2_room_bad];
     let rep3 = validate_document(&doc, &blueprint_cfg());
-    assert!(
-        rep3.diagnostics
-            .iter()
-            .any(|d| d.rule_id == "STRUCT-001"
-                && d.severity == Severity::Error
-                && d.message.contains("宙浮き寝室"))
-    );
+    assert!(rep3.diagnostics.iter().any(|d| d.rule_id == "STRUCT-001"
+        && d.severity == Severity::Error
+        && d.message.contains("宙浮き寝室")));
 }
 
 #[test]
@@ -591,7 +599,11 @@ fn t_19v_10_struct003_blocked_stair_entry_and_exit() {
         .iter()
         .filter(|d| d.rule_id == "STRUCT-003" && d.severity == Severity::Error)
         .collect();
-    assert!(s3_errs.len() >= 2, "expected entry & exit errors, got {:?}", s3_errs);
+    assert!(
+        s3_errs.len() >= 2,
+        "expected entry & exit errors, got {:?}",
+        s3_errs
+    );
 }
 
 #[test]
@@ -600,9 +612,12 @@ fn t_19v_11_wall_001_002_003_rules() {
     let mut f = make_floor(1, "1F");
     f.rooms
         .push(make_room("LDK", RoomKind::Living, rect(0, 0, 4, 4)));
-    f.walls.push(make_wall(0, 0, 4, 0, WallRole::Exterior, true));
-    f.walls.push(make_wall(4, 0, 4, 4, WallRole::Exterior, true));
-    f.walls.push(make_wall(4, 4, 0, 4, WallRole::Exterior, true));
+    f.walls
+        .push(make_wall(0, 0, 4, 0, WallRole::Exterior, true));
+    f.walls
+        .push(make_wall(4, 0, 4, 4, WallRole::Exterior, true));
+    f.walls
+        .push(make_wall(4, 4, 0, 4, WallRole::Exterior, true));
     // 西壁抜け
     let doc = base_single_floor_doc(f);
     let rep = validate_document(&doc, &blueprint_cfg());
@@ -612,8 +627,10 @@ fn t_19v_11_wall_001_002_003_rules() {
     let mut f2 = make_floor(1, "1F");
     f2.rooms
         .push(make_room("LDK", RoomKind::Living, rect(0, 0, 4, 4)));
-    f2.walls.push(make_wall(0, 0, 4, 0, WallRole::Exterior, true));
-    f2.walls.push(make_wall(1, 0, 3, 0, WallRole::Exterior, true)); // 重複
+    f2.walls
+        .push(make_wall(0, 0, 4, 0, WallRole::Exterior, true));
+    f2.walls
+        .push(make_wall(1, 0, 3, 0, WallRole::Exterior, true)); // 重複
     let doc2 = base_single_floor_doc(f2);
     let rep2 = validate_document(&doc2, &blueprint_cfg());
     assert!(rep2.has_rule("WALL-002"), "got {:?}", rep2.diagnostics);

@@ -522,7 +522,17 @@ pub fn calculate_area_budget_parameters_schema() -> Value {
 
 pub fn plan_architectural_zoning_parameters_schema() -> Value {
     let side_enum = json!(["north", "south", "east", "west"]);
-    let zone_enum = json!(["north_west", "north", "north_east", "west", "center", "east", "south_west", "south", "south_east"]);
+    let zone_enum = json!([
+        "north_west",
+        "north",
+        "north_east",
+        "west",
+        "center",
+        "east",
+        "south_west",
+        "south",
+        "south_east"
+    ]);
     json!({
         "type": "object",
         "required": ["entrance_side", "daylight_rooms_side", "wet_zone_region", "floor_volumes", "acoustic_buffer_strategy", "rationale"],
