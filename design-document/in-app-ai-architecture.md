@@ -142,5 +142,5 @@
    - `1.5a-1`: `hap-validator` 正本化（`ValidationProfile`・`WALL-*`/`PLAN-*`/`STRUCT` 強化）＋ 3 ステージ非対称 Blueprint コンパイラ ＋ 2 層定量 Evals。
    - `1.5a-2`: 構造化 `AiActivityItem` と VS Code 準拠の折りたたみアクティビティ UI（非ストリーミング先行・永続化ガード）＋ 旧 `plan_layout_steps` 完全整理。
    - `1.5b`: 設計思想 7 軸の左サイドバー `DesignBrief` UI（ワンショットプリセット・承認制更新）＋ 手動トリガー既定の別 AI レビュー機能。
-4. **Phase 3（Milestone 2 連携）**: 有界自動修正ループ（最大2回）＋部材/部屋/階ロック保護＋3Dビューワー用データ同期との整合。
-5. **Phase 4（Milestone 3 以降）**: 施主の好みのセマンティック記憶＋評価スイート（Evals）による回帰テスト自動化。
+4. **Phase 3（Milestone 2 連携）**: 3D ビューワー用データ同期（`live-scene.json`）・立面/断面図・仕上表・数量表との AI 連携整合。
+5. **Phase 4（Milestone 3 以降）**: 施主の好みのセマンティック記憶＋性能計算（構造・省エネ・換気）向け Evals スイート拡充。

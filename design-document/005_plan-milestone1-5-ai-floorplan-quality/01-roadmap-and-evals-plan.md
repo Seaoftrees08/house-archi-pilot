@@ -59,9 +59,16 @@ flowchart TD
 | `ProjectDocument` | `design_brief: Option<DesignBrief>` | 1.5b | `#[serde(default, skip_serializing_if = "Option::is_none")]` | **後方互換あり**（旧 `.hap-savefile` は `None` で正常読込） |
 | `AiSettings`（`ai-settings.json`） | `reviewer_enabled: bool`, `reviewer_profile_id: Option<String>`, `reviewer_max_rounds: u8` | 1.5b | 各フィールド `#[serde(default = ...)]` | **後方互換あり**（旧 `ai-settings.json` は既定値 `false / None / 1` で読込） |
 
-### `SCHEMA_VERSION` 運用ポリシー
-- **バージョン番号**: 上記フィールドはいずれも省略可能な加法的拡張（旧データに対して非破壊）であるため、**`SCHEMA_VERSION` は `1` を維持**する（不要なマイグレーション破壊を避ける）。
-- **前方互換の制約（明記）**: `#[serde(deny_unknown_fields)]` の仕様上、`activities` や `design_brief` が非空・`Some` で保存された新 `.hap-savefile` を **旧バージョンのバイナリで開くこと（前方互換）はデシリアライズ失敗** となる。新フィールドが空・`None` のファイルは `skip_serializing_if` により出力されないため旧版でも開ける。リリースノート・`hap-storage` のエラーメッセージで「新しいバージョンで保存されたプロジェクトファイルのため、ソフトを更新してください」と明示案内する。
+### `SCHEMA_VERSION` 運用ポリシー（案 A：`SCHEMA_VERSION = 2` 昇格＋v1→v2 透過マイグレーション）
+- **バージョン番号引き上げ（Phase 1.5a-2 で `SCHEMA_VERSION = 2` へ更新）**:
+  - 既存の `crates/hap-storage/src/lib.rs:351` には `manifest.schema_version > SCHEMA_VERSION` を検知して `StorageError::UnsupportedSchemaVersion` を返す仕組みが既に存在する。
+  - `SCHEMA_VERSION` を `1` のまま維持すると、リリース済みの旧 v1 バイナリで `activities` や `design_brief` を含む新ファイルを開いた際にカスタム案内を出せず生の `serde_json` 未知フィールドエラーとなる。
+  - そのため Phase 1.5a-2（`activities` 追加時点）で **`SCHEMA_VERSION` を `1 → 2` へ引き上げ**、Phase 1.5b の `design_brief` も v2 スキーマ内の省略可能フィールド（`#[serde(default, skip_serializing_if = "Option::is_none")]`）として収容する。
+- **後方互換（v1 ファイル読込）**:
+  - `hap-storage` の `migrate_project_json(manifest.schema_version, &project_bytes)` で v1→v2 を透過マイグレーションする。
+  - ※ 実コード `crates/hap-storage/src/lib.rs:372-377` ではマイグレーション後に `document.schema_version != manifest.schema_version` を検証しているため、マイグレーション前に生 JSON の `schema_version == manifest.schema_version` を検証したうえで、マイグレーション時に `schema_version` を `SCHEMA_VERSION`（`2`）へ昇格する。
+- **前方互換（旧 v1 バイナリで v2 ファイルを開いた場合）**:
+  - 旧 v1 バイナリは `manifest.schema_version (2) > SCHEMA_VERSION (1)` を確実に検知し、`StorageError::UnsupportedSchemaVersion(2)` として「新しいバージョンで保存されたプロジェクトファイル」であることを明確に案内できる。
 
 ---
 

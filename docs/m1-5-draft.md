@@ -40,7 +40,7 @@
 - **AI の役割（考える・判断する）**：施主へのヒアリング、設計思想の優先順位判断、要件トレードオフの調整、矩形＋トポロジーレベルでの部屋・階段・接続意図の決定。
 - **Rust Core の役割（すべての決定論的処理）**：接道面・主採光面の算出、面積・マス数計算、ジオメトリ生成（ポリゴン・壁・耐力壁・階段/吹抜け・ドア隅寄せ配置・`OPEN-004` 自動回避・UUID）、整合性・法規・構造・プランニング品質の厳格検証、ラスタライズ ASCII フィードバック、定量 Evals。
 - **有界ループの統一（基本設計整合）**：各ステージの自動修正上限は **最大 2 回（初回＋リトライ 2 回＝計 3 試行、同一エラー 2 回連続で即打ち切り）** とし、`design-document/in-app-ai-architecture.md` §2 と整合させる。
-- **スキーマ互換性**：`ProjectDocument` および `AiChatMessageRecord` は `#[serde(deny_unknown_fields)]` であるため、新規フィールドには `#[serde(default, skip_serializing_if = "Option::is_none")]`（または `Vec::is_empty`）を付与して旧ファイル読込（後方互換）を保つ。前方互換（新ファイルを旧版で開く）は失敗する制約を踏まえ、`SCHEMA_VERSION` の扱い方針を詳細設計書へ明記する。
+- **スキーマ互換性**：`ProjectDocument` および `AiChatMessageRecord` は `#[serde(deny_unknown_fields)]` であるため、新規フィールド（`activities` / `design_brief`）追加時は `#[serde(default, skip_serializing_if = "...")]` を付与しつつ、`SCHEMA_VERSION` を `1 → 2` へ引き上げ、`hap-storage::migrate_project_json` で v1→v2 の透過マイグレーションを行う（旧ファイルは完全後方互換、既存 v1 バイナリで新ファイルを開くと既存の `StorageError::UnsupportedSchemaVersion` で確実にバージョン案内が出る）。
 
 ### 意図的にやらないこと（Non-Goals）
 - **Phase 1.5a での汎用逆コンパイラ（Document → Blueprint ラウンドトリップ）は実装しない**（手動微調整の上書き消失、および UUID 再発番によるロック／将来 Milestone 2 の仕上表・建具表参照破壊を防ぐため）。
