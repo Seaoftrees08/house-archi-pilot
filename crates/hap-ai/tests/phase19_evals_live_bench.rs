@@ -14,7 +14,8 @@ use std::time::Instant;
 
 use hap_ai::{
     AiOrchestrator, AiWorkflowState, CredentialStore, InMemoryCredentialStore, LlmProvider,
-    ProviderFactory, ProviderKind, ProviderProfile, execute_detached_ai, sanitize_secrets,
+    ProviderFactory, ProviderKind, ProviderProfile, ThinkingEffort, execute_detached_ai,
+    sanitize_secrets,
 };
 use hap_engine::{ChangeSource, PatchBatch, PatchEngine, PatchOp};
 use hap_model::fixtures::{empty_project, sample_two_story_house};
@@ -45,6 +46,7 @@ pub struct EvalCaseMetrics {
 pub struct EvalSuiteSummary {
     pub provider: String,
     pub model: String,
+    pub thinking_effort: String,
     pub total_cases: usize,
     pub passed_cases: usize,
     pub pass_rate_pct: f64,
@@ -243,6 +245,21 @@ fn empty_site_engine(w: i64, h: i64, road_edge_idx: usize) -> PatchEngine {
     engine
 }
 
+fn parse_thinking_effort(dotenv: &BTreeMap<String, String>) -> (ThinkingEffort, &'static str) {
+    let Some(raw) = resolve_env("HAP_EVAL_THINKING", dotenv) else {
+        return (ThinkingEffort::Medium, "medium");
+    };
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "low" => (ThinkingEffort::Low, "low"),
+        "medium" | "med" => (ThinkingEffort::Medium, "medium"),
+        "high" => (ThinkingEffort::High, "high"),
+        "xhigh" | "extra_high" | "extrahigh" | "extra-high" => (ThinkingEffort::ExtraHigh, "xhigh"),
+        other => {
+            panic!("unsupported HAP_EVAL_THINKING: {other} (valid: low | medium | high | xhigh)")
+        }
+    }
+}
+
 fn parse_case_filter(dotenv: &BTreeMap<String, String>) -> Option<BTreeSet<String>> {
     let raw = resolve_env("HAP_EVAL_CASES", dotenv)?;
     let set: BTreeSet<String> = raw
@@ -265,9 +282,10 @@ fn truncate_chars(input: &str, max_chars: usize) -> String {
 
 fn print_markdown_summary(summary: &EvalSuiteSummary) {
     println!(
-        "\n### Eval Summary (`{}` / `{}`): {}/{} ({:.1}%)",
+        "\n### Eval Summary (`{}` / `{}` / thinking=`{}`): {}/{} ({:.1}%)",
         summary.provider,
         summary.model,
+        summary.thinking_effort,
         summary.passed_cases,
         summary.total_cases,
         summary.pass_rate_pct
@@ -303,6 +321,7 @@ fn print_markdown_summary(summary: &EvalSuiteSummary) {
 async fn eval_l2_live_benchmark_8_cases() {
     let (dotenv, ws_root) = load_dotenv_map();
     let case_filter = parse_case_filter(&dotenv);
+    let (thinking_effort, thinking_label) = parse_thinking_effort(&dotenv);
     let (provider, provider_name, model_name, store) = build_live_provider(&dotenv, &ws_root);
     let secrets = store.all_secret_values();
 
@@ -415,7 +434,13 @@ async fn eval_l2_live_benchmark_8_cases() {
     for (id, mut engine, prompt, check_lock) in cases {
         let before_f1 = engine.document().building.floors[0].clone();
         let mut orch = AiOrchestrator::new(store.clone());
-        let input = orch.prepare_detached_run(&engine, &model_name, prompt);
+        let input = orch.prepare_detached_run_with_history_and_effort(
+            &engine,
+            &model_name,
+            prompt,
+            Vec::new(),
+            thinking_effort,
+        );
         let (_tx, rx) = tokio::sync::watch::channel(false);
         let t0 = Instant::now();
         let outcome = execute_detached_ai(&input, provider.as_ref(), rx).await;
@@ -498,6 +523,7 @@ async fn eval_l2_live_benchmark_8_cases() {
     let summary = EvalSuiteSummary {
         provider: provider_name,
         model: model_name,
+        thinking_effort: thinking_label.to_string(),
         total_cases: results.len(),
         passed_cases,
         pass_rate_pct: (passed_cases as f64 * 100.0) / results.len() as f64,

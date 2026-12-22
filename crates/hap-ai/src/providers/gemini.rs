@@ -61,6 +61,36 @@ fn validate_gemini_model_name(model_name: &str) -> Result<(), AiProviderError> {
     Ok(())
 }
 
+fn uses_gemini_thinking_level(model_name: &str) -> bool {
+    let lower = model_name.to_ascii_lowercase();
+    !(lower.starts_with("gemini-1.") || lower.starts_with("gemini-2."))
+}
+
+fn build_gemini_thinking_config(model_name: &str, effort: ThinkingEffort) -> Value {
+    if uses_gemini_thinking_level(model_name) {
+        let level = match effort {
+            ThinkingEffort::Low => "low",
+            ThinkingEffort::Medium => "medium",
+            ThinkingEffort::High => "high",
+            ThinkingEffort::ExtraHigh => "xhigh",
+        };
+        json!({
+            "thinkingLevel": level,
+            "includeThoughts": true
+        })
+    } else {
+        let budget: u64 = match effort {
+            ThinkingEffort::Low => 1024,
+            ThinkingEffort::Medium => 4096,
+            ThinkingEffort::High => 12288,
+            ThinkingEffort::ExtraHigh => 24576,
+        };
+        json!({
+            "thinkingBudget": budget
+        })
+    }
+}
+
 #[async_trait]
 impl LlmProvider for GeminiProvider {
     fn provider_id(&self) -> &str {
@@ -96,12 +126,8 @@ impl LlmProvider for GeminiProvider {
                 })
                 .collect();
 
-        let thinking_budget: u64 = match request.thinking_effort {
-            ThinkingEffort::Low => 1024,
-            ThinkingEffort::Medium => 4096,
-            ThinkingEffort::High => 12288,
-            ThinkingEffort::ExtraHigh => 24576,
-        };
+        let thinking_config =
+            build_gemini_thinking_config(&request.model_name, request.thinking_effort);
         let fn_decls: Vec<Value> = tool_definitions_for_mode(request.tool_mode)
             .into_iter()
             .map(|t| {
@@ -120,9 +146,7 @@ impl LlmProvider for GeminiProvider {
             },
             "contents": contents,
             "generationConfig": {
-                "thinkingConfig": {
-                    "thinkingBudget": thinking_budget
-                }
+                "thinkingConfig": thinking_config
             },
             "tools": [
                 {
@@ -152,7 +176,37 @@ impl LlmProvider for GeminiProvider {
             .map_err(|e| map_reqwest_error(e, &secrets, false))?;
 
         if status.as_u16() == 400
-            && (body_text.contains("thinkingConfig") || body_text.contains("thinkingBudget"))
+            && uses_gemini_thinking_level(&request.model_name)
+            && request.thinking_effort == ThinkingEffort::ExtraHigh
+            && (body_text.contains("thinkingLevel")
+                || body_text.contains("xhigh")
+                || body_text.contains("XHIGH"))
+        {
+            if let Some(level) =
+                payload.pointer_mut("/generationConfig/thinkingConfig/thinkingLevel")
+            {
+                *level = json!("high");
+            }
+            let retry_resp = self
+                .client
+                .post(&url)
+                .header("x-goog-api-key", &api_key)
+                .json(&payload)
+                .send()
+                .await
+                .map_err(|e| map_reqwest_error(e, &secrets, false))?;
+            status = retry_resp.status();
+            body_text = retry_resp
+                .text()
+                .await
+                .map_err(|e| map_reqwest_error(e, &secrets, false))?;
+        }
+
+        if status.as_u16() == 400
+            && (body_text.contains("thinkingConfig")
+                || body_text.contains("thinkingBudget")
+                || body_text.contains("thinkingLevel")
+                || body_text.contains("includeThoughts"))
             && let Some(obj) = payload.as_object_mut()
         {
             obj.remove("generationConfig");
@@ -275,5 +329,42 @@ impl LlmProvider for GeminiProvider {
             tool_calls,
             thinking_summary,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uses_thinking_level_for_gemini_3_4_and_helium() {
+        assert!(!uses_gemini_thinking_level("gemini-2.5-flash"));
+        assert!(!uses_gemini_thinking_level("gemini-2.5-pro"));
+        assert!(!uses_gemini_thinking_level("gemini-1.5-pro"));
+        assert!(uses_gemini_thinking_level("gemini-4-hydrogen"));
+        assert!(uses_gemini_thinking_level("gemini-3-flash-preview"));
+        assert!(uses_gemini_thinking_level("gemini-helium"));
+    }
+
+    #[test]
+    fn build_thinking_config_selects_level_or_budget() {
+        assert_eq!(
+            build_gemini_thinking_config("gemini-2.5-pro", ThinkingEffort::Medium),
+            json!({ "thinkingBudget": 4096 })
+        );
+        for (effort, expected) in [
+            (ThinkingEffort::Low, "low"),
+            (ThinkingEffort::Medium, "medium"),
+            (ThinkingEffort::High, "high"),
+            (ThinkingEffort::ExtraHigh, "xhigh"),
+        ] {
+            assert_eq!(
+                build_gemini_thinking_config("gemini-4-hydrogen", effort),
+                json!({
+                    "thinkingLevel": expected,
+                    "includeThoughts": true
+                })
+            );
+        }
     }
 }
