@@ -9,13 +9,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
+use async_trait::async_trait;
 use hap_ai::{
-    AiOrchestrator, AiWorkflowState, CredentialStore, InMemoryCredentialStore, LlmProvider,
-    ProviderFactory, ProviderKind, ProviderProfile, ThinkingEffort, execute_detached_ai,
-    sanitize_secrets,
+    AiOrchestrator, AiProviderError, AiWorkflowState, CredentialStore, InMemoryCredentialStore,
+    LlmProvider, LlmRequest, LlmResponse, ProviderFactory, ProviderKind, ProviderProfile,
+    ThinkingEffort, execute_detached_ai, sanitize_secrets,
 };
 use hap_engine::{ChangeSource, PatchBatch, PatchEngine, PatchOp};
 use hap_model::fixtures::{empty_project, sample_two_story_house};
@@ -25,6 +26,20 @@ use hap_validator::{
     validate_document,
 };
 use serde::Serialize;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EvalCallSpan {
+    pub seq: usize,
+    pub tool_mode: String,
+    pub attempt: u8,
+    pub wait_ms: u64,
+    pub api_ms: u64,
+    pub prompt_chars: usize,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub returned_tools: Vec<String>,
+    pub error: Option<String>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct EvalCaseMetrics {
@@ -39,6 +54,11 @@ pub struct EvalCaseMetrics {
     pub llm_calls: usize,
     pub retries: u8,
     pub latency_ms: u64,
+    pub api_ms: u64,
+    pub wait_ms: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub call_spans: Vec<EvalCallSpan>,
     pub diagnostics_summary: Option<String>,
 }
 
@@ -47,10 +67,123 @@ pub struct EvalSuiteSummary {
     pub provider: String,
     pub model: String,
     pub thinking_effort: String,
+    pub interval_secs: u64,
     pub total_cases: usize,
     pub passed_cases: usize,
     pub pass_rate_pct: f64,
     pub cases: Vec<EvalCaseMetrics>,
+}
+
+struct InstrumentedPacedProvider {
+    inner: Arc<dyn LlmProvider>,
+    min_interval: Duration,
+    secrets: Vec<String>,
+    last_started: tokio::sync::Mutex<Option<Instant>>,
+    spans: Mutex<Vec<EvalCallSpan>>,
+}
+
+impl InstrumentedPacedProvider {
+    fn new(inner: Arc<dyn LlmProvider>, min_interval: Duration, secrets: Vec<String>) -> Self {
+        Self {
+            inner,
+            min_interval,
+            secrets,
+            last_started: tokio::sync::Mutex::new(None),
+            spans: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn take_case_spans(&self) -> Vec<EvalCallSpan> {
+        let mut guard = self.spans.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *guard)
+    }
+}
+
+#[async_trait]
+impl LlmProvider for InstrumentedPacedProvider {
+    fn provider_id(&self) -> &str {
+        self.inner.provider_id()
+    }
+
+    fn is_local(&self) -> bool {
+        self.inner.is_local()
+    }
+
+    async fn generate(&self, request: LlmRequest) -> Result<LlmResponse, AiProviderError> {
+        let mut wait_ms: u64 = 0;
+        if !self.min_interval.is_zero() {
+            let mut last_guard = self.last_started.lock().await;
+            if let Some(prev) = *last_guard {
+                let elapsed = prev.elapsed();
+                if elapsed < self.min_interval {
+                    let sleep_dur = self.min_interval - elapsed;
+                    let wait_t0 = Instant::now();
+                    tokio::time::sleep(sleep_dur).await;
+                    wait_ms = wait_t0.elapsed().as_millis() as u64;
+                }
+            }
+            *last_guard = Some(Instant::now());
+            drop(last_guard);
+        }
+
+        let tool_mode = format!("{:?}", request.tool_mode);
+        let attempt = request.attempt;
+        let prompt_chars = request.system_instruction.len()
+            + request.user_prompt.len()
+            + request.context_json.len()
+            + request.feedback_diagnostics.as_deref().map_or(0, str::len);
+
+        let api_t0 = Instant::now();
+        let res = self.inner.generate(request).await;
+        let api_ms = api_t0.elapsed().as_millis() as u64;
+
+        let (input_tokens, output_tokens, returned_tools, error, out_label) = match &res {
+            Ok(resp) => {
+                let tools: Vec<String> = resp.tool_calls.iter().map(|t| t.name.clone()).collect();
+                let label = if tools.is_empty() {
+                    "text".to_string()
+                } else {
+                    tools.join(",")
+                };
+                (
+                    resp.token_usage.input_tokens,
+                    resp.token_usage.output_tokens,
+                    tools,
+                    None,
+                    label,
+                )
+            }
+            Err(err) => {
+                let safe = sanitize_secrets(&err.to_string(), &self.secrets);
+                let msg = truncate_chars(&safe, 200);
+                let label = format!("ERR: {}", compact_single_line(&msg, 48));
+                (0, 0, Vec::new(), Some(msg), label)
+            }
+        };
+
+        let seq = {
+            let mut guard = self.spans.lock().unwrap_or_else(|e| e.into_inner());
+            let next_seq = guard.len() + 1;
+            guard.push(EvalCallSpan {
+                seq: next_seq,
+                tool_mode: tool_mode.clone(),
+                attempt,
+                wait_ms,
+                api_ms,
+                prompt_chars,
+                input_tokens,
+                output_tokens,
+                returned_tools,
+                error,
+            });
+            next_seq
+        };
+
+        eprintln!(
+            "  [call #{seq}] mode={tool_mode} attempt={attempt} wait={wait_ms}ms api={api_ms}ms chars={prompt_chars} tok={input_tokens}/{output_tokens} out={out_label}"
+        );
+        res
+    }
 }
 
 fn workspace_root_dir() -> PathBuf {
@@ -260,6 +393,16 @@ fn parse_thinking_effort(dotenv: &BTreeMap<String, String>) -> (ThinkingEffort, 
     }
 }
 
+fn parse_interval_secs(dotenv: &BTreeMap<String, String>) -> u64 {
+    let Some(raw) = resolve_env("HAP_EVAL_INTERVAL_SECS", dotenv) else {
+        return 0;
+    };
+    let trimmed = raw.trim();
+    trimmed.parse::<u64>().unwrap_or_else(|_| {
+        panic!("invalid HAP_EVAL_INTERVAL_SECS: {raw} (expected non-negative integer seconds)")
+    })
+}
+
 fn parse_case_filter(dotenv: &BTreeMap<String, String>) -> Option<BTreeSet<String>> {
     let raw = resolve_env("HAP_EVAL_CASES", dotenv)?;
     let set: BTreeSet<String> = raw
@@ -295,25 +438,28 @@ fn compact_single_line(input: &str, max_chars: usize) -> String {
 
 fn print_markdown_summary(summary: &EvalSuiteSummary) {
     println!(
-        "\n### Eval Summary (`{}` / `{}` / thinking=`{}`): {}/{} ({:.1}%)",
+        "\n### Eval Summary (`{}` / `{}` / thinking=`{}` / interval=`{}s`): {}/{} ({:.1}%)",
         summary.provider,
         summary.model,
         summary.thinking_effort,
+        summary.interval_secs,
         summary.passed_cases,
         summary.total_cases,
         summary.pass_rate_pct
     );
     println!(
-        "| Case | Pass | Stop Reason | Void (m²) | Max Hall (%) | Unreach | Lock | Score | Calls | Retries | ms |"
+        "| Case | Pass | Stop Reason | Void (m²) | Max Hall (%) | Unreach | Lock | Score | Calls | Retries | ms | Api (ms) | Wait (ms) | Tok (in/out) |"
     );
-    println!("| :--- | :---: | :--- | ---: | ---: | ---: | :---: | ---: | ---: | ---: | ---: |");
+    println!(
+        "| :--- | :---: | :--- | ---: | ---: | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+    );
     for c in &summary.cases {
         let score = c
             .quality_score
             .map(|s| s.to_string())
             .unwrap_or_else(|| "-".to_string());
         println!(
-            "| {} | {} | `{}` | {:.2} | {:.1} | {} | {} | {} | {} | {} | {} |",
+            "| {} | {} | `{}` | {:.2} | {:.1} | {} | {} | {} | {} | {} | {} | {} | {} | {}/{} |",
             c.case_id,
             if c.passed { "PASS" } else { "FAIL" },
             compact_single_line(&c.stop_reason, 60),
@@ -324,7 +470,11 @@ fn print_markdown_summary(summary: &EvalSuiteSummary) {
             score,
             c.llm_calls,
             c.retries,
-            c.latency_ms
+            c.latency_ms,
+            c.api_ms,
+            c.wait_ms,
+            c.input_tokens,
+            c.output_tokens
         );
     }
 }
@@ -335,8 +485,14 @@ async fn eval_l2_live_benchmark_8_cases() {
     let (dotenv, ws_root) = load_dotenv_map();
     let case_filter = parse_case_filter(&dotenv);
     let (thinking_effort, thinking_label) = parse_thinking_effort(&dotenv);
+    let interval_secs = parse_interval_secs(&dotenv);
     let (provider, provider_name, model_name, store) = build_live_provider(&dotenv, &ws_root);
     let secrets = store.all_secret_values();
+    let paced_provider = InstrumentedPacedProvider::new(
+        provider,
+        Duration::from_secs(interval_secs),
+        secrets.clone(),
+    );
 
     // E-05 用: 1F ロック済み 2 階建て
     let mut e05_engine = PatchEngine::new(sample_two_story_house());
@@ -458,8 +614,13 @@ async fn eval_l2_live_benchmark_8_cases() {
         );
         let (_tx, rx) = tokio::sync::watch::channel(false);
         let t0 = Instant::now();
-        let outcome = execute_detached_ai(&input, provider.as_ref(), rx).await;
+        let outcome = execute_detached_ai(&input, &paced_provider, rx).await;
         let latency_ms = t0.elapsed().as_millis() as u64;
+        let call_spans = paced_provider.take_case_spans();
+        let api_ms: u64 = call_spans.iter().map(|s| s.api_ms).sum();
+        let wait_ms: u64 = call_spans.iter().map(|s| s.wait_ms).sum();
+        let input_tokens: u64 = call_spans.iter().map(|s| s.input_tokens).sum();
+        let output_tokens: u64 = call_spans.iter().map(|s| s.output_tokens).sum();
 
         let mut internal_void_m2: f64 = 0.0;
         let mut max_hallway_ratio_pct: f64 = 0.0;
@@ -521,20 +682,10 @@ async fn eval_l2_live_benchmark_8_cases() {
         };
 
         let stop_reason = sanitize_secrets(&outcome.trace.stop_reason, &secrets);
-        let llm_calls = outcome
-            .trace
-            .tool_calls
-            .iter()
-            .filter(|name| {
-                !matches!(
-                    name.as_str(),
-                    "get_site_constraints" | "get_floorplan_summary" | "get_locked_elements"
-                )
-            })
-            .count();
+        let llm_calls = call_spans.len();
         let retries = outcome.trace.retry_count;
         eprintln!(
-            "[eval {}/{}] {} -> {} (stop={}, calls={}, retries={}, {}ms)",
+            "[eval {}/{}] {} -> {} (stop={}, calls={}, retries={}, {}ms, api={}ms, wait={}ms, tok={}/{})",
             idx + 1,
             total_cases,
             id,
@@ -542,7 +693,11 @@ async fn eval_l2_live_benchmark_8_cases() {
             compact_single_line(&stop_reason, 48),
             llm_calls,
             retries,
-            latency_ms
+            latency_ms,
+            api_ms,
+            wait_ms,
+            input_tokens,
+            output_tokens
         );
 
         results.push(EvalCaseMetrics {
@@ -557,6 +712,11 @@ async fn eval_l2_live_benchmark_8_cases() {
             llm_calls,
             retries,
             latency_ms,
+            api_ms,
+            wait_ms,
+            input_tokens,
+            output_tokens,
+            call_spans,
             diagnostics_summary,
         });
     }
@@ -566,6 +726,7 @@ async fn eval_l2_live_benchmark_8_cases() {
         provider: provider_name,
         model: model_name,
         thinking_effort: thinking_label.to_string(),
+        interval_secs,
         total_cases: results.len(),
         passed_cases,
         pass_rate_pct: (passed_cases as f64 * 100.0) / results.len() as f64,
