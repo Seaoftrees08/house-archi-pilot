@@ -88,6 +88,21 @@
    - 出力は既存の `Vec<PatchOp>` となるため、**既存のロック保護・差分プレビュー・人間承認（`WaitingForApproval`）・Undo/Redo を 100% 維持**する。
    - `FloorplanSummary` にも Rust ラスタライズ済み ASCII グリッド俯瞰図＋面積比率サマリを追加する。
 
+### 方針 B'：事前固定ロードマップ廃止 ＆ VS Code / Antigravity 風アクティビティ・ストリーム UI
+現行の「最初に `plan_layout_steps` で 5〜6 ステップの固定ロードマップを立てて消化する方式」は、エラー修正や動的リトライが入ると計画とズレて破綻・肥大化しやすい。また現行 UI（`AiChatPanel.tsx`）は実行中のみの簡易文字列リスト（`string[]`）で、思考過程の展開や完了後の振り返りができない。
+
+- **動的イベント駆動への移行**：
+  - 新規間取り生成では事前固定の `plan_layout_steps` へ縛らず、各ステージ・ツール実行・エラー自動修正の進行を **構造化アクティビティイベント（`AiActivityItem`）** として 1 行ずつリアルタイム配信する。
+  - イベント構造：`kind`（`thinking` / `tool_call` / `validation` / `retry` / `compile` / `review`）、`summary`（薄い 1 行表示用）、`detail`（`>` クリック展開用：思考テキスト・計算結果・違反診断・ASCII グリッド等）、`duration_ms`、`badge`（例：`+12部屋 +24壁`）。
+  - 対応プロバイダ（Gemini `thought` / Anthropic `thinking` / OpenAI reasoning summary 等）の思考テキストも `thinking` イベントとして取得・表示する（未対応モデルはツール思考要約を表示）。
+- **VS Code / Antigravity 準拠の 1 行アクティビティ UI（`AiChatPanel.tsx`）**：
+  - 親サマリ行（例：`間取りを設計中... 54s v`）配下に、薄いミュート文字で実行ログが 1 行ずつリアルタイムに積み上がる：
+    - `Thought for 12s >`（クリックで思考過程を展開）
+    - `面積バジェットを計算 (1F: 10×8 / 2F: 8×7) >`
+    - `Blueprint 検証: PLAN-002 検知 → 自動修正 (1/2) >`
+    - `Blueprint コンパイル完了 +12部屋 +24壁 >`
+  - 完了後は親行を折りたたんでチャット履歴上に残し、必要なときだけ展開して思考・修正経緯を確認できる。Phase 1.5b のレビュー AI の壁打ちログも同じアクティビティ行へシームレスに統合する。
+
 ### 定量評価ベンチマーク（決定論的 Evals：1.5a 組み込み）
 `in-app-ai-architecture.md` §6 に基づき、代表的な施主ケース（6〜8 ケース：30 坪総二階・南道路、35 坪部分二階・北道路、狭小 25 坪、平屋、1F ロック＋2F 改修、矛盾要望等）を固定テスト入力として整備し、以下を自動集計できるようにする：
 1. Fail-Closed 通過率
@@ -134,7 +149,8 @@ Phase 1.5a の品質・速度を実測確認したうえで、人間の設計思
 
 | 論点 | 確定方針 |
 | :--- | :--- |
-| **実装フェーズ分割** | **Phase 1.5a**（安全装置正本化・プロファイル分離・3 ステージ＋非対称矩形 Blueprint・Evals）→ **Phase 1.5b**（`DesignBrief` 左サイドバー・レビュー AI）の 2 段階 |
+| **実装フェーズ分割** | **Phase 1.5a**（安全装置正本化・プロファイル分離・3 ステージ＋非対称矩形 Blueprint・アクティビティストリーム UI・Evals）→ **Phase 1.5b**（`DesignBrief` 左サイドバー・レビュー AI）の 2 段階 |
+| **進捗・思考可視化** | 事前固定 `plan_layout_steps` 廃止（新規生成）、VS Code / Antigravity 風の薄い 1 行アクティビティ・ストリーム＋`Thought for Xs >` 折りたたみ展開（完了後も履歴保持） |
 | **検証プロファイル** | 一括生成＝`PLAN-*` 全項目 `Error`（Fail-Closed）／ 部分修正＝幾何・構造・ロック `Error`、`PLAN-*` は非退行のみ `Error` |
 | **グリッド＆入力表現** | `building.module_grid.pitch_mm()` 連動＋`subdivision: 1 \| 2`（既定 1）。AI→Rust は矩形プリミティブ列＋トポロジー宣言、Rust→AI はラスタライズ ASCII グリッド |
 | **ロック共存・境界条件** | `scope`（`full_building` / `floor_only`）＋ロック要素グリッド予約（非グリッド座標ロック時は `propose_layout_patch` へフォールバック） |
