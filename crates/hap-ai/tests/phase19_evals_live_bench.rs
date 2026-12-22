@@ -1,17 +1,20 @@
 //! Evals 層 2: 手動／任意実行・実 LLM ベンチマーク（固定 8 ケース E-01〜E-08）。
 //!
-//! 実行例（PowerShell）:
-//!   $env:HAP_EVAL_PROVIDER = "openrouter" # or "gemini" / "openai" / "anthropic"
-//!   $env:HAP_EVAL_MODEL = "<model-id>"
-//!   $env:HAP_EVAL_API_KEY = "<api-key>" # 出力・ログには一切表示されません
-//!   cargo test -p hap-ai --test phase19_evals_live_bench -- --ignored --nocapture
+//! 実行方法:
+//!   1. `.env.local`（または環境変数）に `HAP_EVAL_PROVIDER` / `HAP_EVAL_MODEL` / `HAP_EVAL_API_KEY` を設定
+//!      （任意で `HAP_EVAL_CASES=E-01` のようにカンマ区切りで単発・部分実行が可能）
+//!   2. 以下のコマンドを実行（API キーは出力・ログには一切表示されません）:
+//!      cargo test -p hap-ai --test phase19_evals_live_bench -- --ignored --nocapture
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
 use hap_ai::{
-    AiOrchestrator, AiWorkflowState, InMemoryCredentialStore, LlmProvider, ProviderFactory,
-    ProviderKind, ProviderProfile, execute_detached_ai,
+    AiOrchestrator, AiWorkflowState, CredentialStore, InMemoryCredentialStore, LlmProvider,
+    ProviderFactory, ProviderKind, ProviderProfile, execute_detached_ai, sanitize_secrets,
 };
 use hap_engine::{ChangeSource, PatchBatch, PatchEngine, PatchOp};
 use hap_model::fixtures::{empty_project, sample_two_story_house};
@@ -35,6 +38,7 @@ pub struct EvalCaseMetrics {
     pub llm_calls: usize,
     pub retries: u8,
     pub latency_ms: u64,
+    pub diagnostics_summary: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -47,16 +51,135 @@ pub struct EvalSuiteSummary {
     pub cases: Vec<EvalCaseMetrics>,
 }
 
-fn build_live_provider() -> (
+fn workspace_root_dir() -> PathBuf {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    manifest_dir
+        .parent()
+        .and_then(Path::parent)
+        .unwrap_or(manifest_dir)
+        .to_path_buf()
+}
+
+/// `.git` ファイル（worktree）の `gitdir:` から親リポジトリルートを解決する。
+fn resolve_main_repo_root(ws_root: &Path) -> Option<PathBuf> {
+    let dot_git = ws_root.join(".git");
+    if !dot_git.is_file() {
+        return None;
+    }
+    let content = fs::read_to_string(dot_git).ok()?;
+    let gitdir_raw = content
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("gitdir:"))?
+        .trim();
+    let gitdir_path = if Path::new(gitdir_raw).is_absolute() {
+        PathBuf::from(gitdir_raw)
+    } else {
+        ws_root.join(gitdir_raw)
+    };
+    // `<main_repo>/.git/worktrees/<name>` -> `<main_repo>`
+    let commondir_file = gitdir_path.join("commondir");
+    if commondir_file.is_file()
+        && let Ok(rel) = fs::read_to_string(commondir_file)
+    {
+        let common = gitdir_path.join(rel.trim());
+        if let Some(parent) = common.parent()
+            && parent.is_dir()
+        {
+            return fs::canonicalize(parent)
+                .ok()
+                .or_else(|| Some(parent.to_path_buf()));
+        }
+    }
+    None
+}
+
+fn parse_dotenv_file(path: &Path, map: &mut BTreeMap<String, String>) {
+    let Ok(content) = fs::read_to_string(path) else {
+        return;
+    };
+    for raw_line in content.lines() {
+        let line = raw_line.trim().trim_start_matches('\u{feff}');
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        if key.is_empty() {
+            continue;
+        }
+        let mut val = v.trim();
+        if (val.starts_with('"') && val.ends_with('"') && val.len() >= 2)
+            || (val.starts_with('\'') && val.ends_with('\'') && val.len() >= 2)
+        {
+            val = &val[1..val.len() - 1];
+        }
+        map.entry(key.to_string())
+            .or_insert_with(|| val.to_string());
+    }
+}
+
+/// 探索順（優先度高い順）:
+/// 1) 現ワークスペースルートの `.env.local` -> `.env`
+/// 2) 親メインリポジトリルートの `.env.local` -> `.env`
+fn load_dotenv_map() -> (BTreeMap<String, String>, PathBuf) {
+    let ws_root = workspace_root_dir();
+    let mut map = BTreeMap::new();
+    let mut candidates = vec![ws_root.join(".env.local"), ws_root.join(".env")];
+    if let Some(main_root) = resolve_main_repo_root(&ws_root)
+        && main_root != ws_root
+    {
+        candidates.push(main_root.join(".env.local"));
+        candidates.push(main_root.join(".env"));
+    }
+    for path in candidates {
+        if path.is_file() {
+            parse_dotenv_file(&path, &mut map);
+        }
+    }
+    (map, ws_root)
+}
+
+fn resolve_env(key: &str, dotenv: &BTreeMap<String, String>) -> Option<String> {
+    if let Ok(val) = std::env::var(key)
+        && !val.trim().is_empty()
+    {
+        return Some(val);
+    }
+    dotenv.get(key).filter(|v| !v.trim().is_empty()).cloned()
+}
+
+fn build_live_provider(
+    dotenv: &BTreeMap<String, String>,
+    ws_root: &Path,
+) -> (
     Arc<dyn LlmProvider>,
     String,
     String,
     Arc<InMemoryCredentialStore>,
 ) {
+    let env_local_path = ws_root.join(".env.local");
     let provider_str =
-        std::env::var("HAP_EVAL_PROVIDER").unwrap_or_else(|_| "openrouter".to_string());
-    let model = std::env::var("HAP_EVAL_MODEL").expect("HAP_EVAL_MODEL is required");
-    let api_key = std::env::var("HAP_EVAL_API_KEY").expect("HAP_EVAL_API_KEY is required");
+        resolve_env("HAP_EVAL_PROVIDER", dotenv).unwrap_or_else(|| "openrouter".to_string());
+    let model = resolve_env("HAP_EVAL_MODEL", dotenv).unwrap_or_else(|| {
+        panic!(
+            "HAP_EVAL_MODEL is required. Set it in environment variables or {}",
+            env_local_path.display()
+        )
+    });
+    let api_key = resolve_env("HAP_EVAL_API_KEY", dotenv).unwrap_or_else(|| {
+        panic!(
+            "HAP_EVAL_API_KEY is required. Set it in environment variables or {}",
+            env_local_path.display()
+        )
+    });
+    if api_key.trim() == "your_api_key_here" {
+        panic!(
+            "HAP_EVAL_API_KEY is still placeholder 'your_api_key_here'. Edit {} with your real API key.",
+            env_local_path.display()
+        );
+    }
 
     let kind = match provider_str.to_ascii_lowercase().as_str() {
         "openrouter" => ProviderKind::OpenRouter,
@@ -120,10 +243,68 @@ fn empty_site_engine(w: i64, h: i64, road_edge_idx: usize) -> PatchEngine {
     engine
 }
 
+fn parse_case_filter(dotenv: &BTreeMap<String, String>) -> Option<BTreeSet<String>> {
+    let raw = resolve_env("HAP_EVAL_CASES", dotenv)?;
+    let set: BTreeSet<String> = raw
+        .split(',')
+        .map(|s| s.trim().to_ascii_uppercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if set.is_empty() { None } else { Some(set) }
+}
+
+fn truncate_chars(input: &str, max_chars: usize) -> String {
+    let mut chars = input.chars();
+    let out: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{out}...")
+    } else {
+        out
+    }
+}
+
+fn print_markdown_summary(summary: &EvalSuiteSummary) {
+    println!(
+        "\n### Eval Summary (`{}` / `{}`): {}/{} ({:.1}%)",
+        summary.provider,
+        summary.model,
+        summary.passed_cases,
+        summary.total_cases,
+        summary.pass_rate_pct
+    );
+    println!(
+        "| Case | Pass | Stop Reason | Void (m²) | Max Hall (%) | Unreach | Lock | Score | Calls | Retries | ms |"
+    );
+    println!("| :--- | :---: | :--- | ---: | ---: | ---: | :---: | ---: | ---: | ---: | ---: |");
+    for c in &summary.cases {
+        let score = c
+            .quality_score
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "-".to_string());
+        println!(
+            "| {} | {} | `{}` | {:.2} | {:.1} | {} | {} | {} | {} | {} | {} |",
+            c.case_id,
+            if c.passed { "PASS" } else { "FAIL" },
+            c.stop_reason,
+            c.internal_void_m2,
+            c.max_hallway_ratio_pct,
+            c.unreachable_rooms,
+            if c.lock_preserved { "OK" } else { "BROKEN" },
+            score,
+            c.llm_calls,
+            c.retries,
+            c.latency_ms
+        );
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires live BYOK provider credentials"]
 async fn eval_l2_live_benchmark_8_cases() {
-    let (provider, provider_name, model_name, store) = build_live_provider();
+    let (dotenv, ws_root) = load_dotenv_map();
+    let case_filter = parse_case_filter(&dotenv);
+    let (provider, provider_name, model_name, store) = build_live_provider(&dotenv, &ws_root);
+    let secrets = store.all_secret_values();
 
     // E-05 用: 1F ロック済み 2 階建て
     let mut e05_engine = PatchEngine::new(sample_two_story_house());
@@ -166,7 +347,7 @@ async fn eval_l2_live_benchmark_8_cases() {
         })
         .unwrap();
 
-    let cases: Vec<(&str, PatchEngine, &str, bool)> = vec![
+    let all_cases: Vec<(&str, PatchEngine, &str, bool)> = vec![
         (
             "E-01",
             empty_site_engine(14_000, 12_000, 0),
@@ -217,6 +398,19 @@ async fn eval_l2_live_benchmark_8_cases() {
         ),
     ];
 
+    let cases: Vec<_> = all_cases
+        .into_iter()
+        .filter(|(id, _, _, _)| {
+            case_filter
+                .as_ref()
+                .is_none_or(|f| f.contains(&id.to_ascii_uppercase()))
+        })
+        .collect();
+    assert!(
+        !cases.is_empty(),
+        "HAP_EVAL_CASES matched no benchmark cases (valid IDs: E-01..E-08)"
+    );
+
     let mut results = Vec::new();
     for (id, mut engine, prompt, check_lock) in cases {
         let before_f1 = engine.document().building.floors[0].clone();
@@ -232,43 +426,62 @@ async fn eval_l2_live_benchmark_8_cases() {
         let mut unreachable_rooms = 0;
         let mut quality_score = None;
         let mut lock_preserved = true;
+        let mut diagnostics_summary = None;
 
         let passed = match &outcome.next_state {
             AiWorkflowState::WaitingForApproval(p) => {
-                if engine
-                    .apply_with_profile(&p.batch, ValidationProfile::IncrementalPatch)
-                    .is_ok()
-                {
-                    if check_lock {
-                        lock_preserved = engine.document().building.floors[0] == before_f1;
+                match engine.apply_with_profile(&p.batch, ValidationProfile::IncrementalPatch) {
+                    Ok(_) => {
+                        if check_lock {
+                            lock_preserved = engine.document().building.floors[0] == before_f1;
+                        }
+                        let cfg = ValidationConfig {
+                            profile: ValidationProfile::BlueprintFull,
+                            ..ValidationConfig::default()
+                        };
+                        let metrics = analyze_plan_metrics(engine.document(), &cfg);
+                        for fm in metrics.floors.values() {
+                            internal_void_m2 += fm.internal_void_area_mm2 as f64 / 1_000_000.0;
+                            max_hallway_ratio_pct =
+                                max_hallway_ratio_pct.max(fm.hallway_ratio_pct_x100 as f64 / 100.0);
+                            unreachable_rooms += fm.unreachable_room_ids.len();
+                        }
+                        let rep = validate_document(engine.document(), &cfg);
+                        quality_score =
+                            Some(score_floorplan_quality(engine.document(), &rep).total);
+                        if !lock_preserved {
+                            diagnostics_summary = Some("lock violation detected".to_string());
+                        }
+                        lock_preserved
                     }
-                    let cfg = ValidationConfig {
-                        profile: ValidationProfile::BlueprintFull,
-                        ..ValidationConfig::default()
-                    };
-                    let metrics = analyze_plan_metrics(engine.document(), &cfg);
-                    for fm in metrics.floors.values() {
-                        internal_void_m2 += fm.internal_void_area_mm2 as f64 / 1_000_000.0;
-                        max_hallway_ratio_pct =
-                            max_hallway_ratio_pct.max(fm.hallway_ratio_pct_x100 as f64 / 100.0);
-                        unreachable_rooms += fm.unreachable_room_ids.len();
+                    Err(err) => {
+                        let safe = sanitize_secrets(&err.to_string(), &secrets);
+                        diagnostics_summary = Some(truncate_chars(&safe, 400));
+                        false
                     }
-                    let rep = validate_document(engine.document(), &cfg);
-                    quality_score = Some(score_floorplan_quality(engine.document(), &rep).total);
-                    lock_preserved
-                } else {
-                    false
                 }
             }
-            AiWorkflowState::Escalated { .. } if id == "E-06" => true,
-            AiWorkflowState::Idle if id == "E-06" || id == "E-08" => true,
+            AiWorkflowState::Escalated {
+                reason,
+                diagnostics,
+                ..
+            } => {
+                let raw = if diagnostics.is_empty() {
+                    reason.clone()
+                } else {
+                    format!("{reason} | {}", diagnostics.join(" / "))
+                };
+                diagnostics_summary = Some(truncate_chars(&sanitize_secrets(&raw, &secrets), 400));
+                id == "E-06"
+            }
+            AiWorkflowState::Idle => id == "E-06" || id == "E-08",
             _ => false,
         };
 
         results.push(EvalCaseMetrics {
             case_id: id.to_string(),
             passed,
-            stop_reason: outcome.trace.stop_reason,
+            stop_reason: sanitize_secrets(&outcome.trace.stop_reason, &secrets),
             internal_void_m2,
             max_hallway_ratio_pct,
             unreachable_rooms,
@@ -277,6 +490,7 @@ async fn eval_l2_live_benchmark_8_cases() {
             llm_calls: outcome.trace.tool_calls.len(),
             retries: outcome.trace.retry_count,
             latency_ms,
+            diagnostics_summary,
         });
     }
 
@@ -290,4 +504,5 @@ async fn eval_l2_live_benchmark_8_cases() {
         cases: results,
     };
     println!("{}", serde_json::to_string_pretty(&summary).unwrap());
+    print_markdown_summary(&summary);
 }
