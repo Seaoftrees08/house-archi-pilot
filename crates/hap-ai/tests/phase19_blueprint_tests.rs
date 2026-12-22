@@ -7,7 +7,7 @@ use hap_ai::{
     FloorVolumePlan, GridRect, InMemoryCredentialStore, LlmResponse, LlmToolCall, MockLlmProvider,
     RoomBudgetRequest, WindowStyle, ZoneRegion, ZoningPlan, calculate_area_budget,
     compile_floorplan_blueprint, derive_site_orientations, execute_detached_ai,
-    validate_zoning_plan,
+    validate_zoning_plan, validate_zoning_plan_with_locked_floors,
 };
 use hap_engine::{ChangeSource, PatchBatch, PatchEngine, PatchOp};
 use hap_model::fixtures::empty_project;
@@ -1515,5 +1515,110 @@ fn t_19b_18_floor_only_preserves_columns_and_ignores_untouched_locked_1f_preexis
         f2_after.columns.len(),
         f2_cols_before,
         "2F through-columns must be preserved on FloorOnly redesign"
+    );
+}
+
+#[test]
+fn t_19b_19_zoning_skips_underfloor_on_locked_floor_only() {
+    let doc = setup_doc(ModuleGrid::Shaku910 {}, 0.0, 0);
+    // 1F は所要室合計が 80 マス (10x8) を超えるよう設定、2F は 80 マス未満に収まる設定
+    let budget = calculate_area_budget(
+        &doc,
+        &CalculateAreaBudgetArgs {
+            target_floors: 2,
+            target_total_tsubo: Some(36.0),
+            subdivision: 1,
+            desired_rooms: vec![
+                RoomBudgetRequest {
+                    name: "LDK".to_string(),
+                    kind: RoomKind::Living,
+                    floor_index: 1,
+                    desired_tatami: 28.0,
+                },
+                RoomBudgetRequest {
+                    name: "主寝室".to_string(),
+                    kind: RoomKind::Bedroom,
+                    floor_index: 1,
+                    desired_tatami: 12.0,
+                },
+                RoomBudgetRequest {
+                    name: "洋室1".to_string(),
+                    kind: RoomKind::Bedroom,
+                    floor_index: 2,
+                    desired_tatami: 8.0,
+                },
+                RoomBudgetRequest {
+                    name: "洋室2".to_string(),
+                    kind: RoomKind::Bedroom,
+                    floor_index: 2,
+                    desired_tatami: 8.0,
+                },
+            ],
+        },
+        &bp_val_cfg(),
+    )
+    .unwrap();
+    assert!(
+        budget.floor_budgets[0].required_room_cells + budget.floor_budgets[0].stair_cells > 80,
+        "test fixture expects 1F core > 80 cells, got {:?}",
+        budget.floor_budgets[0]
+    );
+
+    let make_plan = |f2_cols: u16, f2_rows: u16| ZoningPlan {
+        entrance_side: CardinalSide::South,
+        daylight_rooms_side: CardinalSide::South,
+        stair_region: Some(ZoneRegion::Center),
+        wet_zone_region: ZoneRegion::NorthWest,
+        floor_volumes: vec![
+            FloorVolumePlan {
+                floor_index: 1,
+                cols: 10,
+                rows: 8,
+                is_partial_upper_floor: false,
+                hallway_hub_connected_rooms: vec![],
+            },
+            FloorVolumePlan {
+                floor_index: 2,
+                cols: f2_cols,
+                rows: f2_rows,
+                is_partial_upper_floor: false,
+                hallway_hub_connected_rooms: vec!["洋室1".to_string(), "洋室2".to_string()],
+            },
+        ],
+        acoustic_buffer_strategy: "階段緩衝".to_string(),
+        rationale: "ロック済み1Fテスト".to_string(),
+    };
+
+    // 1. 未ロック時は 1F 10x8=80 < core のため ZONING-UNDERFLOOR で拒否
+    let plan_10x8 = make_plan(10, 8);
+    let r_unlocked = validate_zoning_plan(&plan_10x8, &budget);
+    assert!(
+        r_unlocked.rule_ids.iter().any(|r| r == "ZONING-UNDERFLOOR"),
+        "unlocked 1F must still fail ZONING-UNDERFLOOR, got {:?}",
+        r_unlocked.rule_ids
+    );
+
+    // 2. 1F ロック済みなら既存外形 10x8 は通過する
+    let r_locked_ok = validate_zoning_plan_with_locked_floors(&plan_10x8, &budget, &[1]);
+    assert!(
+        r_locked_ok.is_ok(),
+        "locked 1F must skip ZONING-UNDERFLOOR, got {:?}",
+        r_locked_ok.errors
+    );
+
+    // 3. 未ロック 2F が面積不足なら引き続き ZONING-UNDERFLOOR で拒否
+    let r_f2_small = validate_zoning_plan_with_locked_floors(&make_plan(4, 4), &budget, &[1]);
+    assert!(
+        r_f2_small.rule_ids.iter().any(|r| r == "ZONING-UNDERFLOOR"),
+        "unlocked 2F must still fail ZONING-UNDERFLOOR, got {:?}",
+        r_f2_small.rule_ids
+    );
+
+    // 4. 2F がロック済み 1F (10x8) からはみ出せば引き続き ZONING-OVERHANG で拒否
+    let r_overhang = validate_zoning_plan_with_locked_floors(&make_plan(11, 8), &budget, &[1]);
+    assert!(
+        r_overhang.rule_ids.iter().any(|r| r == "ZONING-OVERHANG"),
+        "2F overhanging locked 1F must still fail ZONING-OVERHANG, got {:?}",
+        r_overhang.rule_ids
     );
 }

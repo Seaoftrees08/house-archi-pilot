@@ -79,6 +79,17 @@ pub fn validate_zoning_plan(
     plan: &ZoningPlan,
     budget: &AreaBudgetReport,
 ) -> ZoningValidationResult {
+    validate_zoning_plan_with_locked_floors(plan, budget, &[])
+}
+
+/// ロック済み（変更禁止）の階番号を指定して Stage 2 の `ZoningPlan` を検証する。
+/// ロック済み階は既存確定外形として扱い、新規所要室との面積不足（`ZONING-UNDERFLOOR`）のみ対象外とする。
+/// 上階のはみ出し（`ZONING-OVERHANG`）および未ロック階の `ZONING-UNDERFLOOR` は引き続き厳格にエラーとする。
+pub fn validate_zoning_plan_with_locked_floors(
+    plan: &ZoningPlan,
+    budget: &AreaBudgetReport,
+    locked_floor_indices: &[i32],
+) -> ZoningValidationResult {
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
     let mut rule_ids = Vec::new();
@@ -149,7 +160,7 @@ pub fn validate_zoning_plan(
         {
             let cap = vol.cols as usize * vol.rows as usize;
             let core = fb.required_room_cells + fb.stair_cells;
-            if cap < core {
+            if !locked_floor_indices.contains(&vol.floor_index) && cap < core {
                 rule_ids.push("ZONING-UNDERFLOOR".to_string());
                 errors.push(format!(
                     "{}F の外形面積 ({}x{}={cap}マス) が所要室合計 ({core}マス) 未満です。",

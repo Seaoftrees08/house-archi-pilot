@@ -1,40 +1,59 @@
 # Milestone 1.5 Phase 1.5a-1 実 LLM ベンチマーク記録
 
-層 2 実 LLM ベンチマーク（[phase19_evals_live_bench.rs](../crates/hap-ai/tests/phase19_evals_live_bench.rs)）の commit 別実行履歴です。
+層 2 実 LLM ベンチマーク（[phase19_evals_live_bench.rs](../crates/hap-ai/tests/phase19_evals_live_bench.rs)）の commit 別実行履歴です（書式: [benchmark-log-tenplate.md](./benchmark-log-tenplate.md)）。
 
 ## 比較サマリー
 
-| Run | Commit | Provider / Model | Thinking | Interval | Pass Rate | Total Time | 主な発見・対応 |
-| :---: | :--- | :--- | :---: | :---: | :---: | ---: | :--- |
-| 1 | `fab4174` | `gemini` / `gemini-helium` | `medium` | (未実装) | `1/8`* (実質 `0/8`) | 15m 29s | HTTP 503 ×6・120s timeout ×1・`STRUCT-003` 誤検知・`E-06` 誤 PASS を発見 → `4f2d21c` / `cc6dcb2` で修正 |
-| 2 | `404519c` | `gemini` / `gemini-4-hydrogen` | `medium` | `0s` | `5/8` (`62.5%`) | 12m 26s | HTTP 503/429 ゼロ。`ZONING-VOLUME` 部分二階誤拒否・`E-05` 旧経路落ち・120s timeout を発見 → `0f19835` で修正 |
-| 3 | `0f19835` | `gemini` / `gemini-helium` | `medium` | `0s` | `6/8` (`75.0%`) | 11m 53s | HTTP 503/429/timeout ゼロ。Stage 2/3 入力 tok -30〜40%。`PLAN-003` 個室付属 CL・`FloorOnly` 柱削除/1F 既存 `PLAN-003` を発見 → `2e2be1b` で修正 |
-| 4 | `2e2be1b` | `gemini` / `gemini-helium` | `medium` | `0s` (parallel) | **`7/8` (`87.5%`)** | **2m 51s** | **4.2 倍高速化**・HTTP 503/429/timeout ゼロ。`E-01`/`E-03`/`E-04` 一発合格（`E-03` Score 78, `E-04` Score 100）。`E-05` のみ Stage 2 `ZONING-UNDERFLOOR`（ロック済み 1F `10x8=80 < 84`）を発見 |
+| Run | Commit | Provider / Model | Thinking | Interval | Parallel | Pass Rate | Total Time | 主な発見・対応 |
+| :---: | :--- | :--- | :---: | :---: | :---: | :---: | ---: | :--- |
+| 1 | `fab4174` | `gemini` / `gemini-helium` | `medium` | (未実装) | `false` | `1/8`* (実質 `0/8`) | 15m 29s | HTTP 503 ×6・120s timeout ×1・`STRUCT-003` 誤検知・`E-06` 誤 PASS → `4f2d21c` / `cc6dcb2` で修正 |
+| 2 | `404519c` | `gemini` / `gemini-4-hydrogen` | `medium` | `0s` | `false` | `5/8` (`62.5%`) | 12m 26s | HTTP 503/429 ゼロ。`ZONING-VOLUME` 部分二階誤拒否・`E-05` 旧経路落ち・120s timeout → `0f19835` で修正 |
+| 3 | `0f19835` | `gemini` / `gemini-helium` | `medium` | `0s` | `false` | `6/8` (`75.0%`) | 11m 53s | HTTP 503/429/timeout ゼロ。Stage 2/3 入力 tok -30〜40%。`PLAN-003` 個室付属 CL・`FloorOnly` 柱削除/1F 既存 `PLAN-003` → `2e2be1b` で修正 |
+| 4 | `2e2be1b` | `gemini` / `gemini-helium` | `medium` | `0s` | `true` | **`7/8` (`87.5%`)** | **2m 51s** | **4.2 倍高速化**・HTTP 503/429/timeout ゼロ。`E-01`/`E-03`/`E-04` 一発合格。`E-05` Stage 2 `ZONING-UNDERFLOOR`（ロック済み 1F `10x8=80 < 84`）を発見 |
 
 ---
 
-## Run 1: `fab4174` — `gemini` / `gemini-helium` / `thinking=medium`
+## Run 1 (`fab4174`)
+### 条件
+- commit HEAD: `fab4174`
+- AI Model: `gemini/gemini-helium`
+- thinking_level: `medium`
+- interval_secs: `(未実装)`
+- parallel: `false`
+
+### 結果
 - 所要時間: **15m 29s**（`925.56s`）
-- 集計: 表記上 `1/8 (12.5%)`（※ `E-06` が HTTP 503 による誤 `PASS` のため実質 `0/8`）
+- 集計: 表記上 `1/8 (12.5%)`（※ `E-06` が HTTP 503 による誤 `PASS` のため実質 `0/8`、HTTP 503: 6 件 / タイムアウト: 1 件）
 
-| Case | 判定 | 終了理由 | Calls | Retries | Time (ms) | 主な診断 |
-| :--- | :---: | :--- | ---: | ---: | ---: | :--- |
-| E-01 | FAIL | `provider_error` | 4 | 2 | 307,216 | Stage 2 で `HTTP 503 UNAVAILABLE` |
-| E-02 | FAIL | `provider_error` | 3 | 0 | 797 | `HTTP 503 UNAVAILABLE` |
-| E-03 | FAIL | `provider_error` | 3 | 1 | 128,447 | `HTTP 503 UNAVAILABLE` |
-| E-04 | FAIL | `provider_error` | 4 | 1 | 352,109 | Stage 2 で 120s タイムアウト |
-| E-05 | FAIL | `provider_error` | 3 | 0 | 3,928 | `HTTP 503 UNAVAILABLE` |
-| E-06 | PASS※ | `provider_error` | 3 | 0 | 3,316 | `HTTP 503 UNAVAILABLE`（※誤 PASS） |
-| E-07 | FAIL | `retry_exhausted` | 6 | 2 | 128,495 | 1F 室内階段の `STRUCT-003` 誤検知 |
-| E-08 | FAIL | `provider_error` | 3 | 0 | 1,241 | `HTTP 503 UNAVAILABLE` |
+| Case | Pass | Stop Reason | Void (m²) | Max Hall (%) | Unreach | Lock | Score | Calls | Retries | ms | Api (ms) | Wait (ms) | Tok (in/out) |
+| :--- | :---: | :--- | ---: | ---: | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| E-01 | FAIL | `provider_error` | - | - | - | OK | - | 4 | 2 | 307216 | - | - | - |
+| E-02 | FAIL | `provider_error` | - | - | - | OK | - | 3 | 0 | 797 | - | - | - |
+| E-03 | FAIL | `provider_error` | - | - | - | OK | - | 3 | 1 | 128447 | - | - | - |
+| E-04 | FAIL | `provider_error` | - | - | - | OK | - | 4 | 1 | 352109 | - | - | - |
+| E-05 | FAIL | `provider_error` | - | - | - | OK | - | 3 | 0 | 3928 | - | - | - |
+| E-06 | PASS※ | `provider_error` | - | - | - | OK | - | 3 | 0 | 3316 | - | - | - |
+| E-07 | FAIL | `retry_exhausted` | - | - | - | OK | - | 6 | 2 | 128495 | - | - | - |
+| E-08 | FAIL | `provider_error` | - | - | - | OK | - | 3 | 0 | 1241 | - | - | - |
 
-※ 当時の `Calls` には静的コンテキスト読込 3 件を含みます（`cc6dcb2` で実 API 呼出数へ修正）。
+#### 主な診断・所見
+- `E-01`〜`E-06` / `E-08`: Google 側の `HTTP 503 UNAVAILABLE`（`E-04` は 120s タイムアウト）。`E-06` は誤 `PASS` 判定バグ（`4f2d21c` で修正）。
+- `E-07`: 1F 室内階段の `STRUCT-003` 誤検知（`4f2d21c` で修正）。
+- ※ 当時の `Calls` には静的コンテキスト読込 3 件を含み、`Api` / `Wait` / `Tok` 列は未計測（`cc6dcb2` で追加・実 API 呼出数へ修正）。
 
 ---
 
-## Run 2: `404519c` — `gemini` / `gemini-4-hydrogen` / `thinking=medium` / `interval=0s`
+## Run 2 (`404519c`)
+### 条件
+- commit HEAD: `404519c`
+- AI Model: `gemini/gemini-4-hydrogen`
+- thinking_level: `medium`
+- interval_secs: `0s`
+- parallel: `false`
+
+### 結果
 - 所要時間: **12m 26s**（`746.35s`）
-- 集計: **`5/8 (62.5%)`**（HTTP 503 / 429 は 0 件）
+- 集計: **`5/8 (62.5%)`**（HTTP 503 / 429: 0 件、タイムアウト: 1 件）
 
 | Case | Pass | Stop Reason | Void (m²) | Max Hall (%) | Unreach | Lock | Score | Calls | Retries | ms | Api (ms) | Wait (ms) | Tok (in/out) |
 | :--- | :---: | :--- | ---: | ---: | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -47,16 +66,24 @@
 | E-07 | PASS | `waiting_for_approval` | 4.97 | 11.1 | 5 | OK | 46 | 1 | 0 | 8545 | 8536 | 0 | 11841/466 |
 | E-08 | PASS | `waiting_for_approval` | 1.66 | 10.5 | 4 | OK | 40 | 1 | 0 | 16797 | 16796 | 0 | 12503/813 |
 
-主な診断:
-- `E-01`: Stage 3 が 120s タイムアウト
-- `E-02`: `ZONING-VOLUME`（2F `9x13` が `6x11` を超過）
-- `E-03`: `ZONING-VOLUME`（2F `7x10` が `7x9` を超過）
+#### 主な診断・所見
+- `E-01`: Stage 3 が 120s タイムアウト（`0f19835` で既定 180s へ延長）。
+- `E-02` / `E-03`: `ZONING-VOLUME` — 全体グリッドと各階上限を比較する誤拒否（2F `9x13 > 6x11`, `7x10 > 7x9`、`0f19835` で実占有スパン判定へ修正）。
+- `E-05`: Router が旧経路 `propose_layout_patch` を選択し `183.6s` / `15,173 out tok` を消費（`0f19835` で誘導改善）。
 
 ---
 
-## Run 3: `0f19835` — `gemini` / `gemini-helium` / `thinking=medium` / `interval=0s`
+## Run 3 (`0f19835`)
+### 条件
+- commit HEAD: `0f19835`
+- AI Model: `gemini/gemini-helium`
+- thinking_level: `medium`
+- interval_secs: `0s`
+- parallel: `false`
+
+### 結果
 - 所要時間: **11m 53s**（`711.44s`）
-- 集計: **`6/8 (75.0%)`**（HTTP 503 / 429 / タイムアウトはすべて 0 件）
+- 集計: **`6/8 (75.0%)`**（HTTP 503 / 429 / タイムアウト: 0 件）
 
 | Case | Pass | Stop Reason | Void (m²) | Max Hall (%) | Unreach | Lock | Score | Calls | Retries | ms | Api (ms) | Wait (ms) | Tok (in/out) |
 | :--- | :---: | :--- | ---: | ---: | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -69,15 +96,24 @@
 | E-07 | PASS | `waiting_for_approval` | 4.97 | 11.1 | 5 | OK | 51 | 1 | 0 | 9351 | 9341 | 0 | 11751/506 |
 | E-08 | PASS | `ask_user_questions` | 0.00 | 0.0 | 0 | OK | - | 1 | 0 | 8786 | 8786 | 0 | 12413/485 |
 
-主な診断:
-- `E-03`: `PLAN-003` — 2F 個室付属の `[子ども室1CL, 子ども室2CL]` が `Bedroom` 通過不可制限で孤立誤検知
-- `E-05`: `STRUCT-002`（×4）・`PLAN-003` — `FloorOnly` が既存 2F 通し柱を削除し、さらに未変更のロック済み 1F 既存 `PLAN-003` で失敗
+#### 主な診断・所見
+- `E-01` / `E-02`: `ZONING-VOLUME` 解消・タイムアウト延長により通過。Stage 2/3 入力トークンが前回比 -30〜40%。
+- `E-03`: `PLAN-003` — 2F 個室付属の `[子ども室1CL, 子ども室2CL]` が `Bedroom` 通過不可制限で孤立誤検知（`2e2be1b` で修正）。
+- `E-05`: `STRUCT-002`（×4）・`PLAN-003` — `FloorOnly` が既存 2F 通し柱を削除し、さらに未変更のロック済み 1F 既存 `PLAN-003` で失敗（`2e2be1b` で修正）。
 
 ---
 
-## Run 4: `2e2be1b` — `gemini` / `gemini-helium` / `thinking=medium` / `interval=0s` / `parallel=true`
+## Run 4 (`2e2be1b`)
+### 条件
+- commit HEAD: `2e2be1b`
+- AI Model: `gemini/gemini-helium`
+- thinking_level: `medium`
+- interval_secs: `0s`
+- parallel: `true`
+
+### 結果
 - 所要時間: **2m 51s**（`171.37s` — Run 3 の `11m 53s` 比 **4.2 倍高速化**）
-- 集計: **`7/8 (87.5%)`**（HTTP 503 / 429 / タイムアウトはすべて 0 件）
+- 集計: **`7/8 (87.5%)`**（HTTP 503 / 429 / タイムアウト: 0 件）
 
 | Case | Pass | Stop Reason | Void (m²) | Max Hall (%) | Unreach | Lock | Score | Calls | Retries | ms | Api (ms) | Wait (ms) | Tok (in/out) |
 | :--- | :---: | :--- | ---: | ---: | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -90,6 +126,6 @@
 | E-07 | PASS | `waiting_for_approval` | 4.97 | 11.1 | 5 | OK | 46 | 1 | 0 | 10633 | 10625 | 0 | 11751/521 |
 | E-08 | PASS | `ask_user_questions` | 0.00 | 0.0 | 0 | OK | - | 1 | 0 | 12512 | 12512 | 0 | 12413/556 |
 
-主な診断:
-- `E-03`: **`PLAN-003` 修正が一発で有効**（`retries=0`、`Score=78`、`62.9s`）。
-- `E-05`: `ZONING-UNDERFLOOR` — ロック済み 1F（`10x8=80` マス固定）に対して Stage 1 が所要室 `84` マスを算出したため、変更不能な 1F を Stage 2 検証が拒否して停止（プログラム側の境界バグ）。
+#### 主な診断・所見
+- `E-03`: `PLAN-003` 修正が一発で有効（`retries=0`、`Score=78`、`62.9s`）。
+- `E-05`: `ZONING-UNDERFLOOR` — ロック済み 1F（`10x8=80` マス固定）に対して Stage 1 が所要室 `84` マスを算出したため、変更不能な 1F を Stage 2 検証が拒否して停止（設計上の境界バグ）。

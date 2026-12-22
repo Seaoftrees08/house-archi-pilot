@@ -56,7 +56,7 @@ pub use vault::{
 };
 pub use zoning::{
     FloorVolumePlan, ZoneRegion, ZoningPlan, ZoningPlanSet, ZoningValidationResult,
-    validate_zoning_plan,
+    validate_zoning_plan, validate_zoning_plan_with_locked_floors,
 };
 
 /// 自動修正リトライ上限（初回 + リトライ 2 回 = 最大 3 回の LLM 呼び出し）。
@@ -2585,9 +2585,16 @@ async fn execute_three_stage_pipeline(
     };
 
     let existing_floors = build_existing_floors_grid_context(input.engine_snapshot.document());
-    let has_locked_floor = existing_floors
+    let locked_floor_indices: Vec<i32> = existing_floors
         .iter()
-        .any(|f| f.get("is_locked").and_then(serde_json::Value::as_bool) == Some(true));
+        .filter(|f| f.get("is_locked").and_then(serde_json::Value::as_bool) == Some(true))
+        .filter_map(|f| {
+            f.get("floor_index")
+                .and_then(serde_json::Value::as_i64)
+                .map(|i| i as i32)
+        })
+        .collect();
+    let has_locked_floor = !locked_floor_indices.is_empty();
     let budget_json = sanitize_secrets(
         &serde_json::json!({
             "area_budget": budget,
@@ -2723,7 +2730,8 @@ async fn execute_three_stage_pipeline(
             }
         };
 
-        let check = validate_zoning_plan(&parsed, &budget);
+        let check =
+            validate_zoning_plan_with_locked_floors(&parsed, &budget, &locked_floor_indices);
         if check.is_ok() {
             zoning_plan = Some(parsed);
             break;
