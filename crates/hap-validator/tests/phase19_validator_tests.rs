@@ -658,3 +658,76 @@ fn t_19v_15_default_profile_is_core_geometry_only_and_preserves_sample() {
         rep.diagnostics
     );
 }
+
+#[test]
+fn t_19v_16_struct003_interior_stair_and_sample_two_story_house() {
+    // 1. sample_two_story_house() は 1F 玄関・ホール内包階段と 2F 廊下隣接階段とも STRUCT-003 エラー 0 件であること
+    let sample = sample_two_story_house();
+    let sample_rep = validate_document(&sample, &blueprint_cfg());
+    let sample_s3_errs: Vec<_> = sample_rep
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule_id == "STRUCT-003" && d.severity == Severity::Error)
+        .collect();
+    assert!(
+        sample_s3_errs.is_empty(),
+        "expected no STRUCT-003 errors for sample_two_story_house, got {:?}",
+        sample_s3_errs
+    );
+
+    // 2. リビング内包階段（周囲開放）は通過し、全 4 辺を壁で囲うと Error になること
+    let make_interior_stair_doc = |boxed_in: bool| {
+        let mut f1 = make_floor(1, "1F");
+        let mut f2 = make_floor(2, "2F");
+        f1.rooms
+            .push(make_room("LDK", RoomKind::Living, rect(0, 0, 6, 6)));
+        f2.rooms
+            .push(make_room("階段吹抜", RoomKind::Void, rect(2, 2, 4, 3)));
+        f2.rooms
+            .push(make_room("2Fホール", RoomKind::Hallway, rect(0, 0, 6, 2)));
+        f1.stairs.push(Stair {
+            id: StairId::new_v4(),
+            kind: StairKind::Straight,
+            footprint: rect(2, 2, 4, 3),
+            width: Mm(910),
+            step_count: 14,
+            riser_height: Mm(207),
+            tread_depth: Mm(210),
+            from_floor: f1.id,
+            to_floor: f2.id,
+        });
+        if boxed_in {
+            f1.walls
+                .push(make_wall(2, 2, 4, 2, WallRole::InteriorPartition, false));
+            f1.walls
+                .push(make_wall(4, 2, 4, 3, WallRole::InteriorPartition, false));
+            f1.walls
+                .push(make_wall(4, 3, 2, 3, WallRole::InteriorPartition, false));
+            f1.walls
+                .push(make_wall(2, 3, 2, 2, WallRole::InteriorPartition, false));
+        }
+        let mut doc = base_single_floor_doc(f1);
+        doc.building.floors.push(f2);
+        doc
+    };
+
+    let open_rep = validate_document(&make_interior_stair_doc(false), &blueprint_cfg());
+    assert!(
+        !open_rep
+            .diagnostics
+            .iter()
+            .any(|d| d.rule_id == "STRUCT-003" && d.severity == Severity::Error),
+        "open interior stair should pass STRUCT-003, got {:?}",
+        open_rep.diagnostics
+    );
+
+    let boxed_rep = validate_document(&make_interior_stair_doc(true), &blueprint_cfg());
+    assert!(
+        boxed_rep
+            .diagnostics
+            .iter()
+            .any(|d| d.rule_id == "STRUCT-003" && d.severity == Severity::Error),
+        "boxed-in interior stair should fail STRUCT-003, got {:?}",
+        boxed_rep.diagnostics
+    );
+}

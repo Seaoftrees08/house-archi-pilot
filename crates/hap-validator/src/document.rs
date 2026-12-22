@@ -843,6 +843,52 @@ fn subtract_intervals(base: (f64, f64), subs: &[(f64, f64)]) -> Vec<(f64, f64)> 
     remaining
 }
 
+fn segment_polygon_covered_intervals(
+    sx: f64,
+    sy: f64,
+    ux: f64,
+    uy: f64,
+    lo: f64,
+    hi: f64,
+    poly: &[Point2],
+) -> Vec<(f64, f64)> {
+    let mut ts = vec![lo, hi];
+    for j in 0..poly.len() {
+        let r0 = poly[j];
+        let r1 = poly[(j + 1) % poly.len()];
+        let ex = (r1.x.0 - r0.x.0) as f64;
+        let ey = (r1.y.0 - r0.y.0) as f64;
+        let det = ux * ey - uy * ex;
+        if det.abs() <= 1e-9 {
+            continue;
+        }
+        let rx = r0.x.0 as f64 - sx;
+        let ry = r0.y.0 as f64 - sy;
+        let t = (rx * ey - ry * ex) / det;
+        let s = (rx * uy - ry * ux) / det;
+        if (-1e-6..=1.0 + 1e-6).contains(&s) && t > lo + 1e-3 && t < hi - 1e-3 {
+            ts.push(t);
+        }
+    }
+    ts.sort_by(|a, b| a.total_cmp(b));
+    ts.dedup_by(|a, b| (*a - *b).abs() <= 1e-3);
+
+    let mut covered = Vec::new();
+    for pair in ts.windows(2) {
+        let t0 = pair[0];
+        let t1 = pair[1];
+        if t1 - t0 <= 1e-3 {
+            continue;
+        }
+        let tm = 0.5 * (t0 + t1);
+        let pm = Point2::new((sx + ux * tm).round() as i64, (sy + uy * tm).round() as i64);
+        if point_in_polygon_inclusive(pm, poly) {
+            covered.push((t0, t1));
+        }
+    }
+    covered
+}
+
 fn has_stair_clearance(floor: &Floor, footprint: &[Point2]) -> bool {
     if !is_valid_simple_polygon(footprint) {
         return false;
@@ -850,75 +896,106 @@ fn has_stair_clearance(floor: &Floor, footprint: &[Point2]) -> bool {
     for i in 0..footprint.len() {
         let e0 = footprint[i];
         let e1 = footprint[(i + 1) % footprint.len()];
-        for room in &floor.rooms {
-            if room.is_void
-                || !matches!(
-                    room.kind,
-                    RoomKind::Hallway | RoomKind::Living | RoomKind::Entrance | RoomKind::Other
-                )
-                || !is_valid_simple_polygon(&room.polygon)
-            {
+        let edge_len = segment_length_mm(e0, e1);
+        if edge_len < 750.0 - 1e-3 {
+            continue;
+        }
+        let ux = (e1.x.0 - e0.x.0) as f64 / edge_len;
+        let uy = (e1.y.0 - e0.y.0) as f64 / edge_len;
+        let mx = 0.5 * (e0.x.0 + e1.x.0) as f64;
+        let my = 0.5 * (e0.y.0 + e1.y.0) as f64;
+        let (nx, ny) = [(-uy, ux), (uy, -ux)]
+            .into_iter()
+            .find(|&(cx, cy)| {
+                let probe = Point2::new(
+                    (mx + cx * 10.0).round() as i64,
+                    (my + cy * 10.0).round() as i64,
+                );
+                !point_in_polygon_inclusive(probe, footprint)
+            })
+            .unwrap_or((0.0, 0.0));
+        if nx == 0.0 && ny == 0.0 {
+            continue;
+        }
+
+        // 壁による閉塞区間を収集し、ドア開口は開放区間として差し引く
+        let mut blocked: Vec<(f64, f64)> = Vec::new();
+        for wall in &floor.walls {
+            let Some((w_lo, w_hi)) = project_interval_on_edge(e0, e1, wall.start, wall.end) else {
+                continue;
+            };
+            if w_hi <= w_lo + 1e-3 {
                 continue;
             }
-            for j in 0..room.polygon.len() {
-                let r0 = room.polygon[j];
-                let r1 = room.polygon[(j + 1) % room.polygon.len()];
-                let Some((o_lo, o_hi)) = project_interval_on_edge(e0, e1, r0, r1) else {
-                    continue;
-                };
-                if o_hi - o_lo < 750.0 - 1e-3 {
-                    continue;
-                }
-                // 壁による閉塞区間を収集し、ドア開口は開放区間として差し引く
-                let mut blocked: Vec<(f64, f64)> = Vec::new();
-                for wall in &floor.walls {
-                    let Some(w_iv) = project_interval_on_edge(e0, e1, wall.start, wall.end) else {
-                        continue;
-                    };
-                    let w_lo = w_iv.0.max(o_lo);
-                    let w_hi = w_iv.1.min(o_hi);
-                    if w_hi <= w_lo + 1e-3 {
+            let mut door_cuts = Vec::new();
+            let w_len = segment_length_mm(wall.start, wall.end);
+            if w_len > 1.0 {
+                let wux = (wall.end.x.0 - wall.start.x.0) as f64 / w_len;
+                let wuy = (wall.end.y.0 - wall.start.y.0) as f64 / w_len;
+                for op in &floor.openings {
+                    if op.wall_id != wall.id
+                        || !matches!(
+                            op.kind,
+                            OpeningKind::HingedDoor
+                                | OpeningKind::SlidingDoor
+                                | OpeningKind::DoubleDoor
+                        )
+                    {
                         continue;
                     }
-                    let mut door_cuts = Vec::new();
-                    let w_len = segment_length_mm(wall.start, wall.end);
-                    if w_len > 1.0 {
-                        let ux = (wall.end.x.0 - wall.start.x.0) as f64 / w_len;
-                        let uy = (wall.end.y.0 - wall.start.y.0) as f64 / w_len;
-                        for op in &floor.openings {
-                            if op.wall_id != wall.id
-                                || !matches!(
-                                    op.kind,
-                                    OpeningKind::HingedDoor
-                                        | OpeningKind::SlidingDoor
-                                        | OpeningKind::DoubleDoor
-                                )
-                            {
-                                continue;
-                            }
-                            let t0 = op.offset_from_start.0 as f64;
-                            let t1 = (op.offset_from_start.0 + op.width.0) as f64;
-                            let o_start = Point2::new(
-                                (wall.start.x.0 as f64 + ux * t0).round() as i64,
-                                (wall.start.y.0 as f64 + uy * t0).round() as i64,
-                            );
-                            let o_end = Point2::new(
-                                (wall.start.x.0 as f64 + ux * t1).round() as i64,
-                                (wall.start.y.0 as f64 + uy * t1).round() as i64,
-                            );
-                            if opening_overlaps_edge(wall, op, e0, e1, 1.0)
-                                && let Some(d_iv) = project_interval_on_edge(e0, e1, o_start, o_end)
-                            {
-                                door_cuts.push(d_iv);
-                            }
-                        }
+                    let t0 = op.offset_from_start.0 as f64;
+                    let t1 = (op.offset_from_start.0 + op.width.0) as f64;
+                    let o_start = Point2::new(
+                        (wall.start.x.0 as f64 + wux * t0).round() as i64,
+                        (wall.start.y.0 as f64 + wuy * t0).round() as i64,
+                    );
+                    let o_end = Point2::new(
+                        (wall.start.x.0 as f64 + wux * t1).round() as i64,
+                        (wall.start.y.0 as f64 + wuy * t1).round() as i64,
+                    );
+                    if opening_overlaps_edge(wall, op, e0, e1, 1.0)
+                        && let Some(d_iv) = project_interval_on_edge(e0, e1, o_start, o_end)
+                    {
+                        door_cuts.push(d_iv);
                     }
-                    blocked.extend(subtract_intervals((w_lo, w_hi), &door_cuts));
                 }
-                let open_ivs = subtract_intervals((o_lo, o_hi), &merge_intervals(blocked));
-                if open_ivs.iter().any(|(lo, hi)| hi - lo >= 750.0 - 1e-3) {
-                    return true;
+            }
+            blocked.extend(subtract_intervals((w_lo, w_hi), &door_cuts));
+        }
+
+        let open_ivs = subtract_intervals((0.0, edge_len), &merge_intervals(blocked));
+        let sx = e0.x.0 as f64 + nx * 10.0;
+        let sy = e0.y.0 as f64 + ny * 10.0;
+        for (lo, hi) in open_ivs {
+            if hi - lo < 750.0 - 1e-3 {
+                continue;
+            }
+            let mut passable_covered = Vec::new();
+            for room in &floor.rooms {
+                if room.is_void
+                    || !matches!(
+                        room.kind,
+                        RoomKind::Hallway | RoomKind::Living | RoomKind::Entrance | RoomKind::Other
+                    )
+                    || !is_valid_simple_polygon(&room.polygon)
+                {
+                    continue;
                 }
+                passable_covered.extend(segment_polygon_covered_intervals(
+                    sx,
+                    sy,
+                    ux,
+                    uy,
+                    lo,
+                    hi,
+                    &room.polygon,
+                ));
+            }
+            if merge_intervals(passable_covered)
+                .iter()
+                .any(|(clo, chi)| chi - clo >= 750.0 - 1e-3)
+            {
+                return true;
             }
         }
     }

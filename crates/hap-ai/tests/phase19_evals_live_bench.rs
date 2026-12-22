@@ -280,6 +280,19 @@ fn truncate_chars(input: &str, max_chars: usize) -> String {
     }
 }
 
+fn compact_single_line(input: &str, max_chars: usize) -> String {
+    let cleaned: String = input
+        .chars()
+        .map(|c| match c {
+            '\r' | '\n' | '\t' => ' ',
+            '|' => '/',
+            _ => c,
+        })
+        .collect();
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    truncate_chars(&collapsed, max_chars)
+}
+
 fn print_markdown_summary(summary: &EvalSuiteSummary) {
     println!(
         "\n### Eval Summary (`{}` / `{}` / thinking=`{}`): {}/{} ({:.1}%)",
@@ -303,7 +316,7 @@ fn print_markdown_summary(summary: &EvalSuiteSummary) {
             "| {} | {} | `{}` | {:.2} | {:.1} | {} | {} | {} | {} | {} | {} |",
             c.case_id,
             if c.passed { "PASS" } else { "FAIL" },
-            c.stop_reason,
+            compact_single_line(&c.stop_reason, 60),
             c.internal_void_m2,
             c.max_hallway_ratio_pct,
             c.unreachable_rooms,
@@ -430,8 +443,10 @@ async fn eval_l2_live_benchmark_8_cases() {
         "HAP_EVAL_CASES matched no benchmark cases (valid IDs: E-01..E-08)"
     );
 
+    let total_cases = cases.len();
     let mut results = Vec::new();
-    for (id, mut engine, prompt, check_lock) in cases {
+    for (idx, (id, mut engine, prompt, check_lock)) in cases.into_iter().enumerate() {
+        eprintln!("[eval {}/{}] {} running ...", idx + 1, total_cases, id);
         let before_f1 = engine.document().building.floors[0].clone();
         let mut orch = AiOrchestrator::new(store.clone());
         let input = orch.prepare_detached_run_with_history_and_effort(
@@ -497,23 +512,50 @@ async fn eval_l2_live_benchmark_8_cases() {
                     format!("{reason} | {}", diagnostics.join(" / "))
                 };
                 diagnostics_summary = Some(truncate_chars(&sanitize_secrets(&raw, &secrets), 400));
-                id == "E-06"
+                let is_provider_err = outcome.trace.stop_reason.starts_with("provider_error")
+                    || outcome.trace.stop_reason == "cancelled_by_user";
+                id == "E-06" && !is_provider_err
             }
             AiWorkflowState::Idle => id == "E-06" || id == "E-08",
             _ => false,
         };
 
+        let stop_reason = sanitize_secrets(&outcome.trace.stop_reason, &secrets);
+        let llm_calls = outcome
+            .trace
+            .tool_calls
+            .iter()
+            .filter(|name| {
+                !matches!(
+                    name.as_str(),
+                    "get_site_constraints" | "get_floorplan_summary" | "get_locked_elements"
+                )
+            })
+            .count();
+        let retries = outcome.trace.retry_count;
+        eprintln!(
+            "[eval {}/{}] {} -> {} (stop={}, calls={}, retries={}, {}ms)",
+            idx + 1,
+            total_cases,
+            id,
+            if passed { "PASS" } else { "FAIL" },
+            compact_single_line(&stop_reason, 48),
+            llm_calls,
+            retries,
+            latency_ms
+        );
+
         results.push(EvalCaseMetrics {
             case_id: id.to_string(),
             passed,
-            stop_reason: sanitize_secrets(&outcome.trace.stop_reason, &secrets),
+            stop_reason,
             internal_void_m2,
             max_hallway_ratio_pct,
             unreachable_rooms,
             lock_preserved,
             quality_score,
-            llm_calls: outcome.trace.tool_calls.len(),
-            retries: outcome.trace.retry_count,
+            llm_calls,
+            retries,
             latency_ms,
             diagnostics_summary,
         });
