@@ -49,7 +49,7 @@ pub struct LlmToolCall {
 - `LlmResponse` へ `#[serde(default)] pub tool_calls: Vec<LlmToolCall>` および `#[serde(default)] pub thinking_summary: Option<String>` を追加する（既存 `raw_tool_json` / `raw_questions_json` / `raw_plan_json` は既存テスト後方互換のため `tool_calls` 空時のフォールバックとして 1.5a-1 中のみ残し、`raw_plan_json` は 1.5a-2 で廃止する）。
 - **全 5 プロバイダ実装方針**:
   - `anthropic.rs` / `gemini.rs` / `openai_compat.rs`: `req.tool_mode` に応じた許可ツール定義のみを `tools` 配列へ動的注入し、返却された tool_use / functionCall を `LlmResponse.tool_calls` へ格納する。
-  - `agy.rs` / `cli.rs`（テキスト JSON 契約）: プロンプトへ `tool_mode` で許可されたツール名と `{"tool": "<name>", "arguments": {...}}` エンベロープ仕様を注入し、共通パーサで `LlmToolCall` へ正規化する（従来の直接 `{"patches": ...}` 形式も後方互換デコード）。
+  - `agy.rs` / `cli.rs`（テキスト JSON 契約）: プロンプトへ `tool_mode` で許可されたツール名と `{"tool": "<name>", "args": {...}}` エンベロープ仕様を注入し、共通パーサで `LlmToolCall` へ正規化する（`"args"` / `"arguments"` の両方および従来の直接 `{"patches": ...}` 形式を後方互換デコード）。
 
 ### 1.5.2 経路ルーティングと Rust 主導ステートマシン
 1. **初回ターン（`AiToolMode::DesignRouter`）**:

@@ -89,7 +89,7 @@ pub struct AiActivityItem {
 ### 2.1 データモデル（`crates/hap-model/src/document.rs`）
 
 ```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum DesignPrincipleAxis {
     ZoningAcoustics,    // 1. 暮らしの役割・音でエリア分け
@@ -226,6 +226,7 @@ pub struct FloorplanReviewReport {
      1. 対象セッションが `AiWorkflowState::WaitingForApproval(pending)` かつ現在バックグラウンド実行中でないこと（二重実行防止）。
      2. `ai_settings.reviewer_profile_id` が有効な登録済みプロファイルを指していること。
      3. `pending.base_revision == self.engine.document().revision` であること（古い提案へのレビュー実行を防止）。
+     4. `pending.batch.operations` に間取り変更パッチが含まれていること（`PatchOp::UpdateDesignBrief` 単独提案は対象外として拒否し、UI 側も `UpdateDesignBrief` 単独カードではレビューボタンを非表示とする）。
    - **キャンセル統合**: レビュー実行中は対象セッションの既存キャンセルチャンネル（`cancel_ai_prompt(session_id)`）へ登録し、ユーザーがいつでも中断可能とする（中断時は直前の `pending` 提案を破壊せず `WaitingForApproval` へ復帰）。
    - **オプション（自動壁打ち ON）**: 設定画面で `reviewer_enabled = true` にした場合、Blueprint コンパイルが `ValidationProfile::BlueprintFull` を 100% 通過した直後に最大 `reviewer_max_rounds`（1〜2 ラウンド）の壁打ちを自動実行する。
 2. **Rust 先行＆Read-Only 制約**:
@@ -240,14 +241,16 @@ pub struct FloorplanReviewReport {
    - `AiSettingsModal.tsx` に「レビュー AI（客観レビュー）」設定欄（プロファイル選択プルダウン、自動レビュー ON/OFF、最大ラウンド数 1〜2）を追加。
    - レビュー実行と指摘内容は Phase 1.5a-2 の `AiActivityItem`（`kind: Review`）としてチャット画面に表示する。
 
-### 3.4 `PlanQualityScore` 型定義と `ViewModel` 契約（Rust / TypeScript 共通）
-左サイドバー「設計方針」パネルへの軸別適合スコア表示およびレビュー退行判定で共有する型を `hap-validator`（`hap-model` の `DesignPrincipleAxis` を参照）および `hap-app-api`（`ViewModel`）へ定義する：
+### 3.4 `PlanQualityScore` 型定義と `ViewModel` 契約（段階拡張：1.5a-1 → 1.5b）
+- **Phase 1.5a-1（`hap-model` 変更なし）**: `crates/hap-validator/src/plan_quality.rs` では `total: u8` および `deductions: Vec<PlanQualityDeduction>`（`rule_id`, `points`, `reason` のみ、`axis` なし）を先行実装して 2 層 Evals で使用する。
+- **Phase 1.5b（`DesignPrincipleAxis` 導入後）**: `axis` / `axis_scores` フィールドを `#[serde(default, skip_serializing_if = ...)]` で非破壊追加し、左サイドバー「設計方針」パネルへの軸別適合スコア表示およびレビュー退行判定に利用する：
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlanQualityDeduction {
     pub rule_id: String,
+    /// Phase 1.5b で追加（1.5a-1 時点では未定義）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub axis: Option<DesignPrincipleAxis>,
     pub points: u8,
@@ -258,6 +261,8 @@ pub struct PlanQualityDeduction {
 #[serde(deny_unknown_fields)]
 pub struct PlanQualityScore {
     pub total: u8, // 0..=100
+    /// Phase 1.5b で追加（1.5a-1 時点では未定義）
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub axis_scores: BTreeMap<DesignPrincipleAxis, u8>,
     pub deductions: Vec<PlanQualityDeduction>,
 }

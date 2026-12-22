@@ -177,7 +177,7 @@ pub fn analyze_plan_metrics(doc: &ProjectDocument, config: &ValidationConfig) ->
 
 ## 5. `PlanQualityScore`（決定論的品質スコアラー）
 
-`crates/hap-validator/src/plan_quality.rs` に、検証済みドキュメントに対する純粋関数 `score_floorplan_quality(doc, report) -> PlanQualityScore` を設ける（型定義は [04 §3.4](./04-activity-ui-design-brief-and-reviewer-ai.md) 参照、`ViewModel` 契約と完全統一）。
+`crates/hap-validator/src/plan_quality.rs` に、検証済みドキュメントに対する純粋関数 `score_floorplan_quality(doc, report) -> PlanQualityScore` を設ける（段階導入仕様：Phase 1.5a-1 では `hap-model` 変更を避けるため `total: u8` と `deductions`〔`axis` なし〕のみで実装し、Phase 1.5b で `DesignPrincipleAxis` 導入に合わせて `axis` / `axis_scores` を非破壊追加する。型定義は [04 §3.4](./04-activity-ui-design-brief-and-reviewer-ai.md) 参照）。
 
 - **1.5a-1 での用途**: 2 層 Evals の客観比較指標（100 点満点からの減点方式）。
 - **1.5b での用途**: レビュー AI の修正前後で「品質が退行していないか」を判定するベストスナップショット比較基準、および左サイドバー「設計方針」パネルへの軸別適合スコア表示（`doc.design_brief` 連動）。
