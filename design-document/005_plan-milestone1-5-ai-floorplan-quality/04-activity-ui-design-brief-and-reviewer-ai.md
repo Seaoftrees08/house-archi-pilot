@@ -1,0 +1,241 @@
+# 04. アクティビティ UI・設計方針パネル（`DesignBrief`）・別 AI レビュー詳細設計（Phase 1.5a-2 / 1.5b）
+
+本書は、Phase 1.5a-1 の品質コア基盤の上に積み上げる **Phase 1.5a-2（VS Code / Antigravity 風アクティビティ UI 刷新）** および **Phase 1.5b（左サイドバー設計方針 `DesignBrief` ＋ 別 AI レビュー機能）** のデータモデル・IPC 契約・UI 仕様・検証計画を定める。
+
+---
+
+## 1. Phase 1.5a-2：構造化アクティビティ UI ＆ 旧 `plan_layout_steps` 完全整理
+
+### 1.1 データモデル（`crates/hap-model/src/document.rs`）
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum AiActivityKind {
+    Thinking,
+    ToolCall,
+    Validation,
+    Retry,
+    Compile,
+    Review,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum AiActivityStatus {
+    Running,
+    Completed,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AiActivityItem {
+    pub id: String,
+    pub kind: AiActivityKind,
+    pub status: AiActivityStatus,
+    /// 薄いミュート文字の 1 行表示用サマリ（例: "Thought for 7s", "面積バジェットを計算 (1F: 10x8)"）。
+    pub summary: String,
+    /// `>` クリックで展開する詳細テキスト（思考要約・計算結果・違反診断・ASCII グリッド等）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// 差分・成果バッジ（例: "+12部屋 +24壁", "0エラー"）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge: Option<String>,
+}
+```
+
+#### `AiChatMessageRecord` 拡張と永続化ガード（必須制約）
+- `AiChatMessageRecord` に以下を追加する：
+  ```rust
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub activities: Vec<AiActivityItem>,
+  ```
+- **永続化サニタイズ＆サイズ上限（Rust Core で強制）**：
+  - `AiChatMessageRecord` へ格納・`.hap-savefile` へ保存する前に、すべての `summary` / `detail` / `badge` へ `sanitize_secrets(..., &secrets)` を必須適用する（API キー・トークン混入ゼロ保証）。
+  - セーブファイル肥大化を防ぐため、`detail` は **1 アイテムあたり最大 2,000 文字**、1 メッセージあたり `activities` は **最大 32 件** で安全にトリミングする（UTF-8 文字境界を壊さない `chars().take(...)`）。
+
+### 1.2 イベント契約と非ストリーミング先行方針（後追い SSE 拡張点）
+- `DomainEvent::AiActivityUpdated { session_id: String, run_id: String, item: AiActivityItem }` を `hap-app-api` / `hap-tauri`（`hap://domain-event`）へ追加する（既存の `AiProgress` を置換または内部統合）。
+- **1.5a-2 初期スコープ（非ストリーミング先行）**:
+  - LLM リクエスト開始時に `kind: Thinking, status: Running, summary: "Thinking"` を発行し、フロントエンド側でリアルタイムに経過秒数をカウントアップ（`Thinking for Xs`）する。
+  - 応答受信時にプロバイダが返した思考要約（またはツール思考理由）を `sanitize_secrets` 済みで `detail` へ格納し、`status: Completed, summary: "Thought for Xs", duration_ms: Some(...)` を発行して自動折りたたみへ遷移させる。
+  - 全プロバイダの SSE 逐次文字ストリーミング（思考中のライブテキスト流れ込み表示）は **後追い拡張** とし、`AiActivityUpdated` の同一 `id` に対する `detail` 追記で UI 側を無改修のまま対応できる契約にしておく。
+
+### 1.3 `AiChatPanel.tsx` UI 仕様（VS Code / Antigravity 準拠）
+- **実行中**:
+  - 親サマリ行（例：`間取りを設計中... 24s v`）を展開表示し、配下に完了済みイベントを薄いミュート文字（`Thought for 7s >`、`面積バジェットを計算 (1F: 10×8 / 2F: 8×7) >`）で 1 行ずつ並べる。
+  - 現在実行中の行（`status === "running"`）は末尾にスピナー／経過秒数付きで表示する（将来 SSE 拡張時は `kind === "thinking"` の実行中枠を自動展開＋上端フェード表示）。
+- **完了時（自動折りたたみ＆履歴保持）**:
+  - 思考ターンが終わった瞬間に `Thought for Xs >` へ自動折りたたみ。
+  - 一連の実行が完了して応答／差分カードが出たら、親サマリ行ごと 1 行（例：`間取りを設計しました 39s >`）へ自動折りたたみしてチャットメッセージ直上に保持する（ユーザーが `>` をクリックすればいつでも展開し、さらに各子行の `>` で思考要約や ASCII グリッド・エラー修正履歴を確認可能）。
+
+### 1.4 旧 `plan_layout_steps` の完全整理
+- Phase 1.5a-1 で新規生成の標準経路が 3 ステージへ移行済みであるため、Phase 1.5a-2 で `plan_layout_steps` ツール定義・固定ステップ実行ループをシステムプロンプトおよびランタイムから廃止し、コードベースを簡潔化する（関連テストは新 3 ステージのアクティビティ検証テストへ置換）。
+
+---
+
+## 2. Phase 1.5b（方針 C）：設計思想 7 軸 `DesignBrief` ＆ 左サイドバー UI
+
+### 2.1 データモデル（`crates/hap-model/src/document.rs`）
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum DesignPrincipleAxis {
+    ZoningAcoustics,    // 1. 暮らしの役割・音でエリア分け
+    DailyCirculation,   // 2. 生活動線・家事動線
+    PassiveSite,        // 3. 土地・太陽・風・周囲の視線（日射取得/遮蔽含む）
+    StructureCost,      // 4. 頑丈さ・費用・無駄のなさ（直下率・箱形・廊下最小）
+    SpatialComfort,     // 5. 広さの感じ方・居心地（視線の抜け・天井高）
+    StorageFirst,       // 6. 適所収納先行
+    FutureFlexibility,  // 7. 数十年先の変化・将来 1F 完結
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DesignBrief {
+    /// 7 軸の重複なし全順序（先頭が最優先＝1 位、末尾が 7 位）。
+    pub priority_ranking: Vec<DesignPrincipleAxis>,
+    /// 必須要望の簡潔なタグ・短文（最大 12 件・各 80 文字以内）。
+    #[serde(default)]
+    pub must_haves: Vec<String>,
+    /// 避けたい事項の簡潔なタグ・短文（最大 12 件・各 80 文字以内）。
+    #[serde(default)]
+    pub avoid_list: Vec<String>,
+    /// 競合時の判断基準要約（最大 240 文字）。
+    #[serde(default)]
+    pub tradeoff_summary: String,
+}
+```
+
+- `ProjectDocument` への追加：
+  ```rust
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub design_brief: Option<DesignBrief>,
+  ```
+- コンテキスト注入時のトークン量：約 150〜300 トークン（`DesignBrief` JSON のみ毎ターン注入。長文議事録は `ai_sessions` に留める）。
+
+### 2.2 `DesignBrief` と Rust 決定論チェック・スコアラーの連動表
+`priority_ranking` の上位（1〜2 位）にある軸に応じて、`hap-validator` / `calculate_area_budget` / `score_floorplan_quality` が決定論的にパラメータを切り替える：
+
+| 上位（1〜2 位）の軸 | Rust 側の決定論的連動内容 |
+| :--- | :--- |
+| `StructureCost` | 廊下上限を `20% → 15%` へ厳格化、直下率（2F 壁の 1F 直上率）スコア重み 2 倍、外周凹凸（角数）ペナルティ強化 |
+| `StorageFirst` | 推奨収納率を `10% → 14%` へ引き上げ、玄関/キッチン/寝室に隣接する `Storage` 有無を採点 |
+| `DailyCirculation` | ドア接続グラフ上で `Entrance→Washroom→Living` および `Kitchen→Washroom` の最短ホップ数を計測・採点 |
+| `PassiveSite` | `Living` / `Bedroom` が Rust 算出の `primary_daylight_side`（南面等）外壁に接しているか・2 面窓有無を採点 |
+| `ZoningAcoustics` | 寝室と浴室/トイレの騒音隣接（`PLAN-005C`）および LDK と寝室の直接隣接の減点重み 2 倍 |
+| `FutureFlexibility` | 1F 居室（主寝室候補）有無・主要ドア有効幅 `>= 780〜850mm` を採点 |
+| `SpatialComfort` | LDK 対角 2 面窓・吹抜または天井高変化（`ceiling_height_override`）の有無を採点 |
+
+### 2.3 左サイドバー「設計方針（Brief）」UI ＆ 承認制更新
+- **配置**:
+  - [ActivityBar.tsx](../../frontend/src/layout/ActivityBar.tsx) に第 3 アイコン「設計方針 (Design Brief)」を追加。
+  - [LeftSidebar.tsx](../../frontend/src/layout/LeftSidebar.tsx) のタブを `階層` / `パーツ` / `設計方針` の 3 タブ構成へ拡張し、**「左：設計方針」「中央：2D 間取り」「右：AI チャット」** の同時表示を実現する。
+- **ワンショット・プリセットボタン（状態二重管理禁止）**:
+  - 左サイドバー上部に 4 つのワンショットボタンを配置する：
+    - `コスパ・合理性重視`（`StructureCost → StorageFirst → DailyCirculation ...`）
+    - `家事ラク回遊重視`（`DailyCirculation → StorageFirst → ZoningAcoustics ...`）
+    - `日射・パッシブ重視`（`PassiveSite → SpatialComfort → ZoningAcoustics ...`）
+    - `将来 1F 完結重視`（`FutureFlexibility → ZoningAcoustics → DailyCirculation ...`）
+  - **「選択中プリセット」の enum 状態は一切持たない**。ボタンを押すと `priority_ranking`（1〜7 位配列）を上書きするだけのワンショット適用に徹し、直後から人間が ↑↓ ボタンで自由に微調整できる。
+- **人間編集・AI 提案の承認制**:
+  - 人間の操作（↑↓ 並べ替え・プリセット適用・必須タグ追加削除）は `UiCommand::UpdateDesignBrief { brief }`（`PatchOp::UpdateDesignBrief` 経由で Undo/Redo 対象）として即時反映。
+  - AI がヒアリング結果から `propose_design_brief` を呼んだ場合は**直接上書きせず**、チャット内に **「設計方針の更新提案カード（変更前後の優先順位・必須タグ差分＋[承認] / [却下]）」** を表示し、人間の承認を経て `ProjectDocument.design_brief` へ反映する（[AGENTS.md](../../AGENTS.md) §4 準拠）。
+
+---
+
+## 3. Phase 1.5b（方針 D）：設計 AI × レビュー AI の壁打ちレビュー機能
+
+### 3.1 `AiSettings` 拡張（`crates/hap-ai/src/settings.rs`）
+
+```rust
+pub struct AiSettings {
+    pub active_profile_id: Option<String>,
+    pub profiles: Vec<ProviderProfile>,
+    pub registered_secret_keys: Vec<String>,
+    pub max_retries: u8,
+    /// 自動壁打ちレビューの有効/無効（既定: false＝手動トリガー既定）。
+    #[serde(default)]
+    pub reviewer_enabled: bool,
+    /// レビュー AI に使用する登録済みプロファイル ID（既存 Vault をそのまま流用）。
+    #[serde(default)]
+    pub reviewer_profile_id: Option<String>,
+    /// 自動壁打ち有効時の最大ラウンド数（既定: 1、許容範囲: 1..=2）。
+    #[serde(default = "default_reviewer_max_rounds")]
+    pub reviewer_max_rounds: u8,
+}
+```
+
+- **バリデーション**: `reviewer_max_rounds` が `1..=2` の範囲外なら `AiSettingsError::InvalidReviewerMaxRounds`、`reviewer_profile_id` が存在しないプロファイル ID を指す場合は `AiSettingsError::UnknownReviewerProfile` を返す。
+
+### 3.2 レビュー AI 出力契約（Read-Only 構造化 JSON：`review_floorplan`）
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ReviewVerdict { Approve, Revise }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ReviewIssueSeverity { Critical, Major, Minor }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewIssue {
+    pub severity: ReviewIssueSeverity,
+    pub floor_index: Option<i32>,
+    pub room_keys: Vec<String>,
+    pub principle_axis: Option<DesignPrincipleAxis>,
+    pub description: String,
+    pub suggestion: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FloorplanReviewReport {
+    pub verdict: ReviewVerdict,
+    pub summary: String,
+    /// 最大 3 件の具体的な改善指摘。
+    pub actionable_issues: Vec<ReviewIssue>,
+}
+```
+
+### 3.3 実行フロー・退行防止（ベストスナップショット保持）・IPC 契約
+
+1. **起動トリガー（2 経路）**:
+   - **既定（手動トリガー）**: `WaitingForApproval` の差分プレビューカードに **「別 AI にレビューさせる」ボタン** を表示（`reviewer_profile_id` 設定済み時に有効）。クリックで新 IPC `request_ai_review(session_id: String)` を呼び、1 ラウンドだけ客観レビュー→（`Revise` なら）設計 AI 修正→Rust 厳格検証を実行する。
+   - **オプション（自動壁打ち ON）**: 設定画面で `reviewer_enabled = true` にした場合、Blueprint コンパイルが `ValidationProfile::BlueprintFull` を 100% 通過した直後に最大 `reviewer_max_rounds`（1〜2 ラウンド）の壁打ちを自動実行する。
+2. **Rust 先行＆Read-Only 制約**:
+   - Rust 厳格チェックを通過していない図面ではレビュー AI を呼ばない。
+   - レビュー AI へ渡すのは、Rust が算出した **正確な ASCII グリッド・各部屋実測畳数・廊下率・収納率・動線ホップ数・`PlanQualityScore`・`DesignBrief`** のみ（レビュー AI 自身は `PatchOp` / Blueprint を生成しない）。
+3. **退行防止（ベストスナップショット保持）**:
+   - レビュー前の合格提案（`best_proposal` + `best_score: PlanQualityScore`）を必ず保持する。
+   - `verdict == ReviewVerdict::Approve` または `Critical`/`Major` 指摘 0 件なら即終了。
+   - 設計 AI が修正版を生成したあと、**修正版が `BlueprintFull` 検証に失敗した、または `revised_score.total < best_score.total`（品質退行）となった場合は改悪版を破棄し、`best_proposal` を安全に `WaitingForApproval` へ提示する**（アクティビティ行に「レビュー改善案が検証未達／退行のため最良案を維持」と明記）。
+4. **UI 連携**:
+   - `AiSettingsModal.tsx` に「レビュー AI（客観レビュー）」設定欄（プロファイル選択プルダウン、自動レビュー ON/OFF、最大ラウンド数 1〜2）を追加。
+   - レビュー実行と指摘内容は Phase 1.5a-2 の `AiActivityItem`（`kind: Review`）としてチャット画面に表示する。
+
+---
+
+## 4. Phase 1.5a-2 / 1.5b テストケース＆手動受入チェックリスト
+
+| ID | 対象スライス | 検証内容と期待結果 |
+| :--- | :---: | :--- |
+| `T-20-01` | 1.5a-2 (`hap-model` / `hap-storage`) | `activities` を含む新 `.hap-savefile` の往復一致、および `activities` 欠落の旧ファイル読込成功（後方互換） |
+| `T-20-02` | 1.5a-2 (`hap-ai`) | `AiActivityItem.detail` に API キー相当文字列と 5,000 文字長文を入れた場合、`sanitize_secrets` 済みかつ 2,000 文字以内へ安全トリミングされる |
+| `T-20-03` | 1.5a-2 (`frontend`) | `AiChatPanel`: 実行中に `Thinking for Xs` が表示され、完了時に `Thought for Xs >` へ自動折りたたみ、クリックで `detail` が展開される |
+| `T-21-01` | 1.5b (`hap-model`) | `design_brief: None` の保存時に JSON へキーが出力されず、`Some(brief)` の往復一致と旧ファイル後方互換が通る |
+| `T-21-02` | 1.5b (`hap-validator`) | `DesignBrief` で `StructureCost` を 1 位にすると廊下上限が 15% へ厳格化され、`StorageFirst` 1 位で推奨収納率が 14% へ連動する |
+| `T-21-03` | 1.5b (`hap-app-api`) | `propose_design_brief` 受信時に `ProjectDocument.design_brief` が即時書き換わらず承認待ちとなり、承認後のみ反映＆Undo 可能 |
+| `T-21-04` | 1.5b (`hap-ai`) | レビュー AI が `Revise` を返した際、修正版が退行または `BlueprintFull` 失敗なら改悪版を捨て `best_proposal` を保持して `WaitingForApproval` を返す |
+| `T-21-05` | 1.5b (`hap-ai`) | `AiSettings` の旧 JSON 読込時に `reviewer_enabled=false`, `reviewer_profile_id=None`, `reviewer_max_rounds=1` へ安全フォールバック |
+| `T-21-06` | 1.5b (`frontend`) | 左サイドバー「設計方針」タブのワンショットプリセット押下で 1〜7 位配列が更新され、続けて ↑↓ ボタンで個別順位変更できる |
+| `T-21-07` | 1.5b (`frontend`) | 差分プレビューの「別 AI にレビューさせる」ボタン押下で `request_ai_review` IPC のみが発行される |
+| `M-20-01` | 1.5a-2 実機 | 間取り生成時に薄い 1 行アクティビティが順次積み上がり、完了後に折りたたまれ、クリック展開で思考要約と修正経緯を確認できる |
+| `M-21-01` | 1.5b 実機 | 左：設計方針／中央：2D 間取り／右：AI チャットの 3 ペイン同時表示で、プリセット適用→微調整→AI 生成の連動を確認できる |
+| `M-21-02` | 1.5b 実機 | BYOK 設定で設計 AI と別のプロファイルをレビュー AI に指定し、プレビュー画面から手動レビュー→改善反映が動作することを確認できる |
