@@ -212,6 +212,7 @@ pub async fn submit_ai_prompt(
     prompt: String,
     profile_id: Option<String>,
     thinking_effort: Option<ThinkingEffort>,
+    include_selection: Option<bool>,
 ) -> Result<TauriDispatchResponse, String> {
     // Stage 1: セッション単位のキャンセル登録＋短時間ロックで実行コンテキスト準備
     let (prepared, target_sid) = {
@@ -227,7 +228,13 @@ pub async fn submit_ai_prompt(
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| guard.active_session_id().to_string());
         let (prepared, cancel_handle) = guard
-            .begin_ai_prompt_for_session(&target_sid, prompt, profile_id, thinking_effort)
+            .begin_ai_prompt_for_session_with_options(
+                &target_sid,
+                prompt,
+                profile_id,
+                thinking_effort,
+                include_selection.unwrap_or(true),
+            )
             .map_err(|e| e.to_string())?;
         let run_id = prepared.run_id().to_string();
         cancel_guard.insert(target_sid.clone(), (run_id, cancel_handle));
@@ -302,6 +309,7 @@ pub async fn request_ai_review(
     app: tauri::AppHandle,
     state: tauri::State<'_, GuiAppState>,
     session_id: String,
+    reviewer_profile_id: Option<String>,
 ) -> Result<TauriDispatchResponse, String> {
     struct ReviewAbortGuard {
         controller: Arc<Mutex<AppController>>,
@@ -334,7 +342,7 @@ pub async fn request_ai_review(
             .lock()
             .map_err(|_| "controller lock poisoned".to_string())?;
         let (prepared, handle) = guard
-            .begin_ai_review(&session_id)
+            .prepare_detached_ai_review(&session_id, reviewer_profile_id.as_deref())
             .map_err(|e| e.to_string())?;
         let rid = format!("review-{}", prepared.run_id());
         if let Ok(mut cancel_guard) = state.active_cancels.lock() {

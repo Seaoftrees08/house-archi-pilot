@@ -371,6 +371,7 @@ async fn t21_review_preconditions_cancel_and_replace() {
     assert!(matches!(
         ctrl.dispatch_sync(UiCommand::RejectAiProposal {
             run_id: orig_pending.run_id.clone(),
+            reason: None,
         }),
         Err(AppError::AiBusy)
     ));
@@ -556,6 +557,11 @@ async fn t21_review_preconditions_cancel_and_replace() {
             },
             rationale: "stale".to_string(),
             report: hap_app_api::ValidationReport::default(),
+            designer_profile_id: None,
+            baseline_score_total: None,
+            source_blueprint: None,
+            source_budget: None,
+            source_zoning: None,
         },
         replaced: true,
         cancelled: false,
@@ -593,4 +599,159 @@ async fn t21_review_preconditions_cancel_and_replace() {
             material_ref_id: None,
         },
     );
+}
+
+#[tokio::test]
+async fn t_aiui_02_review_override_without_default_reviewer_and_diff_summary_and_reject_reason() {
+    let (mut ctrl, f1_id) = setup_controller_with_1f();
+    let sid = ctrl.active_session_id().to_string();
+
+    let designer_prof = ProviderProfile {
+        id: "designer-1".to_string(),
+        kind: ProviderKind::LocalLlm,
+        display_name: "Designer".to_string(),
+        model_name: "d-model".to_string(),
+        endpoint_url: Some("http://localhost:11434/v1".to_string()),
+        cli_command: None,
+        cli_args: vec![],
+        secret_ref: None,
+        timeout_secs: 60,
+    };
+    let mut rev_prof = reviewer_profile();
+    rev_prof.id = "rev-override".to_string();
+    let settings = hap_app_api::AiSettings {
+        active_profile_id: Some("designer-1".to_string()),
+        profiles: vec![designer_prof, rev_prof],
+        registered_secret_keys: vec![],
+        max_retries: 2,
+        reviewer_enabled: false,
+        reviewer_profile_id: None,
+        reviewer_max_rounds: 1,
+    };
+    ctrl.update_ai_settings(settings).unwrap();
+
+    // 既存 LDK（外壁・内壁付き）を作成して選択
+    let room_id = RoomId::new_v4();
+    let batch = PatchBatch {
+        idempotency_key: "init-ldk".to_string(),
+        source: ChangeSource::Human,
+        description: "add LDK".to_string(),
+        operations: vec![PatchOp::AddRoom {
+            floor_id: f1_id,
+            room: hap_app_api::Room {
+                id: room_id,
+                name: "LDK".to_string(),
+                kind: hap_app_api::RoomKind::Living,
+                polygon: rect(0, 0, 4, 4),
+                ceiling_height_override: None,
+                is_void: false,
+                finish_ref_id: None,
+                notes: String::new(),
+            },
+        }],
+    };
+    ctrl.dispatch_sync(UiCommand::ApplyHumanPatch { batch })
+        .unwrap();
+    ctrl.dispatch_sync(UiCommand::SelectElement {
+        target: hap_app_api::SelectionTarget::Room { id: room_id },
+    })
+    .unwrap();
+
+    // 存在しない override_id は ReviewPrecondition で拒否
+    assert!(matches!(
+        ctrl.prepare_detached_ai_review(&sid, Some("non-existent")),
+        Err(AppError::ReviewPrecondition(_))
+    ));
+
+    // finish_ai_review_for_session 相当で承認待ちにする前に、Mock で propose_layout_patch 実行（CoreGeometryOnly）
+    let mut ctrl_geom = ctrl;
+    ctrl_geom.set_validation_profile(hap_app_api::ValidationProfile::CoreGeometryOnly);
+    let designer_mock = Arc::new(MockLlmProvider::new(
+        "d",
+        vec![Ok(hap_ai::LlmResponse {
+            raw_tool_json: String::new(),
+            token_usage: TokenUsage::default(),
+            assistant_message: None,
+            raw_questions_json: None,
+            tool_calls: vec![hap_ai::LlmToolCall {
+                name: "propose_layout_patch".to_string(),
+                arguments_json: serde_json::json!({
+                    "patches": [{
+                        "op": "add_room",
+                        "floor_id": f1_id,
+                        "room": {
+                            "id": uuid::Uuid::new_v4(),
+                            "name": "主寝室",
+                            "kind": "bedroom",
+                            "polygon": rect(4, 0, 8, 4),
+                            "ceiling_height_override": null,
+                            "is_void": false,
+                            "finish_ref_id": null,
+                            "notes": ""
+                        }
+                    }],
+                    "idempotency_key": "ai-add-bed",
+                    "rationale": "寝室追加"
+                })
+                .to_string(),
+            }],
+            thinking_summary: None,
+        })],
+    ));
+    let (prepared, _) = ctrl_geom
+        .begin_ai_prompt_for_session_with_options(&sid, "寝室追加".to_string(), None, None, true)
+        .unwrap();
+    let _ = prepared;
+    ctrl_geom.abort_ai_prompt_in_session(&sid, prepared.run_id());
+
+    let (prepared, _) = ctrl_geom
+        .begin_ai_prompt_for_session_with_provider(
+            &sid,
+            "寝室追加".to_string(),
+            designer_mock.clone(),
+            "d-model".to_string(),
+            ThinkingEffort::Medium,
+        )
+        .unwrap();
+    let outcome = AppController::execute_ai_prompt_detached(prepared).await;
+    let next_state_dbg = format!("{:?}", outcome.next_state);
+    ctrl_geom
+        .finish_ai_prompt_for_session(&sid, outcome)
+        .unwrap();
+    let mut ctrl = ctrl_geom;
+
+    // DiffSummaryDto と designer_profile_id が ViewModel に含まれること
+    let pending = ctrl
+        .view_model()
+        .pending_ai_diff
+        .unwrap_or_else(|| panic!("pending_ai_diff must exist, got state={next_state_dbg}"));
+    assert_eq!(pending.designer_profile_id.as_deref(), Some("designer-1"));
+    let summary = pending.summary.expect("summary must be computed");
+    assert!(summary.total_tsubo_after > summary.total_tsubo_before);
+    assert!(
+        summary
+            .room_area_changes
+            .iter()
+            .any(|c| c.room_name == "主寝室" && c.before_tatami.is_none())
+    );
+
+    // T-AIUI-02: ai_settings.reviewer_profile_id == None でも Some("rev-override") で成功する
+    let (_rev_exec, _cancel) = ctrl
+        .prepare_detached_ai_review(&sid, Some("rev-override"))
+        .expect("override reviewer profile should succeed without default reviewer_profile_id");
+    ctrl.abort_ai_review_in_session(&sid);
+
+    // RejectAiProposal(reason) が次ターンへ引き継がれ、1 回で消費される
+    ctrl.dispatch_sync(UiCommand::RejectAiProposal {
+        run_id: pending.run_id,
+        reason: Some("動線が悪い".to_string()),
+    })
+    .unwrap();
+    let last_msg = ctrl.view_model().ai_chat_history.last().cloned().unwrap();
+    assert!(last_msg.text.contains("動線が悪い"));
+
+    let (p_next, _) = ctrl
+        .begin_ai_prompt_for_session_with_options(&sid, "再提案".to_string(), None, None, true)
+        .unwrap();
+    ctrl.abort_ai_prompt_in_session(&sid, p_next.run_id());
 }
