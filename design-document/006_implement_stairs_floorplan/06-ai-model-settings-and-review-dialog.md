@@ -101,6 +101,7 @@
   ```
 - Frontend `requestAiReview(sessionId: string, reviewerProfileId?: string | null)` から選択された `reviewerProfileId` を渡す。
 - 既存の自動壁打ちレビュー（`reviewer_enabled == true`）は従来どおり `ai_settings.reviewer_profile_id` を使用して無破壊動作。
+- **Slice A 連動（手動レビュー品質の底上げ）**: `PendingProposal` に `source_blueprint` 等を保持し、手動レビュー修正でも生 mm パッチではなく `Stage3Blueprint` で再コンパイル（最大 1 回リトライ＋`-3` 点以内許容・前後スコア差分表示）する仕様と一体で実装する（詳細: [03 §4.2, §4.4](./03-static-circulation-and-stair-validation.md)）。
 
 ---
 

@@ -51,34 +51,33 @@ Milestone 1.5（1.5a-1 / 1.5a-2 / 1.5b）により AI パイプライン・進�
 
 ---
 
-## 3. 全体フェーズ構成（DAG）
+## 3. 全体実装スライス構成（Slice A → B → C → D）と Evals 実測ゲート
+
+体感品質の最短改善とリスク最小化のため、機能依存と費用対効果の順に **4 つの独立スライス** へ再編する。各スライス前後で既存の **`crates/hap-ai/tests/phase19_evals_live_bench.rs`（`E-01`〜`E-08`）** を実測比較し、「合格率（目標 `>= 80%`）・平均スコア・リトライ回数・トークン消費」が悪化していないことを定量確認する。
 
 ```mermaid
 flowchart TD
-    P1["Phase 1: モデル拡張(Stair/Fixture/CirculationPrefs)・階段/設備ジオメトリ・面積整合\nhap-model / hap-geometry / hap-storage / hap-estimator"]
-    P2["Phase 2: 階段法規・全館静的動線・生活動線評価・法規4ルール(LAW/PLAN)\nhap-validator / hap-engine"]
-    P3["Phase 3: Blueprintコンパイラ強化・AI動的動線提案・既存Reviewerレポート拡充\nhap-ai"]
-    P4["Phase 4: ViewModel拡張・2D図面(階段/開口/設備/動線)・UI統合・Evals\nhap-app-api / frontend / Evals"]
-    P5["Phase 5 (独立スライス): AI Web検索・ページ取得・安全隔離・引用UI\nhap-ai / hap-app-api / frontend"]
-    P6["Phase 6 (独立UXスライス・先行実装可): AIモデル複数登録設定UI & レビューモデル選択ダイアログ\nhap-app-api / hap-tauri / frontend"]
+    SA["Slice A (最速即効・レビュー覚醒＆設定UX)\n1APIキー複数モデル登録・レビュー時モデル選択ダイアログ\n手動レビューStage3Blueprint化(リトライ1回/-3点許容)\nリッチASCII図・各室実寸/アスペクト比・施主要望チェックリスト"]
+    SB["Slice B (本丸・図面＆建築品質コア)\n階段5種コーナー・2D図面(階段/開口/設備/家具目安/下階透かし/寸法線)\n全館静的動線・生活動線動的提案・法規ルール(LAW/PLAN)\nStage 1 坪数矛盾解消・Rustコンパイラ自動補正・条件別骨格Few-shot"]
+    SC["Slice C (空間構成の飛躍)\nRust側1F/2F簡易PNG生成によるマルチモーダルVLMレビュー\n[Evalsゲート条件採用] 任意2案比較生成モード(Best-of-N・既定OFF)"]
+    SD["Slice D (外部最新情報参照)\nAIチャットWeb検索・URL取得・SSRF/インジェクション隔離・引用UI"]
 
-    P1 --> P2
-    P2 --> P3
-    P1 --> P4
-    P2 --> P4
-    P3 --> P4
+    SA --> SB
+    SB --> SC
+    SA --> SD
 ```
 
-| Phase | 主な対象クレート | 詳細設計書 | 完了ゲート |
+| スライス | 想定ブランチ / 対象クレート | 詳細設計書 | 完了ゲート |
 | :--- | :--- | :--- | :--- |
-| **Phase 1** | `hap-model`, `hap-geometry`, `hap-storage`, `hap-estimator` | [02-stair-model-and-geometry-engine.md](./02-stair-model-and-geometry-engine.md) | 既存全テスト無破壊 ＋ 5種階段コーナー＆300mm計測 ＋ `Fixture` モデル＆自動配置 ＋ v1/v2→v3 透過読込 ＋ 階段/バルコニー面積算入 |
-| **Phase 2** | `hap-validator`, `hap-engine` | [03-static-circulation-and-stair-validation.md](./03-static-circulation-and-stair-validation.md) | `STAIR-*` / 厳密 `STRUCT-003` / `CIRC-*` / 玄関→全室到達 / 浴室分離許容 / `LifestyleCirculationGoal` / `LAW-001,002` / `PLAN-006,007` ＋ 非退行判定 |
-| **Phase 3** | `hap-ai` | [03 §4](./03-static-circulation-and-stair-validation.md) | Blueprint 階段・設備対応 ＋ AI 動的動線提案 ＋ 既存 `reviewer.rs` 入力レポート拡充 ＋ 決定論 Evals 追加 |
-| **Phase 4** | `hap-app-api`, `frontend` | [04-2d-floorplan-ui-and-test-plan.md](./04-2d-floorplan-ui-and-test-plan.md) | Rust ＋ Frontend 全 CI ゲート ＋ 階段/開口/主要設備/`DesignBriefPanel` 動線 UI 手動受入確認 |
-| **Phase 5** | `hap-ai`, `hap-app-api`, `frontend` | [05-ai-web-search-and-browser-design.md](./05-ai-web-search-and-browser-design.md) | ネイティブ検索 / BYOK 検索 / `web_fetch` SSRF・インジェクション隔離テスト ＋ `AiActivityItem` / 引用 UI 確認 |
-| **Phase 6** | `hap-app-api`, `hap-tauri`, `frontend` | [06-ai-model-settings-and-review-dialog.md](./06-ai-model-settings-and-review-dialog.md) | 1 API キー複数モデル登録（`helium`/`hydrogen`/`neon` 等）＋ レビュー時モデル選択ダイアログ ＋ 既存自動レビュー後方互換テスト |
+| **Slice A** | `app/slice-a-review-ux-and-blueprint-revise`<br>`hap-ai`, `hap-app-api`, `hap-tauri`, `frontend` | [06](./06-ai-model-settings-and-review-dialog.md), [03 §4.2〜4.3](./03-static-circulation-and-stair-validation.md) | 1 API キー複数モデル登録 ＋ レビュー時モデル選択ダイアログ ＋ 手動レビュー Blueprint 再コンパイル ＋ リッチ ASCII / 要望チェックテスト |
+| **Slice B** | `app/slice-b-stairs-fixtures-circulation`<br>`hap-model`, `hap-geometry`, `hap-storage`, `hap-estimator`, `hap-validator`, `hap-engine`, `hap-ai`, `hap-app-api`, `frontend` | [02](./02-stair-model-and-geometry-engine.md), [03 §1〜4](./03-static-circulation-and-stair-validation.md), [04](./04-2d-floorplan-ui-and-test-plan.md) | `SCHEMA_VERSION=3`（v1/v2透過互換）＋ 階段/開口/設備/家具目安/下階透かし/寸法線 ＋ 全館・生活動線・法規 ＋ Stage 1 矛盾解消・Rust 自動補正 ＋ 決定論/実測 Evals 非劣化確認 |
+| **Slice C** | `app/slice-c-vlm-review-and-evals`<br>`hap-geometry`, `hap-ai`, `hap-app-api`, `frontend` | [03 §4.3〜4.4](./03-static-circulation-and-stair-validation.md) | Rust 簡易 PNG 生成＋マルチモーダル VLM レビュー（非対応プロバイダフォールバック）。※ Best-of-N は Slice B 実測 Evals で初手局所解の課題が確認された場合のみ任意（既定 OFF）モードとして導入 |
+| **Slice D** | `app/slice-d-ai-web-search`<br>`hap-ai`, `hap-app-api`, `frontend` | [05](./05-ai-web-search-and-browser-design.md) | ネイティブ検索 / BYOK 検索 / `web_fetch` SSRF・インジェクション隔離テスト ＋ `AiActivityItem` / 引用 UI 確認 |
 
 ※ 先行設計 [005_plan-milestone1-5-ai-floorplan-quality](../005_plan-milestone1-5-ai-floorplan-quality/02-validator-profiles-and-plan-rules.md) §3.2 の「`Stair` スキーマ不変」は `AGENTS.md` §1 の新番号優先ルールに従い、本設計 `006_` で正式拡張する。
+
+### 計画上の意図的な不採用・条件付き採用（過剰設計の回避）
+- **常時デフォルトの Best-of-N（毎回 2〜3 案並列生成）は不採用**: BYOK 運用で API コストと待ち時間が 2〜3 倍になるため、既定は 1 案生成＋高速リトライ/レビュー維持とする。Slice B 完了後の実測 Evals で初手局所解による頭打ちが定量確認された場合のみ、Slice C で **任意 ON の「じっくり 2 案比較生成」モード** として導入する。
 
 ---
 

@@ -27,7 +27,7 @@ M1.5 完了後の実画面検証で判明した法規・面積バランス・騒
 | **`LAW-001`** | **バルコニー奥行 2m・床面積算入ルール**（建築基準法・昭和61年通達） | `RoomKind::Balcony` の室内側外壁からの最大出幅（奥行）を算出：<br>① 出幅 **`> 2000mm`（2m 超）**: 建築基準法の床面積不算入特例から外れるため、先端 2m 控除後の超過面積を延床面積へ自動算入し、法規警告を発行。<br>② バルコニー合計面積が **4.5 畳超 または 所属階非吹抜室内面積の 25% 超**: 過大バルコニーとして `StructureCost` 軸を減点。 | **`Warning`** ＋ 延床自動算入 ＋ スコア減点 |
 | **`LAW-002`** | **居室採光面積目安**（建築基準法第28条） | `Living` / `Bedroom` の外壁窓（`Window` / `FixedWindow`）の合計開口面積 `Σ(width × height)` が、当該居室床面積の **`1/7`** を下回る場合（簡易採光基準目安）に検出。併せて開放可能窓（`Window`）面積が床面積の `1/20` 未満の場合は換気注記を付与。 | **`Warning`** ＋ `PassiveSite` 軸減点 |
 | **`PLAN-006`** | **子ども部屋など同種複数個室の面積公平性** | 同一プロジェクト内で主寝室を除く複数 `Bedroom`（または名称に `子ども` / `洋室` を含む同種個室 2 室以上）について、最大室と最小室の面積差が **`1.5 畳（約 2.48m²）超 かつ 20% 超`** の場合に検出。 | **`Warning`** ＋ `SpatialComfort` 軸減点 |
-| **`PLAN-007`** | **目標延床坪数レンジとの大幅乖離** | Stage 1（`AreaBudgetReport`）の目標延床坪数が与えられている場合、生成ドキュメントの実測延床坪数が目標から **`±15%`（または `±3.0 坪`）超** 乖離している場合に検出（30〜33 坪希望に対する 38 坪超過を防止）。 | Stage 3 Blueprint 検証では **`Error`**（差し戻し）、通常検証では **`Warning`** |
+| **`PLAN-007`** | **目標延床坪数レンジとの大幅乖離** | Stage 1（`budget.rs`）時点で「目標坪数 vs 希望所要室合計」の矛盾を事前検出し、調整済み目標セル数またはトレードオフ確認へ回す（Stage 3 で無理に Error 差し戻ししてリトライ枯渇を起こさない）。生成ドキュメントの実測延床坪数が目標から **`±15%`（または `±3.0 坪`）超** 乖離している場合は `Warning`＋スコア減点＋Reviewer 通知とする。 | **`Warning`** ＋ `StructureCost` 軸減点 ＋ Reviewer 通知 |
 | **`PLAN-008`** | **2F 水回り直下（LDK / 寝室上）の排水音・配管リスク** | 2F 以上の `Toilet` / `Bathroom` / `Washroom` ポリゴンが、下階（1F）の `Living` または `Bedroom` ポリゴンと正の面積（`>= 0.25m²`）で重なっている場合に検出（排水音懸念および給排水配管の縦系統分散を抑制）。 | **`Warning`** ＋ `ZoningAcoustics` / `StructureCost` 軸減点 |
 | **`PLAN-009`** | **居室の標準家具配置クリアランス不足** | `hap-geometry::furniture` 算出の主要家具目安ガイド（LDK: ダイニング＋ソファ、主寝室: ダブルベッド、子ども室: シングルベッド＋机）がドア開閉軌跡非干渉＋最低通路幅 `600mm` を保って収まらない（`fits_comfortably == false`）場合に検出。 | **`Warning`** ＋ `SpatialComfort` 軸減点 |
 
@@ -121,40 +121,41 @@ pub struct CirculationPreferences {
 - **静的評価（`evaluate_lifestyle_goals`）**: `BuildingCirculationGraph` 上で各シナリオの最短経路・経由室数・概算距離（mm）・経路名リストを算出し、`CIRC-GOAL` 診断および `PlanQualityScore` の既存 `DesignPrincipleAxis::DailyCirculation` 軸へ反映する。
 - **AI 動的ヒアリング・提案**: `architectural_guide.md` と Stage 2（`ZoningPlan`）を拡張し、不動産営業・設計士のように施主の暮らし（車移動・まとめ買い・帰宅手洗い・来客・育児・老後等）から生活動線シナリオ（例：玄関→洗面、トイレ→洗面、玄関または車付近の勝手口/掃き出し窓→パントリー等）を **動的に生成・提案** する。反映は `PatchOp::UpdateCirculationPreferences` として既存の承認フロー（`WaitingForApproval`）を通す。
 
-### 4.2 前回 Blueprint 保持による「8 割維持・部分ブラッシュアップ」
-「北側廊下を潰して LDK を広げ、パントリーを横向きにして」のような反復修正で全体が別物に作り直される問題を防ぐため、直前にコンパイル成功した Blueprint 入力を軽量保持する。
+### 4.2 前回 Blueprint 保持＆手動レビューの `Stage3Blueprint` 再コンパイル化（Slice A / B）
+現行の `reviewer.rs` では、手動レビュー修正が `AiToolMode::IncrementalPatchOnly`（生 mm 座標パッチ）へ落ちており、配置変更指摘の反映失敗が多発する。また自動・手動ともコンパイル失敗時の自己修正リトライが 0 回かつ 1 点でも下がると即破棄（`rev_score.total < best_score.total`）となっている。
 
-- **データ構造（`hap-model::StoredBlueprintSnapshot`、クレート依存 DAG を壊さない JSON 保持）**:
-  ```rust
-  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-  #[serde(deny_unknown_fields)]
-  pub struct StoredBlueprintSnapshot {
-      /// この Blueprint が適用された直後の ProjectDocument.revision。
-      pub applied_revision: u64,
-      /// Stage 3 `CompileFloorplanBlueprintArgs` の JSON スナップショット。
-      pub blueprint_json: serde_json::Value,
-  }
-  ```
-- **安全ガード付き部分反復フロー**:
-  1. Blueprint 承認・適用時に `ProjectDocument.last_compiled_blueprint` へ `(applied_revision, blueprint_json)` を保存する。
-  2. ユーザーが既存間取りへの修正指示を出した際、`doc.revision == snapshot.applied_revision`（人間による未反映の手動微調整がない）かつ対象階にロック要素がない場合、Stage 3 コンテキストへ **`previous_blueprint_json` を注入** し、「変更指示に関係ない部屋の `rects`・`stairs`・`doors` は極力維持し、該当箇所のみ修正した Blueprint を提出せよ」と指示する。
-  3. もし人間の手動編集で `revision` が進んでいる場合やロック要素がある場合は、手動編集やロックを絶対に上書き消失させないため、従来どおり **`floor_only`（未ロック階限定）または `propose_layout_patch`（`IncrementalPatch`）へ自動フォールバック** する。
+- **データ保持（承認前＆承認後）**:
+  - **承認前（`PendingProposal`）**: Blueprint 生成由来の提案には `source_blueprint: Option<CompileFloorplanBlueprintArgs>`, `source_budget: Option<AreaBudgetReport>`, `source_zoning: Option<ZoningPlan>` をメモリ保持する。
+  - **承認後（`hap-model::StoredBlueprintSnapshot`）**: クレート依存 DAG を壊さない JSON 保持として `ProjectDocument.last_compiled_blueprint: Option<StoredBlueprintSnapshot>`（`applied_revision: u64`, `blueprint_json: serde_json::Value`）を永続化する。
+- **手動レビューの Blueprint 再コンパイル化（Slice A 最優先）**:
+  1. `run_detached_review_job` で `pending.source_blueprint` が存在し対象階にロックがない場合、設計 AI への修正依頼は `IncrementalPatchOnly` ではなく **`AiToolMode::Stage3Blueprint`** で直前 Blueprint の部分修正・再コンパイルを実行する（ロック階・手動編集済み図面のみ従来どおり `IncrementalPatchOnly` へ安全フォールバック）。
+  2. 自動・手動レビュー後の修正でも **最大 1 回のコンパイルエラー自己修正リトライ** を許可する。
+  3. **採否判定の改善**: `BlueprintFull` ハードエラー 0 件かつ `Critical`/`Major` 指摘に対する修正であれば、**`rev_score.total + 3 >= best_score.total`（軽微な -3 点以内のスコア変動）を許容** し、前後スコア差分と解消項目を明記して `WaitingForApproval` へ提示する。
+- **チャットからの 8 割維持・部分ブラッシュアップ（Slice B）**:
+  - 承認後の修正指示時、`doc.revision == snapshot.applied_revision` かつ対象階にロックがない場合、Stage 3 へ `previous_blueprint_json` を注入し、「無関係な部屋の `rects`/`stairs`/`doors` は維持し該当箇所のみ修正せよ」と指示する。手動編集で `revision` が進んでいる場合やロックがある場合は自動で `floor_only` / `IncrementalPatch` へフォールバックする。
 
-### 4.3 Blueprint コンパイラ強化 & 既存 `reviewer.rs` 強化（要望チェック＋マルチモーダル画像レビュー）
-1. **Blueprint コンパイラ（`crates/hap-ai/src/blueprint_compiler.rs`）**:
-   - `BlueprintStair` に `turn_direction`, `corner_style` を追加し、`Stair` モデルへ向き・段数・蹴上・踏面を欠落なく出力。
-   - 複数階での階段必須事前検証（`STAIR-001`）、`entry_opening_edge`/`exit_opening_edge` ベースの半幅開放壁生成（U字階段の正確な壁生成）、掃き出し窓の `sill_height = 0` 生成、目標坪数乖離チェック（`PLAN-007`）。
-2. **既存レビュー AI レポート拡充（`crates/hap-ai/src/reviewer.rs::build_reviewer_input_report`）**:
-   - M1.5b 実装済みのレビュー AI 入力レポートへ以下を追記し、別モデルによる客観指摘精度を引き上げる：
-     - 階段一覧（種別・コーナー形式・向き・蹴上/踏面・回り段 300mm 踏面）
-     - 主要設備・家具目安の配置状況（キッチン種別/対面成立可否・洗面台幅・洗濯機・トイレ種別・浴室規格・家具クリアランス `PLAN-009`）
-     - バルコニー出幅（`LAW-001` 2m 判定）・居室採光 1/7（`LAW-002`）・2F 水回り直下（`PLAN-008`）
-     - 子ども部屋面積差（`PLAN-006`）・延床実測坪数 vs 目標坪数（`PLAN-007`）
-     - 動的提案された `LifestyleCirculationGoal` の達成・未達一覧と実測経路
-3. **レビュー AI の「施主要望チェックリスト照合」**:
-   - 直近セッションのユーザー回答および `DesignBrief.must_haves` を箇条書き要件（例：`30〜33坪`, `対面キッチン`, `電気乾燥機＋縦型洗濯機`, `老後1F完結`）としてレビュー AI へ明示供給する。
-   - `FloorplanReviewReport` に省略可能フィールド `#[serde(default)] pub requirement_checks: Vec<RequirementCheckItem>`（`requirement`, `status: Satisfied | Partial | Unmet`, `note`）を追加し、取りこぼし要件を確実に `Revise` 指摘へ繋げる。
-4. **マルチモーダル平面図画像レビュー（Rust Core 簡易 PNG レンダラ ＋ 画像対応プロバイダ）**:
-   - **Core 集約の原則遵守**: フロントエンド依存を避けるため、`hap-geometry` / `hap-ai` 内の純 Rust 軽量 2D ラスタライザ（例：`tiny-skia` または軽量 RGB/PNG エンコーダ）で 1F/2F の簡易平面図 PNG（部屋色分け＋ラベル＋畳数＋壁＋開口＋階段段板/矢印＋主要設備＋家具目安、各階 800×600px 程度）をメモリ内生成する。
-   - `LlmRequest` へ `#[serde(default)] pub image_attachments: Vec<ImageAttachment>`（`mime_type: "image/png"`, `base64_data`）を追加し、Gemini / Anthropic / OpenAI の画像入力対応プロバイダではレビュー AI リクエストへ 1F/2F 画像を添付する（画像非対応プロバイダ・CLI・テストモックでは自動的に既存のテキスト＋ASCII のみへ安全フォールバック）。
+### 4.3 Stage 1 矛盾解消・Rust コンパイラ自動補正・条件別骨格 Few-shot（リトライ枯渇防止）
+制約追加による Stage 3 リトライ枯渇を防ぎ、**「LLM は空間構成（トポロジー）に集中・数値と法規の辻褄は Rust が吸収」** する分業を徹底する。
+
+1. **Stage 1（`budget.rs`）での目標坪数×所要室矛盾の事前検出**:
+   - ユーザー希望の目標坪数と所要室合計セル数が 15% 超乖離している場合、Stage 1 のレポートに `over_budget_warning` と「現実的な各室調整済みセル配分（または面積拡大／室数削減の選択肢）」を明示し、Stage 3 の無意味な失敗ループを防ぐ。
+2. **Blueprint コンパイラ（`blueprint_compiler.rs`）の自動補正層**:
+   - **階段寸法自動算出**: `BlueprintStair` の `turn_direction`, `corner_style` を保存し、`recommended_stair_dimensions` で階高整合した段数・蹴上・踏面を自動算出。`entry_opening_edge`/`exit_opening_edge` ベースの半幅開放壁（U字階段対応）を生成。
+   - **玄関外壁ドアの自動補完**: `Entrance` 部屋が外壁に接しているのに玄関ドア宣言が漏れている場合、接道側外壁へ玄関ドアを自動補完して `CIRC-001` 失敗を回避。
+   - **居室採光 1/7（`LAW-002`）窓サイズ自動調整**: 居室の外壁窓が採光 1/7 を下回り、かつ当該外壁に余裕がある場合、Rust コンパイラが窓幅／掃き出し窓サイズ（`sill_height = 0`）を法定目安まで自動拡張補正する。
+   - 既存の `OPEN-004` 自動回避（隅寄せ→逆端→中央→引き戸変換）と統合し、差し戻し回数を最小化する。
+3. **条件別の骨格 Few-shot 動的注入（代表 5 パターン）**:
+   - 固定 1 例のみの `architectural_guide.md` に加え、Stage 1 算出の「接道方位 × 階数 × 規模」に応じた **代表 5 パターン（南接道総2階・北接道総2階・東西接道2階・部分2階・平屋）のうち該当 1 パターンのみ** の黄金比グリッド骨格を Stage 2/3 へ動的注入する（トークン増を抑えつつ初手品質を安定化）。
+
+### 4.4 既存 `reviewer.rs` 強化（リッチ ASCII・実寸・要望照合・VLM 画像レビュー・条件付き Best-of-N）
+1. **短期即効（Slice A）：リッチ ASCII 図＆各室実寸・アスペクト比＆施主要望チェックリスト**:
+   - 現行 `render_doc_floor_ascii` が `&BTreeSet::new()` でドア・窓を省略している欠陥を修正し、**ドア（`D`）・窓（`W`）・階段乗降口（`UP`/`DN`）・接道方位ラベル** を埋め込んだ ASCII 図を生成する。
+   - 各室サマリに畳数だけでなく **幅×奥行（mm）・アスペクト比・最大内接矩形寸法** を明記する。
+   - 直近ヒアリング回答および `DesignBrief.must_haves` を要望チェックリストとして渡し、`FloorplanReviewReport` に `#[serde(default)] pub requirement_checks: Vec<RequirementCheckItem>`（`Satisfied | Partial | Unmet`）を追加する。
+2. **中核連携（Slice B）：新設メトリクスのレポート追記**:
+   - 階段仕様（コーナー形式・向き・回り段 300mm 踏面）、主要設備＆家具クリアランス（`PLAN-009`）、バルコニー 2m（`LAW-001`）・採光 1/7（`LAW-002`）・2F 水回り直下（`PLAN-008`）・子ども部屋公平性（`PLAN-006`）・目標坪数差分（`PLAN-007`）、動的提案された `LifestyleCirculationGoal` 達成一覧を追記する。
+3. **視覚レビュー（Slice C）：Rust Core 簡易 PNG 生成によるマルチモーダル VLM レビュー**:
+   - 純 Rust の軽量 2D ラスタライザ（例：`tiny-skia` または SVG→`resvg` 等、Tauri 非依存で GPUI 完全互換）で 1F/2F の簡易平面図 PNG（800×600px 程度）をメモリ内生成し、`LlmRequest.image_attachments` 経由で画像対応レビューモデル（Gemini / Anthropic / OpenAI）へ渡す（非対応プロバイダはテキスト＋リッチ ASCII へ自動フォールバック）。
+4. **Best-of-N（Slice C・Evals ゲート付き条件採用）**:
+   - BYOK のトークンコスト増を防ぐため既定 OFF（1 案生成）を維持する。Slice B 完了後の `phase19_evals_live_bench.rs` 実測で初手局所解の頭打ちが確認された場合のみ、既存 `ZoningPlanSet` を活用した **任意 ON の「じっくり 2 案比較生成」モード**（廊下階段型 vs リビング階段型など 2 案生成→決定論スコア選抜）を追加する。
 5. **非退行判定（`hap-engine`）**: `FloorPlanMetrics` に `stair_spec_violations` / `missing_floor_stair_links` / `circulation_rule_violations` を追加し、`IncrementalPatch` で退行のみ厳格拒否する。
