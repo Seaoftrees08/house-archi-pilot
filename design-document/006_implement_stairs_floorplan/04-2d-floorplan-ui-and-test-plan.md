@@ -16,7 +16,7 @@
 - `OpeningSemanticRole`: `EntranceDoor` / `ServiceDoor` / `InteriorDoor` / `SweepWindow` / `WaistWindow` / `HighSideWindow` / `FixedWindow`。
 - `OpeningViewDto` 追加フィールド: `wall_role`, `wall_thickness_mm`, `semantic_role`, `exterior_normal_x1000: Option<Point2>`。
 
-### 1.3 主要住宅設備 ViewModel（`FixtureViewDto`）
+### 1.3 主要住宅設備 & 家具スケール目安 ViewModel（`FixtureViewDto`, `FurnitureGuideViewDto`）
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,12 +39,26 @@ pub struct FixtureViewDto {
     pub is_auto_placed: bool,
     pub is_locked: bool,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FurnitureGuideViewDto {
+    pub room_id: String,
+    pub kind: FurnitureGuideKind, // dining_table_4 | sofa_3_seater | low_table | double_bed | twin_beds | single_bed | study_desk
+    pub polygon: Vec<Point2>,
+    pub facing: CardinalSide,
+    pub width_mm: i64,
+    pub depth_mm: i64,
+    pub label: String,
+    pub fits_comfortably: bool,
+}
 ```
-- `FloorViewDto` に `fixtures: Vec<FixtureViewDto>` を追加。
+- `FloorViewDto` に `fixtures: Vec<FixtureViewDto>`, `furniture_guides: Vec<FurnitureGuideViewDto>`, `outer_dimensions: Vec<DimensionLineViewDto>`（建物外周 4 辺の寸法線座標＋`mm` / `間` ラベル）を追加。
 - `SelectionTarget` / `SelectedElementProperties` に `Fixture` を追加。
 
-### 1.4 動線オーバーレイ & 動線方針 ViewModel
+### 1.4 動線オーバーレイ・法規比率サマリ & 動線方針 ViewModel
 - `FloorplanViewModel.circulation: CirculationOverlayDto`（`edges`, `blocked_points`, `unreachable_room_ids`, `lifestyle_goal_results`）。
+- `EstimateViewModel`（または `FloorplanViewModel`）に **`SiteRatioSummaryDto`**（`building_coverage_percent`, `building_coverage_limit_percent`, `floor_area_ratio_percent`, `floor_area_ratio_limit_percent`, `floor_tsubo_breakdown: Vec<{ floor_name, tsubo }>`）を追加し、ステータスバーで常時 1 行表示する。
 - `PropertiesViewModel.circulation_preferences: CirculationPreferences`（既存 `DesignBriefPanel.tsx` 内の動線方針セクションと同期）。
 - `PatchOp::UpdateCirculationPreferences` 経由の `ApplyHumanPatch`（人間編集時は即時適用＋Undo/Redo、AI 提案時は既存の `WaitingForApproval` 承認カードを通過）。
 
@@ -68,11 +82,21 @@ pub struct FixtureViewDto {
    - **FIX 窓（`FixedWindow`）**: 壁欠き込み＋枠＋中央単一太線。
 6. **選択・エラーハイライト**: 選択時青・診断ハイライト時赤で開口枠を強調。
 
-### 2.3 主要住宅設備シンボルの 2D 描画（Layer 3.5：`showFixtures` 既定 ON）
-- **システムキッチン（5 形状）**: I型・ペニンシュラ・アイランド（シンク＋3口コンロ、対面カウンター強調、任意で背面カップボード）、L型（6頂点ポリゴン）、II型（2列平行＋通路）。
-- **トイレ（タンクあり vs タンクレス）**: タンクあり（背面独立タンク矩形＋便座楕円、`400×760mm`）vs タンクレス（一体型スリム楕円、`380×670mm`）＋任意で側面手洗いカウンター。
-- **洗面化粧台 & 洗濯機**: 化粧台矩形（`500`〜`1650mm` 実寸、ダブルボウルはボウル 2 個）＋洗濯機防水パン（`640×640` / `740×640` / `800×640`、ドラム式は前面ドア弧線＋`W` 記号）。
-- **浴室（浴槽）**: ユニットバス規格（`1216` / `1616` / `1620` / `1624`）に応じた二重矩形浴槽＋洗い場領域。
+### 2.3 主要住宅設備シンボル & 家具スケール目安の 2D 描画（Layer 3.5）
+- **住宅設備（`showFixtures` 既定 ON）**:
+  - **システムキッチン（5 形状）**: I型・ペニンシュラ・アイランド（シンク＋3口コンロ、対面カウンター強調、任意で背面カップボード）、L型（6頂点ポリゴン）、II型（2列平行＋通路）。
+  - **トイレ（タンクあり vs タンクレス）**: タンクあり（背面独立タンク矩形＋便座楕円、`400×760mm`）vs タンクレス（一体型スリム楕円、`380×670mm`）＋任意で側面手洗いカウンター。
+  - **洗面化粧台 & 洗濯機**: 化粧台矩形（`500`〜`1650mm` 実寸、ダブルボウルはボウル 2 個）＋洗濯機防水パン（`640×640` / `740×640` / `800×640`、ドラム式は前面ドア弧線＋`W` 記号）。
+  - **浴室（浴槽）**: ユニットバス規格（`1216` / `1616` / `1620` / `1624`）に応じた二重矩形浴槽＋洗い場領域。
+- **家具スケール目安ガイド（`showFurnitureGuides` 既定 ON、控えめ点線スタイル）**:
+  - LDK（4人掛けダイニング＋3人掛けソファ＋ローテーブル）、主寝室（ダブル/ツインベッド）、子ども室（シングルベッド＋学習机）を薄い破線矩形＋簡易記号（枕線・椅子小矩形）で描画。`fits_comfortably === false` の家具は淡いアンバー枠で窮屈さを示唆する。
+
+### 2.4 下階透かし表示（オニオンスキン）＆ 外周寸法線（mm / 間）
+- **下階透かし表示（`showUnderlay` トグル、2F 以上表示時に有効）**:
+  - 2F 表示時、1 つ下の階（1F）の **外壁・耐力壁・階段・水回り部屋（浴室/洗面/トイレ）** を `opacity: 0.28` の薄いグレー破線＋水回り薄塗りで Layer 2.5（部屋の下）へ重ね描画する。
+  - `STRUCT-001` の上下階壁ズレや `PLAN-008`（2F トイレが 1F LDK/寝室真上）を図面上で即座に目視確認できる。
+- **外周寸法線（`showDimensions` トグル、既定 ON）**:
+  - 建物外周の東西南北 4 辺の外側へ、補助線＋寸法線＋テキスト（例：`9,100mm (5.0間)`、`7,280mm (4.0間)`、`Meter1000` 時は `9,000mm`）を建築図面標準形式で自動描画する。
 
 ---
 
@@ -92,7 +116,8 @@ pub struct FixtureViewDto {
   - チェックボックス：`浴室と洗面所の分離を許容する`（`allow_separate_bath_and_washroom`、`CIRC-003` 制御）
   - チェックボックス：`トイレの LDK 直結・寝室経由をエラー扱いとする`（`strict_toilet_isolation`、`CIRC-005` 制御）
   - AI が動的提案・登録した **生活動線シナリオ一覧（`lifestyle_goals`）** の閲覧・重要度切替（必須 / 推奨）・削除・手動追加。
-- **`TopToolbar.tsx`**: `設備表示` トグル（既定 **ON**）、`動線表示` トグル（既定 **OFF**）。
+- **`TopToolbar.tsx`**: `設備表示` トグル（既定 **ON**）、`家具目安` トグル（既定 **ON**）、`寸法線` トグル（既定 **ON**）、`下階透かし` トグル（2F 以上表示時有効、既定 **OFF**）、`動線表示` トグル（既定 **OFF**）。
+- **`StatusBar.tsx`**: 従来の延床・概算表示に加え、**階別坪数（例：`1F 20.5坪 / 2F 12.0坪`）** および **建ぺい率・容積率（例：`建ぺい 48%/60%・容積 82%/200%`、上限超過時は赤強調）** を常時 1 行表示する。
 - **`DiagnosticsPanel.tsx`**: 診断一覧に加え、生活動線シナリオ達成結果（経由室数・距離・経路名・未達理由）を表示。
 
 ---
@@ -101,12 +126,13 @@ pub struct FixtureViewDto {
 
 ### 4.1 Rust Core テスト（ユニット・結合・決定論 Evals）
 - `T-ST-01`（`hap-model` / `hap-storage`）: v1・v2 `.hap-savefile` → `SCHEMA_VERSION=3` 透過マイグレーション、`Stair` / `Fixture` / `CirculationPreferences` ラウンドトリップ。`schema_version=4` は `UnsupportedSchemaVersion`。
-- `T-ST-02`（`hap-geometry`）: 階段 5 種コーナー幾何算出＆回り段 300mm 位置踏面実測、主要設備 4 カテゴリ（キッチン 5 形状・トイレ タンクあり/なし・洗面＋洗濯機・浴槽）の標準寸法・ドア非干渉自動配置。
+- `T-ST-02`（`hap-geometry`）: 階段 5 種コーナー幾何算出＆回り段 300mm 位置踏面実測、主要設備 4 カテゴリ（キッチン 5 形状・トイレ タンクあり/なし・洗面＋洗濯機・浴槽）の標準寸法・ドア非干渉自動配置、主要家具目安ガイド（ダイニング/ソファ/ベッド/机）の自動算出と `fits_comfortably` 判定。
 - `T-ST-03`（`hap-estimator` / `hap-validator`）: 独立 1F 階段床面積の算入と部屋内包階段（`sample_two_story_house()`）の二重計上防止、バルコニー出幅 2m 超の超過面積算入。既存 `phase3_tests` / `phase6_tests` / `phase20` / `phase21` 完全無破壊。
-- `T-ST-04`（`hap-validator`）: `STAIR-001`〜`003`、厳密 `STRUCT-003`、`LAW-001`（バルコニー 2m 超）・`LAW-002`（採光 1/7）・`PLAN-006`（子ども部屋公平性）・`PLAN-007`（目標坪数乖離）、`CIRC-001`〜`005`（玄関→全室アクセス必須、浴室洗面分離許容、扉必須、トイレ直結）、`evaluate_lifestyle_goals`（玄関→洗面、トイレ→洗面、車付近勝手口/掃き出し窓→パントリー）。
-- `T-ST-05`（`hap-engine` / `hap-ai`）: `Fixture` / `CirculationPreferences` パッチ・ロック保護・非退行判定、Blueprint コンパイラ（5種コーナー・U字半幅開口・向き保存・掃き出し窓 `sill=0`）、Stage 2 動的動線提案、既存 `reviewer.rs::build_reviewer_input_report` への新メトリクス出力検証、決定論 Evals 追加。
+- `T-ST-04`（`hap-validator`）: `STAIR-001`〜`003`、厳密 `STRUCT-003`、`LAW-001`（バルコニー 2m 超）・`LAW-002`（採光 1/7）・`PLAN-006`（子ども部屋公平性）・`PLAN-007`（目標坪数乖離）・`PLAN-008`（2F 水回り直下）・`PLAN-009`（家具クリアランス）、`CIRC-001`〜`005`（玄関→全室アクセス必須、浴室洗面分離許容、扉必須、トイレ直結）、`evaluate_lifestyle_goals`（玄関→洗面、トイレ→洗面、車付近勝手口/掃き出し窓→パントリー）。
+- `T-ST-05`（`hap-engine` / `hap-ai`）: `Fixture` / `CirculationPreferences` パッチ・ロック保護・非退行判定、Blueprint コンパイラ（5種コーナー・U字半幅開口・向き保存・掃き出し窓 `sill=0`）、前回 Blueprint 保持による部分修正（手動編集・ロック時の安全フォールバック含む）、Stage 2 動的動線提案、既存 `reviewer.rs` の新メトリクス＋施主要望チェックリスト照合＋Rust 生成簡易 PNG 画像添付（非対応プロバイダ時フォールバック）、決定論 Evals 追加。
 
 ### 4.2 Frontend テスト（Vitest：`phase22_stairs_and_floorplan.test.tsx`）
 - 1F 階段・2F 投影階段、玄関ドア（壁欠き込み＋アプローチ矢印）・4 種窓の描き分け。
-- キッチン 5 形状・トイレ（タンクあり vs タンクレス）・洗面台/洗濯機・浴槽の SVG 描画とプリセット変更パッチ発行。
-- 既存 `DesignBriefPanel.tsx` 内の動線方針チェックボックス（浴室洗面分離許容）の `UpdateCirculationPreferences` 発行、および `設備表示` / `動線表示` トグル動作。
+- キッチン 5 形状・トイレ（タンクあり vs タンクレス）・洗面台/洗濯機・浴槽の SVG 描画とプリセット変更パッチ発行、家具スケール目安ガイド描画。
+- 2F 表示時の `下階透かし`（1F 壁・水回り重ね描画）、外周 `寸法線`（mm / 間）、`StatusBar` の階別坪数・建ぺい率・容積率表示。
+- 既存 `DesignBriefPanel.tsx` 内の動線方針チェックボックス（浴室洗面分離許容）の `UpdateCirculationPreferences` 発行、およびツールバー各トグル動作。

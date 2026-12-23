@@ -265,6 +265,17 @@ LIXIL / TOTO / クリナップ / パナソニック等の国内主要メーカ�
 ### 3.4 Milestone 2（3D モデリング・設備表）への備え
 - 今回 3D メッシュ自体は生成しないが、`Fixture` に 3D 必須パラメータ（`origin`, `facing`, `width`, `depth`, `height`, `elevation`, `spec`, `preset_id`）を正規化永続化するため、Milestone 2 の Godot `live-scene.json` 連携・設備表へ破壊的変更ゼロで接続できる。
 
+### 3.5 主要家具スケール目安ガイド算出エンジン（`crates/hap-geometry/src/furniture.rs`）
+LDK や居室（子ども室・主寝室）の広さ・形状（L字の食い込み等）が実生活で家具を収められるか直感判断できるよう、Rust Core 側で **家具スケール目安ガイド** を決定論的に自動算出する（永続エンティティではなく Read-Only ガイド DTO、将来 Milestone 2 で永続 `Furniture` へ拡張可能）。
+
+| 対象部屋判定 | 家具ガイド種別（`FurnitureGuideKind`） | 標準寸法（W × D mm） | 配置ルール（ドア軌跡非干渉・通路 600mm 優先） |
+| :--- | :--- | :---: | :--- |
+| `RoomKind::Living`（LDK / リビング） | `DiningTable4` ＋ `Sofa3Seater` ＋ `LowTable` | ダイニング **`1500 × 850`**（椅子引き代含む目安 `2100×1850`）<br>3人掛けソファ **`2000 × 900`**<br>ローテーブル **`1000 × 500`** | キッチン近傍へダイニング、採光側・開放領域へソファ＋ローテーブルを最大内接矩形内に配置（狭小時は 2 人掛け `1500×800` 等へ縮小） |
+| `RoomKind::Bedroom`（主寝室：面積 `>= 7.5畳` または名称に `主寝室`） | `DoubleBed`（または余裕時 `TwinBeds`） | ダブル **`1400 × 2000`**<br>（シングル×2 時は `1000×2000 × 2`） | 窓下を避けつつ最長無開口壁へヘッドボードを壁付け（周囲通路 `>= 600mm` 確保を優先） |
+| `RoomKind::Bedroom`（子ども室・洋室） | `SingleBed` ＋ `StudyDesk` | シングルベッド **`1000 × 2000`**<br>学習机/デスク **`1000 × 600`** | 無開口壁へベッド・窓際または別壁へデスクを配置。収まらない場合は `fits_comfortably: false` フラグを付与し `PLAN-009` / レビュー AI へ通知 |
+
+- 算出型: `FurnitureGuide2D { room_id, kind, rect: [Point2; 4], facing: CardinalSide, width_mm, depth_mm, label, fits_comfortably: bool }`。
+
 ---
 
 ## 4. 面積集計整合（`hap-estimator` & `hap-validator` `SITE-*`）

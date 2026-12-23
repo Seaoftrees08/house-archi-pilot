@@ -18,8 +18,9 @@ Milestone 1.5（1.5a-1 / 1.5a-2 / 1.5b）により AI パイプライン・進�
 | **階段モデル・検証** | `hap-model::Stair` に昇降方向・上がり口/降り口・回り方向・コーナー種別がない（`crates/hap-model/src/document.rs`）。`BlueprintStair` の向き情報もコンパイル時に破棄され、`step_count=14`, `tread_depth=220` が固定値。複数階で階段 0 本チェック・法規寸法チェック・厳密乗降口チェック・階段床面積算入も欠落。 | 昇降不能な階段や階段なし 2 階建てが通過し、延床・概算面積もズレる。 |
 | **階段 2D 描画** | `FloorplanCanvas.tsx` で 1F 階段は紫の半透明ポリゴン 1 枚のみ。踏面線・踊り場・回り段・`UP`/`DN` 矢印・切断線・2F 投影なし。 | 階段の成立性・昇降方向・2F 降り口が図面から視認できない。 |
 | **窓・玄関等の開口描画** | `FloorplanCanvas.tsx` で建具は壁を欠き込まず単色線 1 本のみ。玄関ドア・勝手口・掃き出し窓・腰高窓・高窓・FIX窓の視覚的区別がない。 | 外壁の入口・採光計画・出入可能な掃き出し窓が一目で判別できない。 |
-| **住宅設備のスケール感・仕様** | キッチン・トイレ・洗面化粧台・洗濯機・浴室の永続モデルと 2D 記号が未実装。 | 対面キッチン成立性や部屋の広さ・サイズ比較を判断できず、Milestone 2 の 3D モデリングへ渡す設備データもない。 |
-| **静的動線・法規・バランス** | ① `PLAN-003` / `compute_circulation_hops` は各階単独グラフのみ（玄関→階段→2F→バルコニーの全館到達性・玄関外壁ドア必須・扉有無・生活動線目標評価が未整備）。<br>② バルコニー出幅 2m 超の床面積算入（建築基準法）、居室採光 1/7 目安、子ども部屋面積公平性、目標坪数との大幅乖離が未検証。 | 孤立バルコニー・過大バルコニー（7畳等）・子ども部屋不公平・目標坪数超過がすり抜け、既存レビュー AI（`reviewer.rs`）にも十分な実測値が渡らない。 |
+| **住宅設備・家具のスケール感** | キッチン・トイレ・洗面化粧台・洗濯機・浴室の永続モデルと 2D 記号、および LDK/寝室の家具スケール目安（ダイニング・ソファ・ベッド・机）が未実装。 | 対面キッチン成立性や部屋の広さ・家具配置可否を判断できず、Milestone 2 の 3D モデリングへ渡す設備データもない。 |
+| **図面視認性・上下階比較** | 2F 表示時に 1F 壁・水回り・階段の透かし表示がなく、外周寸法線（mm/間）や建ぺい率・容積率・階別坪数の常時表示もない。 | `STRUCT-001` 壁ズレや 2F 水回り直下（LDK/寝室上）、目標坪数超過を図面上で即座に把握できない。 |
+| **静的動線・法規・反復修正** | ① `PLAN-003` / `compute_circulation_hops` は各階単独グラフのみ（玄関→全室到達・玄関外壁ドア・扉有無・生活動線目標評価が未整備）。<br>② バルコニー 2m 算入・居室採光 1/7・子ども部屋公平性・目標坪数乖離・2F 水回り直下（LDK/寝室上）が未検証。<br>③ 前回 Blueprint が保持されず部分修正で全体が別物に変わりやすい。また既存レビュー AI に施主要望チェックリストや平面図視覚情報が渡っていない。 | 孤立バルコニー・過大バルコニー・不公平な子ども部屋・目標坪数超過・2F トイレの LDK 真上配置がすり抜け、80 点の間取りを 95 点へ追い込みにくい。 |
 | **AI チャットの Web 検索** | `crates/hap-ai/src/providers/` に Web 検索・URL 取得ツールが存在しない。 | 最新トレンド・補助金・特定家電/家具（例：乾燥機・収納棚）や最新メーカー設備の外寸を参照できない。 |
 | **AI モデル設定・レビュー起動 UX** | `AiSettingsModal.tsx` が 1 プロバイダ = 1 ID 上書き前提かつ縦長 1 枚構成で、レビュー AI 設定がスクロール下に隠れる。手動レビューも事前設定必須でその場でモデルを選べない。 | 1 つの API キー（例：Google AI Studio）で `helium` / `hydrogen` / `neon` 等を複数登録しづらく、別モデルレビューの試行回数が下がる。 |
 
@@ -33,15 +34,20 @@ Milestone 1.5（1.5a-1 / 1.5a-2 / 1.5b）により AI パイプライン・進�
 2. **`SCHEMA_VERSION = 3` 昇格（既存 v1/v2 透過マイグレーション拡張）**:
    - M1.5a-2 で導入済みの `SCHEMA_VERSION = 2` を `3` へ昇格し、既存の `migrate_project_json` に `1 | 2 => ...` の最小追加だけで v1 / v2 `.hap-savefile` を透過読込する（旧 v2 バイナリには `UnsupportedSchemaVersion(3)` で安全案内）。
 3. **階段 5 種コーナー＆9 プリセット**: 直階段 / L字 / U字に対し、`FlatLanding`, `SplitLanding2`, `Winder2Per90`（2/4段回り）, `Winder3Per90`（3/6段回り）, `MidLanding` をサポートし、回り段の「狭い端から 300mm 位置踏面 `>= 150mm`」を静的検証する。
-4. **主要住宅設備（Milestone 2 3D モデリング対応）**:
+4. **主要住宅設備（Milestone 2 3D モデリング対応）＋ 家具スケール目安**:
    - **キッチン**（5 形状×主要メーカー標準サイズ）、**洗面所**（標準間口＋洗濯機パン）、**トイレ**（タンクあり/タンクレス識別＋手洗い有無）、**浴室**（1216〜1624）を `Floor.fixtures: Vec<Fixture>` として永続モデル化（3D 寸法・バリアント保持）。
-5. **全館静的動線＋生活動線動的提案＋法規・バランス 4 ルール**:
+   - LDK・主寝室・子ども室での暮らしやすさ確認用として、**主要家具スケール目安ガイド（ダイニング・ソファ・ベッド・机）** を Rust Core 算出＋トグル表示で提供する。
+5. **全館静的動線＋生活動線動的提案＋法規・バランス 5 ルール**:
    - 玄関外壁ドア必須・**玄関から全室アクセス必須**・個室/水回りの扉必須（`Error`）。
    - 浴室↔洗面直結は **推奨（`Warning`）** とし、ユーザーからの分離指示（AI 反映＋`DesignBriefPanel` 手動チェックボックス）で許容。
    - AI が生活スタイルから動的に生活動線シナリオ（例：玄関→洗面、トイレ→洗面、玄関または車付近の勝手口/掃き出し窓→パントリー等）を提案し、Rust Core が静的に距離・経由室数・成否を検証。
-   - 法規・バランス 4 ルール（`LAW-001` バルコニー 2m 床面積算入、`LAW-002` 居室採光 1/7 目安、`PLAN-006` 子ども部屋公平性、`PLAN-007` 目標坪数乖離）を追加し、結果を既存レビュー AI（`build_reviewer_input_report`）へ連携する。
-6. **開口表現刷新 & AI Web 検索**: 壁欠き込み・玄関アプローチ・4 種窓表現を実装し、独立スライス（Phase 5）として 3 層フォールバック Web 検索基盤を追加する。
-7. **AI モデル設定 UI 刷新 & レビュー時モデル選択ダイアログ**: 設定画面にモデル管理を一元化し、1 プロバイダ（1 API キー）から複数モデル（例：Google AI Studio で `helium` / `hydrogen` / `neon` 等）を個別登録可能にする。手動レビューはボタン押下時に「どのモデルでレビューしますか？」ダイアログで都度選択する形式へ刷新する（独立 UX スライス Phase 6、スキーマ破壊なし）。
+   - 法規・バランス 5 ルール（`LAW-001` バルコニー 2m 床面積算入、`LAW-002` 居室採光 1/7 目安、`PLAN-006` 子ども部屋公平性、`PLAN-007` 目標坪数乖離、`PLAN-008` 2F 水回り直下〔LDK/寝室上〕チェック）を追加する。
+6. **前回 Blueprint 保持（部分ブラッシュアップ）＆ レビュー AI 強化（要望チェック＋画像レビュー）**:
+   - 直前コンパイル済み Blueprint スナップショットを保持し、「8 割維持したまま北側廊下やパントリーだけ直す」部分反復を可能にする。
+   - 既存レビュー AI（`reviewer.rs`）へ **施主要望チェックリスト照合** と **Rust Core 生成の 1F/2F 簡易平面図 PNG 画像（マルチモーダル対応モデル時）** を供給する。
+7. **2D 図面視認性刷新（開口・下階透かし・外周寸法線・ステータス法規比率）& AI Web 検索 & AI モデル設定 UI**:
+   - 壁欠き込み開口表現、2F 表示時の **下階透かし（オニオンスキン）**、建物外周 4 辺の **寸法線（mm / 間）**、ステータスバーでの **階別坪数・建ぺい率/容積率常時表示** を実装する。
+   - 独立スライスとして 3 層フォールバック Web 検索基盤（Phase 5）および AI モデル複数登録設定 UI・レビュー時モデル選択ダイアログ（Phase 6）を追加する。
 
 ---
 
@@ -83,7 +89,7 @@ flowchart TD
 | `Stair` | `entry_side`, `exit_side`, `turn_direction`, `corner_style` | `#[serde(default, ...)]` | v1/v2 ファイルは `None / Default` で透過読込 |
 | `Floor` | `fixtures: Vec<Fixture>` | `#[serde(default, skip_serializing_if = "Vec::is_empty")]` | v1/v2 ファイルは空配列で透過読込 |
 | `LockSet` | `locked_fixtures: BTreeSet<FixtureId>` | `#[serde(default, skip_serializing_if = "BTreeSet::is_empty")]` | v1/v2 ファイルは空集合で透過読込 |
-| `ProjectDocument` | `circulation_preferences: CirculationPreferences` | `#[serde(default, skip_serializing_if = "CirculationPreferences::is_default")]` | v1/v2 ファイルは空既定値で透過読込 |
+| `ProjectDocument` | `circulation_preferences: CirculationPreferences`, `last_compiled_blueprint: Option<StoredBlueprintSnapshot>` | `#[serde(default, skip_serializing_if = ...)]` | v1/v2 ファイルは既定値/`None` で透過読込 |
 | `AiSettings` | `web_search: WebSearchSettings`（Phase 5：`ai-settings.json`） | `#[serde(default)]` | 旧設定ファイルは既定値で透過読込 |
 
 - 既存 `crates/hap-storage/src/lib.rs` の `migrate_project_json`（実装済み）を `1 | 2 =>` で `SCHEMA_VERSION = 3` へ昇格する最小拡張のみ行う。
@@ -94,7 +100,7 @@ flowchart TD
 
 | 不変条件（[AGENTS.md](../../AGENTS.md) §4） | 適合 | 根拠箇所 |
 | :--- | :---: | :--- |
-| **1. Rust Core 集約** | 適合 | `Stair`/`Fixture`/`CirculationPreferences` モデル、5種階段ジオメトリ、設備カタログ＆自動配置、開口分類、全館動線・生活動線・法規4ルール検証、階段/バルコニー面積算入、既存 `reviewer.rs` 連携、Web 検索・HTML 抽出・SSRF 防御すべてを Rust クレートへ集約（[02](./02-stair-model-and-geometry-engine.md), [03](./03-static-circulation-and-stair-validation.md), [05](./05-ai-web-search-and-browser-design.md)）。 |
+| **1. Rust Core 集約** | 適合 | `Stair`/`Fixture`/`CirculationPreferences`/`StoredBlueprintSnapshot` モデル、5種階段ジオメトリ、設備カタログ＆家具目安自動配置、開口分類、全館動線・生活動線・法規5ルール検証、階段/バルコニー面積算入、既存 `reviewer.rs` 連携＋Rust 側簡易平面図 PNG 生成、Web 検索・HTML 抽出・SSRF 防御すべてを Rust クレートへ集約（[02](./02-stair-model-and-geometry-engine.md), [03](./03-static-circulation-and-stair-validation.md), [05](./05-ai-web-search-and-browser-design.md)）。 |
 | **2. 薄い Tauri UI（将来 GPUI 載せ替え）** | 適合 | UI は ViewModel DTO の SVG 描画と `PatchBatch` / `UiCommand` 送信のみ。Web 検索・レビューモデル検証も Rust Core 側で完結させ、Tauri 層へ業務ロジックを漏らさない（[04](./04-2d-floorplan-ui-and-test-plan.md), [05 §2](./05-ai-web-search-and-browser-design.md), [06 §4](./06-ai-model-settings-and-review-dialog.md)）。 |
 | **3. 3D ビューワー別プロセス分離** | 適合 | `Stair` の向き・コーナー種別および `Fixture` の種別・バリアント・3D 寸法が `live-scene.json` へそのまま出力され、Milestone 2 の Godot 3D モデリングへ無破壊連携する（[02 §3.4](./02-stair-model-and-geometry-engine.md)）。 |
 | **4. プラグイン境界** | 適合 | `ProjectDocument` 単一モデル構造および `plugin_extensions` 名前空間境界を変更しない。 |
