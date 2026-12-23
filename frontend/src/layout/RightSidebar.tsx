@@ -35,6 +35,7 @@ interface RightSidebarProps {
     expectedBaseRevision: number,
   ) => void;
   onRejectProposal: (runId: string) => void;
+  onRequestAiReview?: (sessionId: string) => void;
   onApplyHumanPatch: (batch: PatchBatch) => void;
   onSetLock: (target: LockTarget, locked: boolean) => void;
   onOpenSettings: () => void;
@@ -57,6 +58,7 @@ export function RightSidebar({
   onUnlockSecretVault,
   onApproveProposal,
   onRejectProposal,
+  onRequestAiReview,
   onApplyHumanPatch,
   onSetLock,
   onOpenSettings,
@@ -117,6 +119,7 @@ export function RightSidebar({
             onUnlockSecretVault={onUnlockSecretVault}
             onApproveProposal={onApproveProposal}
             onRejectProposal={onRejectProposal}
+            onRequestReview={onRequestAiReview}
             onOpenSettings={onOpenSettings}
             thinkingEffort={thinkingEffort}
             onChangeThinkingEffort={onChangeThinkingEffort}

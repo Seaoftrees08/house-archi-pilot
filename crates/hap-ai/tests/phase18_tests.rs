@@ -330,6 +330,7 @@ async fn t_18_02_fetch_provider_models_and_secret_redaction() {
         }],
         registered_secret_keys: vec![],
         max_retries: 2,
+        ..AiSettings::default()
     };
     assert!(ag_bad_settings.validate().is_err());
 
@@ -349,6 +350,7 @@ async fn t_18_02_fetch_provider_models_and_secret_redaction() {
         }],
         registered_secret_keys: vec![],
         max_retries: 2,
+        ..AiSettings::default()
     };
     assert!(opencode_bad.validate().is_err());
 
@@ -463,6 +465,7 @@ fn main() {{
         profiles: vec![ag_profile.clone()],
         registered_secret_keys: vec![],
         max_retries: 2,
+        ..AiSettings::default()
     };
     ag_settings.validate().expect("valid agy profile");
 

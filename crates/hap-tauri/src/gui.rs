@@ -4,9 +4,9 @@ use std::sync::{Arc, Mutex};
 
 use hap_app_api::ModuleGrid::Shaku910;
 use hap_app_api::{
-    AiCancelHandle, AiSettings, AppController, DomainEvent, EncryptedVaultCredentialStore,
-    ManagedCredentialStore, ModuleGrid, OsKeyringMasterKeyBackend, ProviderKind, SecretRef,
-    ThinkingEffort, UiCommand, UnavailableVaultCredentialStore, ViewModel,
+    AiActivityEvent, AiCancelHandle, AiSettings, AppController, DomainEvent,
+    EncryptedVaultCredentialStore, ManagedCredentialStore, ModuleGrid, OsKeyringMasterKeyBackend,
+    ProviderKind, SecretRef, ThinkingEffort, UiCommand, UnavailableVaultCredentialStore, ViewModel,
 };
 use tauri::{Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
@@ -254,8 +254,7 @@ pub async fn submit_ai_prompt(
     let _ = app.emit(DOMAIN_EVENT_CHANNEL, &DomainEvent::AiSessionsUpdated);
 
     // Stage 2: ロックを一切保持せずに非同期 LLM 通信 + 検証リトライを実行
-    let (activity_tx, mut activity_rx) =
-        tokio::sync::mpsc::unbounded_channel::<hap_app_api::AiActivityEvent>();
+    let (activity_tx, mut activity_rx) = tokio::sync::mpsc::unbounded_channel::<AiActivityEvent>();
     let app_for_activity = app.clone();
     let sid_for_activity = target_sid.clone();
     let activity_task = tokio::spawn(async move {
@@ -290,6 +289,104 @@ pub async fn submit_ai_prompt(
             .map_err(|_| "controller lock poisoned".to_string())?;
         let events = guard
             .finish_ai_prompt_for_session(&target_sid, outcome)
+            .map_err(|e| e.to_string())?;
+        let view_model = guard.view_model();
+        TauriDispatchResponse { events, view_model }
+    };
+    emit_events(&app, &resp.events);
+    Ok(resp)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn request_ai_review(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, GuiAppState>,
+    session_id: String,
+) -> Result<TauriDispatchResponse, String> {
+    struct ReviewAbortGuard {
+        controller: Arc<Mutex<AppController>>,
+        active_cancels: Arc<Mutex<HashMap<String, (String, AiCancelHandle)>>>,
+        session_id: String,
+        run_id: String,
+        completed: bool,
+    }
+    impl Drop for ReviewAbortGuard {
+        fn drop(&mut self) {
+            if !self.completed {
+                if let Ok(mut cancel_guard) = self.active_cancels.lock()
+                    && cancel_guard
+                        .get(&self.session_id)
+                        .is_some_and(|(id, _)| id == &self.run_id)
+                {
+                    cancel_guard.remove(&self.session_id);
+                }
+                if let Ok(mut guard) = self.controller.lock() {
+                    let _ = guard.abort_ai_review_in_session(&self.session_id);
+                }
+            }
+        }
+    }
+
+    // Stage 1: 短時間ロックで 4 条件ガード検証 & レビュー準備
+    let (prepared, cancel_handle, run_id) = {
+        let mut guard = state
+            .controller
+            .lock()
+            .map_err(|_| "controller lock poisoned".to_string())?;
+        let (prepared, handle) = guard
+            .begin_ai_review(&session_id)
+            .map_err(|e| e.to_string())?;
+        let rid = format!("review-{}", prepared.run_id());
+        if let Ok(mut cancel_guard) = state.active_cancels.lock() {
+            cancel_guard.insert(session_id.clone(), (rid.clone(), handle.clone()));
+        }
+        (prepared, handle, rid)
+    };
+    let _ = cancel_handle;
+    let mut abort_guard = ReviewAbortGuard {
+        controller: Arc::clone(&state.controller),
+        active_cancels: Arc::clone(&state.active_cancels),
+        session_id: session_id.clone(),
+        run_id: run_id.clone(),
+        completed: false,
+    };
+
+    // Stage 2: ロック外でレビュー AI 通信 & 修正・非退行検証
+    let (activity_tx, mut activity_rx) = tokio::sync::mpsc::unbounded_channel::<AiActivityEvent>();
+    let app_for_activity = app.clone();
+    let sid_for_activity = session_id.clone();
+    let activity_task = tokio::spawn(async move {
+        while let Some(ev) = activity_rx.recv().await {
+            let _ = app_for_activity.emit(
+                DOMAIN_EVENT_CHANNEL,
+                &DomainEvent::AiActivityUpdated {
+                    session_id: sid_for_activity.clone(),
+                    run_id: ev.run_id,
+                    item: ev.item,
+                },
+            );
+        }
+    });
+    let outcome =
+        AppController::execute_ai_review_detached_with_activities(prepared, activity_tx).await;
+    let _ = activity_task.await;
+
+    // Stage 3: 短時間ロックで結果反映
+    abort_guard.completed = true;
+    let resp = {
+        if let Ok(mut cancel_guard) = state.active_cancels.lock()
+            && cancel_guard
+                .get(&session_id)
+                .is_some_and(|(id, _)| id == &run_id)
+        {
+            cancel_guard.remove(&session_id);
+        }
+        let mut guard = state
+            .controller
+            .lock()
+            .map_err(|_| "controller lock poisoned".to_string())?;
+        let events = guard
+            .finish_ai_review_for_session(&session_id, outcome)
             .map_err(|e| e.to_string())?;
         let view_model = guard.view_model();
         TauriDispatchResponse { events, view_model }
@@ -567,6 +664,7 @@ pub fn run() {
             delete_ai_session,
             update_ai_session_config,
             submit_ai_prompt,
+            request_ai_review,
             cancel_ai_prompt,
             get_ai_settings,
             update_ai_settings,

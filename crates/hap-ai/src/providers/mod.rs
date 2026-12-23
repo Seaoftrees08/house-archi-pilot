@@ -640,6 +640,51 @@ pub fn compile_floorplan_blueprint_parameters_schema() -> Value {
     })
 }
 
+pub fn propose_design_brief_parameters_schema() -> Value {
+    let axis_enum = json!([
+        "zoning_acoustics",
+        "daily_circulation",
+        "passive_site",
+        "structure_cost",
+        "spatial_comfort",
+        "storage_first",
+        "future_flexibility"
+    ]);
+    json!({
+        "type": "object",
+        "required": ["priority_ranking", "rationale"],
+        "properties": {
+            "priority_ranking": {
+                "type": "array",
+                "description": "All 7 DesignPrincipleAxis values in unique priority order (index 0 is highest priority).",
+                "minItems": 7,
+                "maxItems": 7,
+                "items": { "type": "string", "enum": axis_enum }
+            },
+            "must_haves": {
+                "type": "array",
+                "description": "Up to 12 short required tags (each <= 80 chars).",
+                "maxItems": 12,
+                "items": { "type": "string" }
+            },
+            "avoid_list": {
+                "type": "array",
+                "description": "Up to 12 short items to avoid (each <= 80 chars).",
+                "maxItems": 12,
+                "items": { "type": "string" }
+            },
+            "tradeoff_summary": {
+                "type": "string",
+                "description": "Brief summary of how to resolve conflicting goals (<= 240 chars)."
+            },
+            "rationale": {
+                "type": "string",
+                "description": "Reason for proposing this DesignBrief update."
+            }
+        }
+    })
+}
+
 pub fn review_floorplan_parameters_schema() -> Value {
     json!({
         "type": "object",
@@ -695,6 +740,11 @@ pub fn tool_definitions_for_mode(mode: AiToolMode) -> Vec<ToolDefinition> {
                 name: "ask_user_questions",
                 description: "Ask the user structured multiple-choice questions to clarify floorplan requirements.",
                 parameters: ask_user_questions_parameters_schema(),
+            },
+            ToolDefinition {
+                name: "propose_design_brief",
+                description: "Propose a human-approved update to the project DesignBrief (7-axis priority ranking, must-haves, avoid list, tradeoff summary). Use when summarizing or adjusting design priorities with the user.",
+                parameters: propose_design_brief_parameters_schema(),
             },
         ],
         AiToolMode::Stage2Zoning => vec![ToolDefinition {

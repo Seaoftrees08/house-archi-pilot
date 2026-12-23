@@ -1463,3 +1463,208 @@ dialog.modal-dialog::backdrop {
   max-height: 220px;
   overflow-y: auto;
 }
+
+/* Phase 1.5b: 設計方針 (DesignBrief) パネル・差分カード・レビューボタン */
+.design-brief-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 12px;
+}
+
+.brief-score-summary {
+  padding: 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-elevated);
+}
+
+.brief-score-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 13px;
+}
+
+.brief-score-deductions {
+  margin: 6px 0 0;
+  padding-left: 16px;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.brief-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.brief-section-title {
+  font-weight: 600;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.brief-preset-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+
+.brief-preset-btn {
+  font-size: 11px;
+  padding: 5px 6px;
+}
+
+.brief-ranking-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.brief-ranking-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-elevated);
+}
+
+.brief-rank-num {
+  width: 16px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.brief-axis-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.brief-axis-score {
+  padding: 0 5px;
+  border-radius: 8px;
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.brief-axis-score.good {
+  background: rgba(34, 197, 94, 0.2);
+  color: #86efac;
+}
+
+.brief-axis-score.warn {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fcd34d;
+}
+
+.brief-axis-score.low {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
+}
+
+.brief-rank-controls {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.brief-rank-controls button {
+  padding: 1px 5px;
+  font-size: 11px;
+  line-height: 1.2;
+}
+
+.brief-tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.brief-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 10px;
+  font-size: 11px;
+  background: rgba(59, 130, 246, 0.2);
+  color: #bfdbfe;
+}
+
+.brief-tag.avoid {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fecaca;
+}
+
+.brief-tag button {
+  padding: 0 2px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.brief-tag-form {
+  display: flex;
+  gap: 4px;
+}
+
+.brief-tag-form input {
+  flex: 1;
+  min-width: 0;
+}
+
+.brief-apply-btn {
+  align-self: flex-end;
+}
+
+.diff-card-brief {
+  border-color: #38bdf8;
+}
+
+.diff-brief-compare {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  margin-bottom: 8px;
+}
+
+.diff-brief-row {
+  display: flex;
+  gap: 6px;
+}
+
+.diff-brief-label {
+  font-weight: 600;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.diff-brief-before {
+  color: var(--text-muted);
+}
+
+.diff-brief-after {
+  color: #86efac;
+}
+
+.diff-review-btn {
+  border-color: #60a5fa;
+  color: #bfdbfe;
+}
+
+.reviewer-settings-section {
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 10px;
+}

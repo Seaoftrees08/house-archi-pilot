@@ -178,6 +178,61 @@ pub struct AiSessionRecord {
     pub messages: Vec<AiChatMessageRecord>,
 }
 
+/// 設計思想 7 軸（`DesignBrief` 優先順位ランキング用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum DesignPrincipleAxis {
+    /// 1. 暮らしの役割・音でエリア分け
+    ZoningAcoustics,
+    /// 2. 生活動線・家事動線
+    DailyCirculation,
+    /// 3. 土地・太陽・風・周囲の視線（日射取得/遮蔽含む）
+    PassiveSite,
+    /// 4. 頑丈さ・費用・無駄のなさ（直下率・箱形・廊下最小）
+    StructureCost,
+    /// 5. 広さの感じ方・居心地（視線の抜け・天井高）
+    SpatialComfort,
+    /// 6. 適所収納先行
+    StorageFirst,
+    /// 7. 数十年先の変化・将来 1F 完結
+    FutureFlexibility,
+}
+
+/// 設計思想 7 軸の全一覧。
+pub const ALL_DESIGN_PRINCIPLE_AXES: [DesignPrincipleAxis; 7] = [
+    DesignPrincipleAxis::ZoningAcoustics,
+    DesignPrincipleAxis::DailyCirculation,
+    DesignPrincipleAxis::PassiveSite,
+    DesignPrincipleAxis::StructureCost,
+    DesignPrincipleAxis::SpatialComfort,
+    DesignPrincipleAxis::StorageFirst,
+    DesignPrincipleAxis::FutureFlexibility,
+];
+
+/// `DesignBrief.must_haves` / `avoid_list` の最大件数。
+pub const MAX_DESIGN_BRIEF_ITEMS: usize = 12;
+/// `DesignBrief.must_haves` / `avoid_list` 各要素の最大文字数。
+pub const MAX_DESIGN_BRIEF_ITEM_CHARS: usize = 80;
+/// `DesignBrief.tradeoff_summary` の最大文字数。
+pub const MAX_DESIGN_BRIEF_TRADEOFF_CHARS: usize = 240;
+
+/// プロジェクトの設計方針（7 軸優先順位・必須/回避タグ・トレードオフ要約）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DesignBrief {
+    /// 7 軸の重複なし全順序（先頭が最優先＝1 位、末尾が 7 位）。
+    pub priority_ranking: Vec<DesignPrincipleAxis>,
+    /// 必須要望の簡潔なタグ・短文（最大 12 件・各 80 文字以内）。
+    #[serde(default)]
+    pub must_haves: Vec<String>,
+    /// 避けたい事項の簡潔なタグ・短文（最大 12 件・各 80 文字以内）。
+    #[serde(default)]
+    pub avoid_list: Vec<String>,
+    /// 競合時の判断基準要約（最大 240 文字）。
+    #[serde(default)]
+    pub tradeoff_summary: String,
+}
+
 /// プロジェクト全体の単一データモデル（Core 正本）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -197,6 +252,9 @@ pub struct ProjectDocument {
     /// マルチセッション AI チャット履歴（`.hap-savefile` 永続化対象、API キー等の秘密情報は保持しない）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ai_sessions: Vec<AiSessionRecord>,
+    /// 設計方針（7 軸優先順位・必須/回避タグ・トレードオフ要約）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design_brief: Option<DesignBrief>,
 }
 
 /// プロジェクトメタデータ。

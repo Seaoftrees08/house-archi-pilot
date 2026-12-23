@@ -13,8 +13,15 @@ use crate::{DEFAULT_MAX_RETRIES, SecretRef};
 pub const MIN_PROVIDER_TIMEOUT_SECS: u64 = 1;
 pub const MAX_PROVIDER_TIMEOUT_SECS: u64 = 600;
 pub const DEFAULT_PROVIDER_TIMEOUT_SECS: u64 = 180;
+pub const DEFAULT_REVIEWER_MAX_ROUNDS: u8 = 1;
+pub const MIN_REVIEWER_MAX_ROUNDS: u8 = 1;
+pub const MAX_REVIEWER_MAX_ROUNDS: u8 = 2;
 pub const ALLOWED_CLI_COMMANDS: &[&str] =
     &["claude", "codex", "gemini", "ollama", "opencode", "agy"];
+
+fn default_reviewer_max_rounds() -> u8 {
+    DEFAULT_REVIEWER_MAX_ROUNDS
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -96,6 +103,15 @@ pub struct AiSettings {
     pub profiles: Vec<ProviderProfile>,
     pub registered_secret_keys: Vec<String>,
     pub max_retries: u8,
+    /// 自動壁打ちレビューの有効/無効（既定: false＝手動トリガー既定）。
+    #[serde(default)]
+    pub reviewer_enabled: bool,
+    /// レビュー AI に使用する登録済みプロファイル ID。
+    #[serde(default)]
+    pub reviewer_profile_id: Option<String>,
+    /// 自動壁打ち有効時の最大ラウンド数（既定: 1、許容範囲: 1..=2）。
+    #[serde(default = "default_reviewer_max_rounds")]
+    pub reviewer_max_rounds: u8,
 }
 
 impl Default for AiSettings {
@@ -105,6 +121,9 @@ impl Default for AiSettings {
             profiles: Vec::new(),
             registered_secret_keys: Vec::new(),
             max_retries: DEFAULT_MAX_RETRIES,
+            reviewer_enabled: false,
+            reviewer_profile_id: None,
+            reviewer_max_rounds: DEFAULT_REVIEWER_MAX_ROUNDS,
         }
     }
 }
@@ -130,6 +149,14 @@ pub enum AiSettingsError {
 
     #[error("active_profile_id '{0}' does not match any configured profile")]
     UnknownActiveProfile(String),
+
+    #[error("reviewer_profile_id '{0}' does not match any configured profile")]
+    UnknownReviewerProfile(String),
+
+    #[error(
+        "reviewer_max_rounds ({0}) must be in {MIN_REVIEWER_MAX_ROUNDS}..={MAX_REVIEWER_MAX_ROUNDS}"
+    )]
+    InvalidReviewerMaxRounds(u8),
 
     #[error("local_llm profile '{0}' requires a loopback endpoint_url: {1}")]
     InvalidLocalEndpoint(String, String),
@@ -311,6 +338,19 @@ impl AiSettings {
             && !profile_ids.contains(active_id.as_str())
         {
             return Err(AiSettingsError::UnknownActiveProfile(active_id.clone()));
+        }
+
+        if !(MIN_REVIEWER_MAX_ROUNDS..=MAX_REVIEWER_MAX_ROUNDS).contains(&self.reviewer_max_rounds)
+        {
+            return Err(AiSettingsError::InvalidReviewerMaxRounds(
+                self.reviewer_max_rounds,
+            ));
+        }
+
+        if let Some(reviewer_id) = &self.reviewer_profile_id
+            && !profile_ids.contains(reviewer_id.as_str())
+        {
+            return Err(AiSettingsError::UnknownReviewerProfile(reviewer_id.clone()));
         }
 
         let mut secret_keys = HashSet::new();

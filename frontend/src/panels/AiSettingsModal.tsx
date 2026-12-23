@@ -209,6 +209,15 @@ export function AiSettingsModal({
     activeProfile?.cli_command ?? initialPreset.defaultCliCommand,
   );
   const [maxRetries, setMaxRetries] = useState(aiSettings.max_retries);
+  const [reviewerEnabled, setReviewerEnabled] = useState(
+    Boolean(aiSettings.reviewer_enabled),
+  );
+  const [reviewerProfileId, setReviewerProfileId] = useState(
+    aiSettings.reviewer_profile_id ?? "",
+  );
+  const [reviewerMaxRounds, setReviewerMaxRounds] = useState(
+    aiSettings.reviewer_max_rounds ?? 1,
+  );
   const [timeoutSecs, setTimeoutSecs] = useState(
     activeProfile?.timeout_secs ?? 180,
   );
@@ -218,7 +227,15 @@ export function AiSettingsModal({
 
   useEffect(() => {
     setMaxRetries(aiSettings.max_retries);
-  }, [aiSettings.max_retries]);
+    setReviewerEnabled(Boolean(aiSettings.reviewer_enabled));
+    setReviewerProfileId(aiSettings.reviewer_profile_id ?? "");
+    setReviewerMaxRounds(aiSettings.reviewer_max_rounds ?? 1);
+  }, [
+    aiSettings.max_retries,
+    aiSettings.reviewer_enabled,
+    aiSettings.reviewer_profile_id,
+    aiSettings.reviewer_max_rounds,
+  ]);
 
   useEffect(() => {
     const dlg = dialogRef.current;
@@ -467,6 +484,9 @@ export function AiSettingsModal({
                   profiles: [...remaining, newProfile],
                   registered_secret_keys: nextRegisteredKeys,
                   max_retries: Math.min(2, Math.max(0, Math.round(maxRetries))),
+                  reviewer_enabled: reviewerProfileId.trim() ? reviewerEnabled : false,
+                  reviewer_profile_id: reviewerProfileId.trim() || null,
+                  reviewer_max_rounds: reviewerMaxRounds === 2 ? 2 : 1,
                 });
                 setFeedback(
                   `プロバイダ '${newProfile.display_name}' (${newProfile.model_name}) を保存して有効化しました。`,
@@ -629,6 +649,78 @@ export function AiSettingsModal({
           </form>
         </section>
 
+        <section className="modal-section reviewer-settings-section">
+          <h2>レビュー AI（客観レビュー）</h2>
+          <div className="modal-form">
+            <label>
+              レビュー用プロファイル
+              <select
+                aria-label="レビュー用プロファイル"
+                value={reviewerProfileId}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setReviewerProfileId(next);
+                  if (!next.trim()) {
+                    setReviewerEnabled(false);
+                  }
+                }}
+              >
+                <option value="">なし（未設定）</option>
+                {aiSettings.profiles.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.display_name} ({p.model_name})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="palette-checkbox">
+              <input
+                type="checkbox"
+                aria-label="自動壁打ちレビューを有効化"
+                checked={Boolean(reviewerProfileId.trim()) && reviewerEnabled}
+                disabled={!reviewerProfileId.trim()}
+                onChange={(e) => setReviewerEnabled(e.target.checked)}
+              />
+              自動壁打ちレビューを有効化（BlueprintFull 合格後に自動実行）
+            </label>
+            <label>
+              最大ラウンド数 (1〜2)
+              <select
+                aria-label="最大ラウンド数"
+                value={reviewerMaxRounds}
+                onChange={(e) => setReviewerMaxRounds(Number(e.target.value) === 2 ? 2 : 1)}
+              >
+                <option value={1}>1 ラウンド</option>
+                <option value={2}>2 ラウンド</option>
+              </select>
+            </label>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={saving}
+              onClick={async () => {
+                setSaving(true);
+                setFeedback(null);
+                try {
+                  await onUpdateSettings({
+                    ...aiSettings,
+                    reviewer_enabled: reviewerProfileId.trim() ? reviewerEnabled : false,
+                    reviewer_profile_id: reviewerProfileId.trim() || null,
+                    reviewer_max_rounds: reviewerMaxRounds === 2 ? 2 : 1,
+                  });
+                  setFeedback("レビュー AI 設定を保存しました。");
+                } catch (err) {
+                  setFeedback(`レビュー設定保存エラー: ${String(err)}`);
+                } finally {
+                  setSaving(false);
+                }
+              }}
+            >
+              レビュー設定を保存
+            </button>
+          </div>
+        </section>
+
         <details className="modal-details">
           <summary>詳細設定・登録済みプロファイル・暗号化ストア管理</summary>
           <div className="modal-details-body">
@@ -723,10 +815,18 @@ export function AiSettingsModal({
                               aiSettings.active_profile_id === p.id
                                 ? (nextProfiles[0]?.id ?? null)
                                 : aiSettings.active_profile_id;
+                            const removingReviewer =
+                              aiSettings.reviewer_profile_id === p.id;
                             await onUpdateSettings({
                               ...aiSettings,
                               active_profile_id: nextActive,
                               profiles: nextProfiles,
+                              reviewer_profile_id: removingReviewer
+                                ? null
+                                : (aiSettings.reviewer_profile_id ?? null),
+                              reviewer_enabled: removingReviewer
+                                ? false
+                                : Boolean(aiSettings.reviewer_enabled),
                             });
                             setFeedback(`プロファイル '${p.display_name}' を削除しました。`);
                           }}

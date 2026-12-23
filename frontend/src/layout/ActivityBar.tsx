@@ -14,7 +14,7 @@ export function ActivityBar({ onTriggerCalculation }: ActivityBarProps) {
   const setLeftSidebarTab = useUiStore((s) => s.setLeftSidebarTab);
   const setSettingsOpen = useUiStore((s) => s.setSettingsOpen);
 
-  const toggleLeftTab = (tab: "outline" | "palette") => {
+  const toggleLeftTab = (tab: "outline" | "palette" | "brief") => {
     if (leftSidebarOpen && leftSidebarTab === tab) {
       setLeftSidebarOpen(false);
     } else {
@@ -48,6 +48,21 @@ export function ActivityBar({ onTriggerCalculation }: ActivityBarProps) {
           <rect x="3" y="3" width="8" height="8" rx="1" />
           <circle cx="17" cy="7" r="4" />
           <path d="M4 20l6-7 6 7z" />
+        </svg>
+      </button>
+
+      <button
+        type="button"
+        className={`activity-btn ${leftSidebarOpen && leftSidebarTab === "brief" ? "active" : ""}`}
+        title="設計方針 (Brief)"
+        aria-label="設計方針"
+        onClick={() => toggleLeftTab("brief")}
+      >
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+          <path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2" />
+          <rect x="9" y="3" width="6" height="4" rx="1" />
+          <line x1="9" y1="12" x2="15" y2="12" />
+          <line x1="9" y1="16" x2="13" y2="16" />
         </svg>
       </button>
 

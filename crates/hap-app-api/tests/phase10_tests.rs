@@ -326,6 +326,7 @@ async fn t_t03_detached_ai_nonblocking_cancel_and_credential_hydration() {
         ],
         registered_secret_keys: vec!["openai_key".to_string()],
         max_retries: 2,
+        ..AiSettings::default()
     };
     save_ai_settings(&settings_path, &settings).unwrap();
 
@@ -486,6 +487,7 @@ async fn t_t03_stage2_new_project_rejects_stale_ai_outcome_and_save_syncs_live_s
         }],
         registered_secret_keys: vec!["openai_key".to_string()],
         max_retries: 2,
+        ..AiSettings::default()
     };
 
     let mut ctrl = AppController::with_managed_store(doc, Some(live_dir), store, None);

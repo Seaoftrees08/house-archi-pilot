@@ -19,6 +19,9 @@ fn t_t04_ipc_dtos_roundtrip_and_reject_unknown_fields() {
 
     // ViewModel に未知フィールドが入ると拒否されること
     let mut vm_val: serde_json::Value = serde_json::from_str(&vm_json).unwrap();
+    // Phase 1.5b: design_brief / quality_score 未設定時は JSON 省略され、後方互換で復元可能
+    assert!(vm_val.get("design_brief").is_none());
+    assert!(vm_val.get("quality_score").is_none());
     vm_val
         .as_object_mut()
         .unwrap()
@@ -65,6 +68,7 @@ fn t_t04_ipc_dtos_roundtrip_and_reject_unknown_fields() {
             }],
             registered_secret_keys: vec!["local_k".to_string()],
             max_retries: 2,
+            ..AiSettings::default()
         },
         configured_secret_keys: vec!["local_k".to_string()],
         vault_status: VaultStatusMode::OsMasterKey,

@@ -190,6 +190,55 @@ export type SelectedElementProperties =
 
 export type ChangeSource = "human" | "ai_proposal";
 
+export type DesignPrincipleAxis =
+  | "zoning_acoustics"
+  | "daily_circulation"
+  | "passive_site"
+  | "structure_cost"
+  | "spatial_comfort"
+  | "storage_first"
+  | "future_flexibility";
+
+export const ALL_DESIGN_PRINCIPLE_AXES: DesignPrincipleAxis[] = [
+  "zoning_acoustics",
+  "daily_circulation",
+  "passive_site",
+  "structure_cost",
+  "spatial_comfort",
+  "storage_first",
+  "future_flexibility",
+];
+
+export const DESIGN_PRINCIPLE_LABELS: Record<DesignPrincipleAxis, string> = {
+  zoning_acoustics: "音・役割ゾーン分け",
+  daily_circulation: "生活・家事動線",
+  passive_site: "日射・風・視線",
+  structure_cost: "耐震・費用・合理性",
+  spatial_comfort: "広さの感じ方・居心地",
+  storage_first: "適所収納先行",
+  future_flexibility: "将来1F完結・可変性",
+};
+
+export interface DesignBrief {
+  priority_ranking: DesignPrincipleAxis[];
+  must_haves: string[];
+  avoid_list: string[];
+  tradeoff_summary: string;
+}
+
+export interface PlanQualityDeduction {
+  rule_id: string;
+  axis?: DesignPrincipleAxis | null;
+  points: number;
+  reason: string;
+}
+
+export interface PlanQualityScore {
+  total: number;
+  axis_scores?: Partial<Record<DesignPrincipleAxis, number>>;
+  deductions: PlanQualityDeduction[];
+}
+
 export type PatchOp =
   | { op: "update_site"; site: Site }
   | {
@@ -224,7 +273,8 @@ export type PatchOp =
   | { op: "add_stair"; floor_id: string; stair: Stair }
   | { op: "update_stair"; floor_id: string; stair: Stair }
   | { op: "remove_stair"; floor_id: string; stair_id: string }
-  | { op: "set_lock"; target: LockTarget; locked: boolean };
+  | { op: "set_lock"; target: LockTarget; locked: boolean }
+  | { op: "update_design_brief"; brief: DesignBrief | null };
 
 export interface PatchBatch {
   idempotency_key: string;
@@ -277,6 +327,9 @@ export interface AiSettings {
   profiles: ProviderProfile[];
   registered_secret_keys: string[];
   max_retries: number;
+  reviewer_enabled?: boolean;
+  reviewer_profile_id?: string | null;
+  reviewer_max_rounds?: number;
 }
 
 export type UiCommand =
@@ -590,6 +643,8 @@ export interface ViewModel {
   active_session_id: string;
   ai_sessions: AiSessionSummaryDto[];
   vault_status: VaultStatusMode;
+  design_brief?: DesignBrief | null;
+  quality_score?: PlanQualityScore | null;
 }
 
 export type DomainEvent =

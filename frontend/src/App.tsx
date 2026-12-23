@@ -251,6 +251,34 @@ export function App({ client: providedClient }: AppProps) {
     [client, refreshViewModel, setStatusMessage, viewModel?.active_session_id],
   );
 
+  const handleRequestAiReview = useCallback(
+    async (sessionId: string) => {
+      if (!client.requestAiReview) return;
+      const seq = ++vmSeqRef.current;
+      clearAiActivities(sessionId);
+      setRunningSessionIds((prev) => ({ ...prev, [sessionId]: true }));
+      setAiError(null);
+      try {
+        const resp = await client.requestAiReview(sessionId);
+        applyLatestViewModel(resp.view_model, seq);
+      } catch (err) {
+        if (mountedRef.current) {
+          setAiError(String(err));
+        }
+      } finally {
+        if (mountedRef.current) {
+          setRunningSessionIds((prev) => {
+            const next = { ...prev };
+            delete next[sessionId];
+            return next;
+          });
+          clearAiActivities(sessionId);
+        }
+      }
+    },
+    [applyLatestViewModel, clearAiActivities, client],
+  );
+
   const handleCreateSession = useCallback(async () => {
     if (!client.createAiSession) return;
     const seq = ++vmSeqRef.current;
@@ -747,6 +775,11 @@ export function App({ client: providedClient }: AppProps) {
                   void handleApproveProposal(r, k, rev)
                 }
                 onRejectProposal={(r) => void handleRejectProposal(r)}
+                onRequestAiReview={
+                  client.requestAiReview
+                    ? (sid) => void handleRequestAiReview(sid)
+                    : undefined
+                }
                 onApplyHumanPatch={(b) => void handleApplyHumanPatch(b)}
                 onSetLock={(t, l) => void handleSetLock(t, l)}
                 onOpenSettings={() => setSettingsOpen(true)}
