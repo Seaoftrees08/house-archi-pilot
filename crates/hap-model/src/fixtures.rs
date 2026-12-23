@@ -6,8 +6,8 @@ use crate::{
     Building, Column, ColumnId, ColumnKind, ConstructionMethod, EstimateGrade, EstimateProfile,
     Floor, FloorId, LockSet, Mm, ModuleGrid, Opening, OpeningId, OpeningKind, Point2,
     ProjectDocument, ProjectId, ProjectMetadata, RoadEdge, Roof, RoofKind, Room, RoomId, RoomKind,
-    SCHEMA_VERSION, Site, SiteRegulations, Stair, StairId, StairKind, SwingDirection, SwingSide,
-    Wall, WallId, WallRole,
+    SCHEMA_VERSION, Site, SiteRegulations, Stair, StairCornerStyle, StairId, StairKind,
+    StairTurnDirection, SwingDirection, SwingSide, Wall, WallId, WallRole,
 };
 
 fn rect(x0: i64, y0: i64, x1: i64, y1: i64) -> Vec<Point2> {
@@ -276,6 +276,10 @@ pub fn sample_two_story_house() -> ProjectDocument {
             tread_depth: Mm(210),
             from_floor: f1_id,
             to_floor: f2_id,
+            entry_side: None,
+            exit_side: None,
+            turn_direction: StairTurnDirection::default(),
+            corner_style: StairCornerStyle::default(),
         }],
     };
 

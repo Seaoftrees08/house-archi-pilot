@@ -285,6 +285,10 @@ fn t_19v_05_plan005a_equipment_minimums() {
         tread_depth: Mm(210),
         from_floor: f1.id,
         to_floor: FloorId::new_v4(),
+        entry_side: None,
+        exit_side: None,
+        turn_direction: Default::default(),
+        corner_style: Default::default(),
     });
     let doc = base_single_floor_doc(f1);
     let rep = validate_document(&doc, &blueprint_cfg());
@@ -324,6 +328,10 @@ fn t_19v_05_plan005a_equipment_minimums() {
         tread_depth: Mm(210),
         from_floor: f_ok.id,
         to_floor: FloorId::new_v4(),
+        entry_side: None,
+        exit_side: None,
+        turn_direction: Default::default(),
+        corner_style: Default::default(),
     });
     let doc_ok = base_single_floor_doc(f_ok);
     let rep_ok = validate_document(&doc_ok, &blueprint_cfg());
@@ -584,6 +592,10 @@ fn t_19v_10_struct003_blocked_stair_entry_and_exit() {
         tread_depth: Mm(210),
         from_floor: f1.id,
         to_floor: f2.id,
+        entry_side: None,
+        exit_side: None,
+        turn_direction: Default::default(),
+        corner_style: Default::default(),
     });
     // 1F と 2F の両方で階段とホールの境界を全周ソリッド壁で塞ぐ
     f1.walls
@@ -695,6 +707,10 @@ fn t_19v_16_struct003_interior_stair_and_sample_two_story_house() {
             tread_depth: Mm(210),
             from_floor: f1.id,
             to_floor: f2.id,
+            entry_side: None,
+            exit_side: None,
+            turn_direction: Default::default(),
+            corner_style: Default::default(),
         });
         if boxed_in {
             f1.walls

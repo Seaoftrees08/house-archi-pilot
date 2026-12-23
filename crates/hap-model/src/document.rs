@@ -8,7 +8,7 @@ use crate::{
 };
 
 /// 現行プロジェクトスキーマバージョン。
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// `AiActivityItem.summary` の最大文字数（UTF-8 文字境界基準）。
 pub const MAX_AI_ACTIVITY_SUMMARY_CHARS: usize = 200;
@@ -458,6 +458,112 @@ pub enum SwingDirection {
     None,
 }
 
+/// 建物ローカル座標系の 4 方位（+X: East, +Y: North, -X: West, -Y: South）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum CardinalSide {
+    North,
+    South,
+    East,
+    West,
+}
+
+impl CardinalSide {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::North => "north",
+            Self::South => "south",
+            Self::East => "east",
+            Self::West => "west",
+        }
+    }
+
+    pub fn unit_vector(self) -> (f64, f64) {
+        match self {
+            Self::North => (0.0, 1.0),
+            Self::South => (0.0, -1.0),
+            Self::East => (1.0, 0.0),
+            Self::West => (-1.0, 0.0),
+        }
+    }
+
+    pub fn opposite(self) -> Self {
+        match self {
+            Self::North => Self::South,
+            Self::South => Self::North,
+            Self::East => Self::West,
+            Self::West => Self::East,
+        }
+    }
+
+    pub fn is_perpendicular(self, other: Self) -> bool {
+        matches!(
+            (self, other),
+            (Self::North | Self::South, Self::East | Self::West)
+                | (Self::East | Self::West, Self::North | Self::South)
+        )
+    }
+
+    pub fn rotate_cw(self) -> Self {
+        match self {
+            Self::North => Self::East,
+            Self::East => Self::South,
+            Self::South => Self::West,
+            Self::West => Self::North,
+        }
+    }
+
+    pub fn rotate_ccw(self) -> Self {
+        match self {
+            Self::North => Self::West,
+            Self::West => Self::South,
+            Self::South => Self::East,
+            Self::East => Self::North,
+        }
+    }
+}
+
+/// 開口部の建築的意味役割（`hap-geometry` の決定論分類正本）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum OpeningSemanticRole {
+    EntranceDoor,
+    ServiceDoor,
+    InteriorDoor,
+    FixedWindow,
+    SweepWindow,
+    HighSideWindow,
+    WaistWindow,
+}
+
+/// L字・U字階段の昇降時回り方向（平面図を上から見た進行方向の曲がり方）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum StairTurnDirection {
+    /// 上りながら右折（時計回り）。
+    #[default]
+    Clockwise,
+    /// 上りながら左折（反時計回り）。
+    CounterClockwise,
+}
+
+/// 階段のコーナー・踊り場構成（日本の木造住宅 910mm/1000mm モジュール実務標準 5 プリセット）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum StairCornerStyle {
+    /// フラット踊り場（L字: 1×1P 平場、U字: 2×1P 1枚踊り場、Straight: 踊り場なし）。最も安全。
+    #[default]
+    FlatLanding,
+    /// 2 分割踊り場（U字 180°折り返しを中央 1 段差の 2 枚平場で構成。三角段なしで 1 段確保）。
+    SplitLanding2,
+    /// 90°あたり 2 段回り（45°分割：L字＝2段回り、U字＝4段回り）。1坪（2P×2P）U字の標準バランス型。
+    Winder2Per90,
+    /// 90°あたり 3 段回り（30°分割：L字＝3段回り、U字＝6段回り）。狭小・3階建・高階高向け。
+    Winder3Per90,
+    /// 直階段の中踊り場（Straight の途中に 1P 分のフラット踊り場を設置し転落リスクを軽減）。
+    MidLanding,
+}
+
 /// 階段。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -466,11 +572,22 @@ pub struct Stair {
     pub kind: StairKind,
     pub footprint: Vec<Point2>,
     pub width: Mm,
+    /// 蹴上げ段数（riser count）。
+    /// 日本の木造住宅実務標準（上階床を最上踏面とする上がり切り方式）に準拠し、
+    /// 例: step_count = 14 のとき蹴上 14 段・踏面 13 面（riser_height * step_count ≈ floor_height）。
     pub step_count: u16,
     pub riser_height: Mm,
     pub tread_depth: Mm,
     pub from_floor: FloorId,
     pub to_floor: FloorId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_side: Option<CardinalSide>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_side: Option<CardinalSide>,
+    #[serde(default)]
+    pub turn_direction: StairTurnDirection,
+    #[serde(default)]
+    pub corner_style: StairCornerStyle,
 }
 
 /// 階段種別。

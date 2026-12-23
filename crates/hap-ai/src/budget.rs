@@ -7,35 +7,7 @@ fn default_subdivision() -> u8 {
     1
 }
 
-/// 建物ローカル座標系における 4 方位（`+Y` 北, `-Y` 南, `+X` 東, `-X` 西）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum CardinalSide {
-    North,
-    South,
-    East,
-    West,
-}
-
-impl CardinalSide {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::North => "north",
-            Self::South => "south",
-            Self::East => "east",
-            Self::West => "west",
-        }
-    }
-
-    pub fn unit_vector(self) -> (f64, f64) {
-        match self {
-            Self::North => (0.0, 1.0),
-            Self::South => (0.0, -1.0),
-            Self::East => (1.0, 0.0),
-            Self::West => (-1.0, 0.0),
-        }
-    }
-}
+pub use hap_model::CardinalSide;
 
 /// 接道辺の算出結果。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

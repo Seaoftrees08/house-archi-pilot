@@ -1592,6 +1592,10 @@ pub fn compile_floorplan_blueprint(
                 tread_depth: Mm(220),
                 from_floor: floor_id,
                 to_floor,
+                entry_side: Some(st.entry_side_1f),
+                exit_side: Some(st.exit_side_2f),
+                turn_direction: hap_model::StairTurnDirection::default(),
+                corner_style: hap_model::StairCornerStyle::default(),
             });
         }
 

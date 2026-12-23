@@ -48,7 +48,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 #[test]
 fn t_20_01_v2_activities_roundtrip_and_v1_migration_and_v3_rejection() {
     let dir = TempDirGuard::new("hap-t20-01");
-    assert_eq!(SCHEMA_VERSION, 2);
+    assert_eq!(SCHEMA_VERSION, 3);
 
     let activity = AiActivityItem {
         id: "thinking-1".to_string(),
@@ -60,7 +60,7 @@ fn t_20_01_v2_activities_roundtrip_and_v1_migration_and_v3_rejection() {
         badge: Some("Stage 1".to_string()),
     };
 
-    // 1. v2 activities 往復一致（ai_sessions + ai_chat_history）
+    // 1. v3 activities 往復一致（ai_sessions + ai_chat_history）
     let mut doc = sample_two_story_house();
     let msg = AiChatMessageRecord {
         id: "msg-1".to_string(),
@@ -84,16 +84,16 @@ fn t_20_01_v2_activities_roundtrip_and_v1_migration_and_v3_rejection() {
         messages: vec![msg],
     });
 
-    let v2_path = dir.path().join("v2.hap-savefile");
-    save_project(&v2_path, &doc, &[]).unwrap();
-    let loaded_v2 = load_project(&v2_path).unwrap();
-    assert_eq!(loaded_v2.document.schema_version, 2);
+    let v3_cur_path = dir.path().join("v3.hap-savefile");
+    save_project(&v3_cur_path, &doc, &[]).unwrap();
+    let loaded_v3 = load_project(&v3_cur_path).unwrap();
+    assert_eq!(loaded_v3.document.schema_version, 3);
     assert_eq!(
-        loaded_v2.document.ai_chat_history[0].activities,
+        loaded_v3.document.ai_chat_history[0].activities,
         vec![activity.clone()]
     );
     assert_eq!(
-        loaded_v2.document.ai_sessions[0].messages[0].activities,
+        loaded_v3.document.ai_sessions[0].messages[0].activities,
         vec![activity]
     );
 
@@ -151,8 +151,8 @@ fn t_20_01_v2_activities_roundtrip_and_v1_migration_and_v3_rejection() {
         zw.write_all(&v1_bytes).unwrap();
         zw.finish().unwrap();
     }
-    let loaded_v1 = load_project(&v1_path).expect("v1 savefile must migrate transparently to v2");
-    assert_eq!(loaded_v1.document.schema_version, 2);
+    let loaded_v1 = load_project(&v1_path).expect("v1 savefile must migrate transparently to v3");
+    assert_eq!(loaded_v1.document.schema_version, 3);
     assert!(loaded_v1.document.ai_chat_history[0].activities.is_empty());
     assert!(
         loaded_v1.document.ai_sessions[0].messages[0]
@@ -160,31 +160,72 @@ fn t_20_01_v2_activities_roundtrip_and_v1_migration_and_v3_rejection() {
             .is_empty()
     );
 
-    // 3. 未来 v3 ファイル（manifest=3）は UnsupportedSchemaVersion(3) で拒否
-    let mut v3_doc = sample_two_story_house();
-    v3_doc.schema_version = 3;
-    let v3_bytes = serde_json::to_vec(&v3_doc).unwrap();
-    let v3_manifest = SavefileManifest {
+    // 2b. 旧 v2 ファイル（manifest=2, project=2, stair新フィールド欠落）を透過マイグレーションして読込
+    let mut v2_val = serde_json::to_value(sample_two_story_house()).unwrap();
+    let v2_obj = v2_val.as_object_mut().unwrap();
+    v2_obj.insert("schema_version".to_string(), serde_json::json!(2));
+    if let Some(stair) = v2_obj
+        .get_mut("building")
+        .and_then(|b| b.get_mut("floors"))
+        .and_then(|fs| fs.get_mut(0))
+        .and_then(|f| f.get_mut("stairs"))
+        .and_then(|ss| ss.get_mut(0))
+        .and_then(|s| s.as_object_mut())
+    {
+        stair.remove("entry_side");
+        stair.remove("exit_side");
+        stair.remove("turn_direction");
+        stair.remove("corner_style");
+    }
+    let v2_bytes = serde_json::to_vec(&v2_val).unwrap();
+    let v2_manifest = SavefileManifest {
         format_version: 1,
-        schema_version: 3,
-        app_version: "2.0.0".to_string(),
-        project_sha256: sha256_hex(&v3_bytes),
+        schema_version: 2,
+        app_version: "0.1.0".to_string(),
+        project_sha256: sha256_hex(&v2_bytes),
         assets: vec![],
     };
-    let v3_path = dir.path().join("future_v3.hap-savefile");
+    let v2_path = dir.path().join("legacy_v2.hap-savefile");
     {
-        let f = File::create(&v3_path).unwrap();
+        let f = File::create(&v2_path).unwrap();
         let mut zw = ZipWriter::new(f);
         let opts = SimpleFileOptions::default();
         zw.start_file("manifest.json", opts).unwrap();
-        zw.write_all(&serde_json::to_vec(&v3_manifest).unwrap())
+        zw.write_all(&serde_json::to_vec(&v2_manifest).unwrap())
             .unwrap();
         zw.start_file("project.json", opts).unwrap();
-        zw.write_all(&v3_bytes).unwrap();
+        zw.write_all(&v2_bytes).unwrap();
+        zw.finish().unwrap();
+    }
+    let loaded_v2 = load_project(&v2_path).expect("v2 savefile must migrate transparently to v3");
+    assert_eq!(loaded_v2.document.schema_version, 3);
+    assert_eq!(loaded_v2.document.building.floors[0].stairs[0].entry_side, None);
+
+    // 3. 未来 v4 ファイル（manifest=4）は UnsupportedSchemaVersion(4) で拒否
+    let mut v4_doc = sample_two_story_house();
+    v4_doc.schema_version = 4;
+    let v4_bytes = serde_json::to_vec(&v4_doc).unwrap();
+    let v4_manifest = SavefileManifest {
+        format_version: 1,
+        schema_version: 4,
+        app_version: "2.0.0".to_string(),
+        project_sha256: sha256_hex(&v4_bytes),
+        assets: vec![],
+    };
+    let v4_path = dir.path().join("future_v4.hap-savefile");
+    {
+        let f = File::create(&v4_path).unwrap();
+        let mut zw = ZipWriter::new(f);
+        let opts = SimpleFileOptions::default();
+        zw.start_file("manifest.json", opts).unwrap();
+        zw.write_all(&serde_json::to_vec(&v4_manifest).unwrap())
+            .unwrap();
+        zw.start_file("project.json", opts).unwrap();
+        zw.write_all(&v4_bytes).unwrap();
         zw.finish().unwrap();
     }
     assert!(matches!(
-        load_project(&v3_path),
-        Err(StorageError::UnsupportedSchemaVersion(3))
+        load_project(&v4_path),
+        Err(StorageError::UnsupportedSchemaVersion(4))
     ));
 }

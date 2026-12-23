@@ -253,6 +253,10 @@ fn t_19v_18_incremental_patch_rejects_invalid_stair_size_regression() {
         tread_depth: Mm(210),
         from_floor: f1_id,
         to_floor: f2_id,
+        entry_side: None,
+        exit_side: None,
+        turn_direction: Default::default(),
+        corner_style: Default::default(),
     };
     doc.building.floors.push(Floor {
         id: f1_id,
@@ -297,6 +301,10 @@ fn t_19v_18_incremental_patch_rejects_invalid_stair_size_regression() {
         tread_depth: Mm(210),
         from_floor: f1_id,
         to_floor: f2_id,
+        entry_side: None,
+        exit_side: None,
+        turn_direction: Default::default(),
+        corner_style: Default::default(),
     };
     let add_batch = PatchBatch {
         idempotency_key: "inc-add-small-stair".to_string(),
