@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::diagnostic::{Diagnostic, Severity, ValidationReport};
 use crate::plan_quality::{
-    collinear_overlap_len_mm, is_interior_exterior_wall, opening_overlaps_edge,
-    point_in_polygon_strict_scaled_i128, validate_plan_quality,
+    collinear_overlap_len_mm, effective_config_for_brief, is_interior_exterior_wall,
+    opening_overlaps_edge, point_in_polygon_strict_scaled_i128, validate_plan_quality,
 };
 use crate::site::{SiteValidationInput, validate_site_constraints};
 
@@ -75,6 +75,8 @@ impl Default for ValidationConfig {
 
 /// ドキュメント全体の決定論的整合性検査（`SITE-*`, `ROOM-*`, `DIM-*`, `OPEN-*`, `STRUCT-*`, および拡張プロファイルで `WALL-*`, `PLAN-*`）を実行する。
 pub fn validate_document(doc: &ProjectDocument, config: &ValidationConfig) -> ValidationReport {
+    let effective_config = effective_config_for_brief(doc, config);
+    let config = &effective_config;
     let mut report = ValidationReport::default();
 
     // 1. SITE-* ルール
