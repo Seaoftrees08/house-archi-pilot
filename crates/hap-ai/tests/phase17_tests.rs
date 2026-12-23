@@ -471,6 +471,58 @@ async fn three_stage_pipeline_emits_structured_ai_activity_events() {
     );
 }
 
+#[tokio::test]
+async fn pr13_review_guide_removes_legacy_tool_and_stage1_retry_emits_activity() {
+    let guide = include_str!("../src/architectural_guide.md");
+    assert!(
+        !guide.contains("plan_layout_steps"),
+        "architectural_guide.md must not reference deprecated plan_layout_steps"
+    );
+    assert!(guide.contains("calculate_area_budget"));
+
+    let doc = hap_model::fixtures::starter_project("test", hap_model::ModuleGrid::Shaku910 {});
+    let engine = PatchEngine::new(doc);
+    let store = Arc::new(InMemoryCredentialStore::default());
+
+    let bad_budget = LlmResponse {
+        tool_calls: vec![hap_ai::LlmToolCall {
+            name: "calculate_area_budget".to_string(),
+            arguments_json: r#"{"target_floors":"invalid"}"#.to_string(),
+        }],
+        ..Default::default()
+    };
+    let reply = LlmResponse {
+        assistant_message: Some("再試行後の応答です。".to_string()),
+        ..Default::default()
+    };
+
+    let mock = MockLlmProvider::new("openai", vec![Ok(bad_budget), Ok(reply)]);
+    let mut orch = AiOrchestrator::new(store);
+    let input = orch.prepare_detached_run(&engine, "gpt-test", "平屋を検討したい");
+    let (_tx, rx) = tokio::sync::watch::channel(false);
+    let (act_tx, mut act_rx) = tokio::sync::mpsc::unbounded_channel();
+    let outcome = hap_ai::execute_detached_ai_with_activities(&input, &mock, rx, act_tx).await;
+
+    assert_eq!(
+        outcome.assistant_message.as_deref(),
+        Some("再試行後の応答です。")
+    );
+    let mut streamed = Vec::new();
+    while let Ok(ev) = act_rx.try_recv() {
+        streamed.push(ev);
+    }
+    assert!(streamed.iter().any(|e| {
+        e.item.kind == hap_model::AiActivityKind::Retry
+            && e.item.status == hap_model::AiActivityStatus::Failed
+            && e.item.summary.contains("Stage 1")
+    }));
+    assert!(outcome.activities.iter().any(|a| {
+        a.kind == hap_model::AiActivityKind::Retry
+            && a.status == hap_model::AiActivityStatus::Failed
+            && a.summary.contains("Stage 1")
+    }));
+}
+
 #[test]
 fn t_20_02_activity_sanitizes_secrets_and_clamps_lengths_and_count() {
     let secret = "sk-test-secret-12345";

@@ -8,14 +8,18 @@ interface AiActivityGroupProps {
   defaultExpanded?: boolean;
 }
 
-function formatTotalDuration(items: AiActivityItem[]): string | null {
-  const totalMs = items.reduce((acc, item) => acc + (item.duration_ms ?? 0), 0);
-  if (totalMs <= 0) return null;
-  const secs = Math.floor(totalMs / 1000);
+function formatSeconds(totalSeconds: number): string {
+  const secs = Math.max(0, Math.floor(totalSeconds));
   if (secs < 60) return `${secs}s`;
   const m = Math.floor(secs / 60);
   const rem = secs % 60;
   return `${m}m ${rem}s`;
+}
+
+function formatTotalDuration(items: AiActivityItem[]): string | null {
+  const totalMs = items.reduce((acc, item) => acc + (item.duration_ms ?? 0), 0);
+  if (totalMs <= 0) return null;
+  return formatSeconds(totalMs / 1000);
 }
 
 function statusSymbol(status: AiActivityItem["status"]): string {
@@ -38,6 +42,32 @@ export function AiActivityGroup({
   const [groupExpanded, setGroupExpanded] = useState(
     defaultExpanded ?? running,
   );
+  const [prevRunning, setPrevRunning] = useState(running);
+  if (running !== prevRunning) {
+    setPrevRunning(running);
+    if (!running) {
+      setGroupExpanded(false);
+    }
+  }
+
+  const activeThinkingId =
+    items.find((i) => i.kind === "thinking" && i.status === "running")?.id ??
+    null;
+  const hasFinishedItem = items.some((i) => i.status !== "running");
+  const [trackedThinkingId, setTrackedThinkingId] = useState<string | null>(
+    activeThinkingId,
+  );
+  const [thinkingStartElapsed, setThinkingStartElapsed] = useState<number>(
+    activeThinkingId && hasFinishedItem ? elapsedSecs : 0,
+  );
+  if (activeThinkingId !== trackedThinkingId) {
+    setTrackedThinkingId(activeThinkingId);
+    setThinkingStartElapsed(
+      activeThinkingId && hasFinishedItem ? elapsedSecs : 0,
+    );
+  }
+  const currentThinkingSecs = Math.max(0, elapsedSecs - thinkingStartElapsed);
+
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
 
   const toggleItem = (id: string) => {
@@ -46,7 +76,7 @@ export function AiActivityGroup({
 
   const totalLabel = formatTotalDuration(items);
   const parentSummary = running
-    ? `間取りを設計中... ${elapsedSecs}s`
+    ? `間取りを設計中... ${formatSeconds(elapsedSecs)}`
     : totalLabel
       ? `間取りを設計しました ${totalLabel}`
       : `処理ステップ (${items.length}件)`;
@@ -77,18 +107,20 @@ export function AiActivityGroup({
               <div className="ai-activity-row is-running">
                 <span className="ai-activity-spinner" aria-hidden="true" />
                 <span className="ai-activity-summary">
-                  Thinking for {elapsedSecs}s
+                  Thinking for {formatSeconds(elapsedSecs)}
                 </span>
               </div>
             </div>
           ) : (
             items.map((item) => {
-              const hasDetail = Boolean(item.detail && item.detail.trim().length > 0);
+              const hasDetail = Boolean(
+                item.detail && item.detail.trim().length > 0,
+              );
               const isOpen = hasDetail && Boolean(expandedIds[item.id]);
-              const isThinkingRunning =
-                item.kind === "thinking" && item.status === "running";
+              const isRunning = item.status === "running";
+              const isThinkingRunning = item.kind === "thinking" && isRunning;
               const label = isThinkingRunning
-                ? `Thinking for ${elapsedSecs}s`
+                ? `Thinking for ${formatSeconds(currentThinkingSecs)}`
                 : item.summary;
 
               return (
@@ -100,7 +132,7 @@ export function AiActivityGroup({
                       aria-expanded={isOpen}
                       onClick={() => toggleItem(item.id)}
                     >
-                      {isThinkingRunning ? (
+                      {isRunning ? (
                         <span
                           className="ai-activity-spinner"
                           aria-hidden="true"
@@ -123,7 +155,7 @@ export function AiActivityGroup({
                     </button>
                   ) : (
                     <div className={`ai-activity-row status-${item.status}`}>
-                      {isThinkingRunning ? (
+                      {isRunning ? (
                         <span
                           className="ai-activity-spinner"
                           aria-hidden="true"

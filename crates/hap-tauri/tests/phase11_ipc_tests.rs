@@ -79,6 +79,39 @@ fn t_t04_ipc_dtos_roundtrip_and_reject_unknown_fields() {
         .unwrap()
         .insert("raw_api_key".to_string(), serde_json::json!("forbidden"));
     assert!(serde_json::from_value::<AiSettingsViewDto>(dto_val).is_err());
+
+    // DomainEvent::AiActivityUpdated 往復 & 未知フィールド拒否（トップレベル・item 内）
+    let act_ev = DomainEvent::AiActivityUpdated {
+        session_id: "default".to_string(),
+        run_id: "run-1".to_string(),
+        item: hap_app_api::AiActivityItem {
+            id: "thinking-1".to_string(),
+            kind: hap_app_api::AiActivityKind::Thinking,
+            status: hap_app_api::AiActivityStatus::Completed,
+            summary: "Thought for 3s".to_string(),
+            detail: Some("検討要約".to_string()),
+            duration_ms: Some(3000),
+            badge: Some("Stage 1".to_string()),
+        },
+    };
+    let act_json = serde_json::to_string(&act_ev).unwrap();
+    let act_back: DomainEvent = serde_json::from_str(&act_json).unwrap();
+    assert_eq!(act_ev, act_back);
+
+    let mut act_top_bad: serde_json::Value = serde_json::from_str(&act_json).unwrap();
+    act_top_bad
+        .as_object_mut()
+        .unwrap()
+        .insert("extra".to_string(), serde_json::json!(1));
+    assert!(serde_json::from_value::<DomainEvent>(act_top_bad).is_err());
+
+    let mut act_item_bad: serde_json::Value = serde_json::from_str(&act_json).unwrap();
+    act_item_bad
+        .get_mut("item")
+        .and_then(|v| v.as_object_mut())
+        .unwrap()
+        .insert("unexpected".to_string(), serde_json::json!("x"));
+    assert!(serde_json::from_value::<DomainEvent>(act_item_bad).is_err());
 }
 
 #[test]

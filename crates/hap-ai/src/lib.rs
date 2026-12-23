@@ -1576,6 +1576,20 @@ async fn execute_ai_attempts(
                     let msg = sanitize_secrets(&err.to_string(), &input.secrets);
                     if attempt < input.max_retries {
                         retries_used += 1;
+                        let rid = recorder.next_id("retry");
+                        recorder.emit(AiActivityItem {
+                            id: rid,
+                            kind: AiActivityKind::Retry,
+                            status: AiActivityStatus::Failed,
+                            summary: format!(
+                                "Stage 1 面積バジェット形式エラーのため再試行 ({}/{})",
+                                attempt + 2,
+                                input.max_retries + 1
+                            ),
+                            detail: Some(msg.clone()),
+                            duration_ms: None,
+                            badge: None,
+                        });
                         feedback = Some(format!(
                             "calculate_area_budget JSON schema error: {msg}. Return valid JSON matching CalculateAreaBudgetArgs."
                         ));
@@ -1605,6 +1619,20 @@ async fn execute_ai_attempts(
                 Err(msg) => {
                     if attempt < input.max_retries {
                         retries_used += 1;
+                        let rid = recorder.next_id("retry");
+                        recorder.emit(AiActivityItem {
+                            id: rid,
+                            kind: AiActivityKind::Retry,
+                            status: AiActivityStatus::Failed,
+                            summary: format!(
+                                "Stage 1 面積バジェット計算エラーのため再試行 ({}/{})",
+                                attempt + 2,
+                                input.max_retries + 1
+                            ),
+                            detail: Some(msg.clone()),
+                            duration_ms: None,
+                            badge: None,
+                        });
                         feedback = Some(format!("calculate_area_budget error: {msg}"));
                         continue;
                     }
@@ -1730,6 +1758,20 @@ async fn execute_ai_attempts(
                     let msg = sanitize_secrets(&err.to_string(), &input.secrets);
                     if attempt < input.max_retries {
                         retries_used += 1;
+                        let rid = recorder.next_id("retry");
+                        recorder.emit(AiActivityItem {
+                            id: rid,
+                            kind: AiActivityKind::Retry,
+                            status: AiActivityStatus::Failed,
+                            summary: format!(
+                                "質問カード形式エラーのため再試行 ({}/{})",
+                                attempt + 2,
+                                input.max_retries + 1
+                            ),
+                            detail: Some(msg.clone()),
+                            duration_ms: None,
+                            badge: None,
+                        });
                         feedback = Some(format!(
                             "ask_user_questions JSON schema error: {msg}. Return valid JSON matching AskUserQuestionsArgs."
                         ));

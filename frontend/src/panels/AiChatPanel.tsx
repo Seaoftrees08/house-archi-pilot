@@ -226,6 +226,7 @@ export function AiChatPanel({
     el.scrollTop = el.scrollHeight;
   }, [
     ai_chat_history.length,
+    aiActivities.length,
     isActiveSessionRunning,
     pending_ai_diff,
     activeSessionId,

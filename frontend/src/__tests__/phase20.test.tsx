@@ -139,4 +139,90 @@ describe("Phase 1.5a-2: VS Code風折りたたみ AiActivityGroup UI (T-20-03)",
     expect(screen.getByText("Blueprint をコンパイル")).toBeInTheDocument();
     expect(screen.getByText("+4部屋 +8壁")).toBeInTheDocument();
   });
+
+  it("PR #13 レビュー修正: running true→false 自動折りたたみ・ターン単体思考秒数・Xm Ys 表記・非 thinking スピナー", () => {
+    const stage1DoneAndStage2Running: AiActivityItem[] = [
+      {
+        id: "thinking-1",
+        kind: "thinking",
+        status: "completed",
+        summary: "Thought for 7s",
+        duration_ms: 7000,
+      },
+      {
+        id: "thinking-2",
+        kind: "thinking",
+        status: "running",
+        summary: "Thinking",
+      },
+      {
+        id: "compile-1",
+        kind: "compile",
+        status: "running",
+        summary: "Blueprint をコンパイル中",
+      },
+    ];
+
+    const { container, rerender } = render(
+      <AiActivityGroup
+        items={stage1DoneAndStage2Running}
+        running={true}
+        elapsedSecs={7}
+      />,
+    );
+
+    // Stage 2 開始時はセッション全体 7s ではなくターン単体 0s から開始
+    expect(screen.getByText("Thinking for 0s")).toBeInTheDocument();
+    // compile-1 (非 thinking) にもスピナーが表示される
+    const compileRow = screen
+      .getByText("Blueprint をコンパイル中")
+      .closest(".ai-activity-row");
+    expect(
+      compileRow?.querySelector(".ai-activity-spinner"),
+    ).toBeInTheDocument();
+
+    // elapsedSecs = 10 のとき Thinking for 3s へ進む（完了時に巻き戻らない）
+    rerender(
+      <AiActivityGroup
+        items={stage1DoneAndStage2Running}
+        running={true}
+        elapsedSecs={10}
+      />,
+    );
+    expect(screen.getByText("Thinking for 3s")).toBeInTheDocument();
+
+    // 60 秒以上の実行中親サマリも Xm Ys 形式
+    rerender(
+      <AiActivityGroup
+        items={stage1DoneAndStage2Running}
+        running={true}
+        elapsedSecs={65}
+      />,
+    );
+    expect(screen.getByText("間取りを設計中... 1m 5s")).toBeInTheDocument();
+
+    // running: true → false 遷移時に親グループが自動折りたたみされる
+    const completed: AiActivityItem[] = [
+      {
+        id: "thinking-1",
+        kind: "thinking",
+        status: "completed",
+        summary: "Thought for 7s",
+        duration_ms: 7000,
+      },
+      {
+        id: "thinking-2",
+        kind: "thinking",
+        status: "completed",
+        summary: "Thought for 3s",
+        duration_ms: 3000,
+      },
+    ];
+    rerender(
+      <AiActivityGroup items={completed} running={false} elapsedSecs={65} />,
+    );
+    const parentBtn = container.querySelector(".ai-activity-parent");
+    expect(parentBtn).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("Thought for 3s")).not.toBeInTheDocument();
+  });
 });
