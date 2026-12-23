@@ -57,7 +57,7 @@ Milestone 1.5（1.5a-1 / 1.5a-2 / 1.5b）により AI パイプライン・進�
 
 ```mermaid
 flowchart TD
-    SA["Slice A (最速即効・レビュー覚醒＆設定UX)\n1APIキー複数モデル登録・レビュー時モデル選択ダイアログ\n手動レビューStage3Blueprint化(リトライ1回/-3点許容)\nリッチASCII図・各室実寸/アスペクト比・施主要望チェックリスト"]
+    SA["Slice A (最速即効・レビュー覚醒＆設定/操作UX)\n1APIキー複数モデル登録・レビュー時モデル選択ダイアログ・階切替ボタン化\n手動レビューStage3Blueprint化(リトライ1回/-3点許容)\nリッチASCII図・各室実寸/アスペクト比・施主要望チェックリスト"]
     SB["Slice B (本丸・図面＆建築品質コア)\n階段5種コーナー・2D図面(階段/開口/設備/家具目安/下階透かし/寸法線)\n全館静的動線・生活動線動的提案・法規ルール(LAW/PLAN)\nStage 1 坪数矛盾解消・Rustコンパイラ自動補正・条件別骨格Few-shot"]
     SC["Slice C (空間構成の飛躍)\nRust側1F/2F簡易PNG生成によるマルチモーダルVLMレビュー\n[Evalsゲート条件採用] 任意2案比較生成モード(Best-of-N・既定OFF)"]
     SD["Slice D (外部最新情報参照)\nAIチャットWeb検索・URL取得・SSRF/インジェクション隔離・引用UI"]
@@ -69,7 +69,7 @@ flowchart TD
 
 | スライス | 想定ブランチ / 対象クレート | 詳細設計書 | 完了ゲート |
 | :--- | :--- | :--- | :--- |
-| **Slice A** | `app/slice-a-review-ux-and-blueprint-revise`<br>`hap-ai`, `hap-app-api`, `hap-tauri`, `frontend` | [06](./06-ai-model-settings-and-review-dialog.md), [03 §4.2〜4.3](./03-static-circulation-and-stair-validation.md) | 1 API キー複数モデル登録 ＋ レビュー時モデル選択ダイアログ ＋ 手動レビュー Blueprint 再コンパイル ＋ リッチ ASCII / 要望チェックテスト |
+| **Slice A** | `app/slice-a-review-ux-and-blueprint-revise`<br>`hap-ai`, `hap-app-api`, `hap-tauri`, `frontend` | [06](./06-ai-model-settings-and-review-dialog.md), [03 §4.2〜4.4](./03-static-circulation-and-stair-validation.md), [04 §3.3](./04-2d-floorplan-ui-and-test-plan.md) | 1 API キー複数モデル登録 ＋ レビュー時モデル選択ダイアログ ＋ 階切替セグメントボタン ＋ 手動レビュー Blueprint 再コンパイル ＋ リッチ ASCII / 要望チェックテスト |
 | **Slice B** | `app/slice-b-stairs-fixtures-circulation`<br>`hap-model`, `hap-geometry`, `hap-storage`, `hap-estimator`, `hap-validator`, `hap-engine`, `hap-ai`, `hap-app-api`, `frontend` | [02](./02-stair-model-and-geometry-engine.md), [03 §1〜4](./03-static-circulation-and-stair-validation.md), [04](./04-2d-floorplan-ui-and-test-plan.md) | `SCHEMA_VERSION=3`（v1/v2透過互換）＋ 階段/開口/設備/家具目安/下階透かし/寸法線 ＋ 全館・生活動線・法規 ＋ Stage 1 矛盾解消・Rust 自動補正 ＋ 決定論/実測 Evals 非劣化確認 |
 | **Slice C** | `app/slice-c-vlm-review-and-evals`<br>`hap-geometry`, `hap-ai`, `hap-app-api`, `frontend` | [03 §4.3〜4.4](./03-static-circulation-and-stair-validation.md) | Rust 簡易 PNG 生成＋マルチモーダル VLM レビュー（非対応プロバイダフォールバック）。※ Best-of-N は Slice B 実測 Evals で初手局所解の課題が確認された場合のみ任意（既定 OFF）モードとして導入 |
 | **Slice D** | `app/slice-d-ai-web-search`<br>`hap-ai`, `hap-app-api`, `frontend` | [05](./05-ai-web-search-and-browser-design.md) | ネイティブ検索 / BYOK 検索 / `web_fetch` SSRF・インジェクション隔離テスト ＋ `AiActivityItem` / 引用 UI 確認 |
