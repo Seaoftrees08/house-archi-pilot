@@ -12,7 +12,7 @@
 - `FloorViewDto`: `incoming_stairs: Vec<IncomingStairViewDto>`（当該階が `to_floor` である下階階段の投影 DTO）を追加。
 
 ### 1.2 開口部 ViewModel 拡張 & `OpeningSemanticRole` 正本分類ルール（Slice B-1）
-2D 描画・`CIRC-001`・`ExteriorSweepWindow` の判定を 100% 一致させるため、`hap-geometry` / `hap-app-api` で以下の **決定論的分類関数（正本）** を共用する：
+2D 描画・`CIRC-001`・`ExteriorSweepWindow` の判定を 100% 一致させ、クレート依存 DAG（`hap-validator` / `hap-app-api` → `hap-geometry`）をクリーンに保つため、以下の **決定論的分類関数（正本）を `hap-geometry` へ単一配置** し各層から共用する：
 
 | `OpeningSemanticRole` | 決定論的分類条件（優先順） |
 | :--- | :--- |

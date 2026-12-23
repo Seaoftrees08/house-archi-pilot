@@ -83,6 +83,43 @@ pub enum CirculationTemplateId {
     /// 老後 1F 完結（1F 主寝室 -> トイレ・浴室・LDK が 1F 内で近接完結）
     OneFloorAging,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum CirculationGoalPriority {
+    Must,
+    #[default]
+    Prefer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LifestyleCirculationGoal {
+    pub id: String,
+    pub template_id: CirculationTemplateId,
+    pub name: String,
+    /// テンプレート既定値を基準とする許容経由部屋数上限。
+    pub max_intermediate_rooms: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_distance_mm: Option<i64>,
+    #[serde(default)]
+    pub priority: CirculationGoalPriority,
+    pub rationale: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CirculationPreferences {
+    /// ユーザーから明確な「浴室と洗面の分離」指示がある場合に true（CIRC-002 を許容）。
+    #[serde(default)]
+    pub allow_separate_bath_and_washroom: bool,
+    /// トイレの LDK 直結・寝室経由を Error 扱いとする厳格モード（CIRC-004）。
+    #[serde(default)]
+    pub strict_toilet_isolation: bool,
+    /// AI が生活スタイルから提案し、承認された生活動線シナリオ群。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lifestyle_goals: Vec<LifestyleCirculationGoal>,
+}
 ```
 
 - **正規化エイリアス辞書（Rust 側）**: `pantry` = `["パントリー", "食品庫", "食料庫"]`、`scl` = `["SCL", "シューズクローク", "土間収納", "玄関収納"]`、`washroom` = `RoomKind::Washroom` または `["洗面", "脱衣", "ランドリー"]` 等を正規化解決する。
