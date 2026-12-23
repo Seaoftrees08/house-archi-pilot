@@ -17,7 +17,6 @@ fn make_tool_json(args: &ProposeLayoutPatchArgs) -> LlmResponse {
         },
         assistant_message: None,
         raw_questions_json: None,
-        raw_plan_json: None,
         tool_calls: Vec::new(),
         thinking_summary: None,
     }
@@ -296,7 +295,6 @@ async fn t_a05_prompt_injection_and_secret_redaction_and_error_handling() {
         token_usage: TokenUsage::default(),
         assistant_message: None,
         raw_questions_json: None,
-        raw_plan_json: None,
         tool_calls: Vec::new(),
         thinking_summary: None,
     };

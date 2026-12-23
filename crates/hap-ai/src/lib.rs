@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use hap_engine::{ApplyResult, ChangeSource, EngineError, PatchBatch, PatchEngine, PatchOp};
-pub use hap_model::ThinkingEffort;
+pub use hap_model::{AiActivityItem, AiActivityKind, AiActivityStatus, ThinkingEffort};
 use hap_model::{
     ColumnKind, ConstructionMethod, FloorId, ModuleGrid, Opening, OpeningId, OpeningKind, Point2,
     ProjectDocument, QuestionCard, ResolvedLocks, Roof, Site, StairKind, SwingDirection, SwingSide,
@@ -342,23 +342,6 @@ pub struct AskUserQuestionsArgs {
     pub questions: Vec<QuestionCard>,
 }
 
-/// 段階的間取り計画ツール `plan_layout_steps` の 1 ステップ定義。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PlannedStep {
-    pub title: String,
-    pub instruction: String,
-}
-
-/// 段階的間取り計画ツール `plan_layout_steps` の厳格スキーマ引数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PlanLayoutStepsArgs {
-    pub steps: Vec<PlannedStep>,
-    #[serde(default)]
-    pub summary: String,
-}
-
 /// 会話履歴ターン（LLM 伝達用）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -371,7 +354,7 @@ pub struct ChatTurn {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum AiToolMode {
-    /// 初回ターン：ask_user_questions / calculate_area_budget / propose_layout_patch / plan_layout_steps。
+    /// 初回ターン：ask_user_questions / calculate_area_budget / propose_layout_patch。
     #[default]
     DesignRouter,
     /// Stage 2 専用：plan_architectural_zoning のみ許可。
@@ -426,8 +409,6 @@ pub struct LlmResponse {
     pub assistant_message: Option<String>,
     #[serde(default)]
     pub raw_questions_json: Option<String>,
-    #[serde(default)]
-    pub raw_plan_json: Option<String>,
     #[serde(default)]
     pub tool_calls: Vec<LlmToolCall>,
     #[serde(default)]
@@ -903,15 +884,12 @@ pub struct DetachedAiInput {
     pub thinking_effort: ThinkingEffort,
 }
 
-/// ロック外で実行された AI ループのリアルタイム進捗イベント。
+/// ロック外で実行された AI ループのリアルタイム構造化アクティビティイベント。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct AiProgressEvent {
+pub struct AiActivityEvent {
     pub run_id: String,
-    pub attempt: u8,
-    pub max_attempts: u8,
-    pub stage: String,
-    pub detail: String,
+    pub item: AiActivityItem,
 }
 
 /// ロック外で実行された AI ループの結果。
@@ -924,6 +902,158 @@ pub struct DetachedAiOutcome {
     pub cancelled: bool,
     pub assistant_message: Option<String>,
     pub questions: Vec<QuestionCard>,
+    pub activities: Vec<AiActivityItem>,
+}
+
+/// 単一 `AiActivityItem` の秘密マスクおよび文字数上限クランプを適用する。
+pub fn sanitize_and_clamp_activity_item(item: &mut AiActivityItem, secrets: &[String]) {
+    item.summary = sanitize_secrets(&item.summary, secrets);
+    if let Some(detail) = item.detail.as_deref() {
+        item.detail = Some(sanitize_secrets(detail, secrets));
+    }
+    if let Some(badge) = item.badge.as_deref() {
+        item.badge = Some(sanitize_secrets(badge, secrets));
+    }
+    hap_model::clamp_ai_activity_item(item);
+}
+
+/// `AiActivityItem` 一覧全体の秘密マスク・文字数上限・件数上限クランプを適用する。
+pub fn sanitize_and_clamp_activities(items: &mut Vec<AiActivityItem>, secrets: &[String]) {
+    for item in items.iter_mut() {
+        sanitize_and_clamp_activity_item(item, secrets);
+    }
+    hap_model::clamp_ai_activities(items);
+}
+
+struct ActivityRecorder {
+    run_id: String,
+    secrets: Vec<String>,
+    tx: Option<tokio::sync::mpsc::UnboundedSender<AiActivityEvent>>,
+    items: Vec<AiActivityItem>,
+    seq: usize,
+}
+
+impl ActivityRecorder {
+    fn new(
+        run_id: String,
+        secrets: Vec<String>,
+        tx: Option<tokio::sync::mpsc::UnboundedSender<AiActivityEvent>>,
+    ) -> Self {
+        Self {
+            run_id,
+            secrets,
+            tx,
+            items: Vec::new(),
+            seq: 0,
+        }
+    }
+
+    fn next_id(&mut self, prefix: &str) -> String {
+        self.seq += 1;
+        format!("{prefix}-{}", self.seq)
+    }
+
+    fn emit(&mut self, mut item: AiActivityItem) {
+        sanitize_and_clamp_activity_item(&mut item, &self.secrets);
+        if let Some(existing) = self.items.iter_mut().find(|i| i.id == item.id) {
+            *existing = item.clone();
+        } else {
+            self.items.push(item.clone());
+        }
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(AiActivityEvent {
+                run_id: self.run_id.clone(),
+                item,
+            });
+        }
+    }
+
+    fn finish(&mut self) -> Vec<AiActivityItem> {
+        let mut items = std::mem::take(&mut self.items);
+        sanitize_and_clamp_activities(&mut items, &self.secrets);
+        items
+    }
+}
+
+async fn generate_with_thinking_activity(
+    provider: &dyn LlmProvider,
+    req: LlmRequest,
+    cancel_rx: &mut Option<tokio::sync::watch::Receiver<bool>>,
+    recorder: &mut ActivityRecorder,
+) -> Option<Result<LlmResponse, AiProviderError>> {
+    let tid = recorder.next_id("thinking");
+    let t0 = Instant::now();
+    recorder.emit(AiActivityItem {
+        id: tid.clone(),
+        kind: AiActivityKind::Thinking,
+        status: AiActivityStatus::Running,
+        summary: "Thinking".to_string(),
+        detail: None,
+        duration_ms: None,
+        badge: None,
+    });
+
+    let res = match cancel_rx.as_mut() {
+        Some(rx) => tokio::select! {
+            r = provider.generate(req) => Some(r),
+            _ = async {
+                loop {
+                    if *rx.borrow() {
+                        break;
+                    }
+                    if rx.changed().await.is_err() {
+                        std::future::pending::<()>().await;
+                    }
+                }
+            } => None,
+        },
+        None => Some(provider.generate(req).await),
+    };
+
+    let ms = t0.elapsed().as_millis() as u64;
+    let secs = ms / 1000;
+    match &res {
+        None => {
+            recorder.emit(AiActivityItem {
+                id: tid,
+                kind: AiActivityKind::Thinking,
+                status: AiActivityStatus::Failed,
+                summary: format!("思考をキャンセル ({secs}s)"),
+                detail: None,
+                duration_ms: Some(ms),
+                badge: None,
+            });
+        }
+        Some(Ok(resp)) => {
+            let detail = resp
+                .thinking_summary
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            recorder.emit(AiActivityItem {
+                id: tid,
+                kind: AiActivityKind::Thinking,
+                status: AiActivityStatus::Completed,
+                summary: format!("Thought for {secs}s"),
+                detail,
+                duration_ms: Some(ms),
+                badge: None,
+            });
+        }
+        Some(Err(err)) => {
+            recorder.emit(AiActivityItem {
+                id: tid,
+                kind: AiActivityKind::Thinking,
+                status: AiActivityStatus::Failed,
+                summary: format!("思考に失敗 ({secs}s)"),
+                detail: Some(err.to_string()),
+                duration_ms: Some(ms),
+                badge: None,
+            });
+        }
+    }
+    res
 }
 
 pub fn strip_markdown_json_fence(raw: &str) -> &str {
@@ -1268,23 +1398,25 @@ pub async fn execute_detached_ai(
     execute_ai_attempts(input, provider, Some(cancel_rx), None).await
 }
 
-/// リアルタイム進捗通知付きで、ロックを保持せずにプロバイダ通信と検証リトライを実行する。
-pub async fn execute_detached_ai_with_progress(
+/// リアルタイム構造化アクティビティ通知付きで、ロックを保持せずにプロバイダ通信と検証リトライを実行する。
+pub async fn execute_detached_ai_with_activities(
     input: &DetachedAiInput,
     provider: &dyn LlmProvider,
     cancel_rx: tokio::sync::watch::Receiver<bool>,
-    progress_tx: tokio::sync::mpsc::UnboundedSender<AiProgressEvent>,
+    activity_tx: tokio::sync::mpsc::UnboundedSender<AiActivityEvent>,
 ) -> DetachedAiOutcome {
-    execute_ai_attempts(input, provider, Some(cancel_rx), Some(progress_tx)).await
+    execute_ai_attempts(input, provider, Some(cancel_rx), Some(activity_tx)).await
 }
 
 async fn execute_ai_attempts(
     input: &DetachedAiInput,
     provider: &dyn LlmProvider,
     mut cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
-    progress_tx: Option<tokio::sync::mpsc::UnboundedSender<AiProgressEvent>>,
+    activity_tx: Option<tokio::sync::mpsc::UnboundedSender<AiActivityEvent>>,
 ) -> DetachedAiOutcome {
     let start = Instant::now();
+    let mut recorder =
+        ActivityRecorder::new(input.run_id.clone(), input.secrets.clone(), activity_tx);
     let mut tool_calls = vec![
         "get_site_constraints".to_string(),
         "get_floorplan_summary".to_string(),
@@ -1299,7 +1431,8 @@ async fn execute_ai_attempts(
     let make_cancelled = |tool_calls: Vec<String>,
                           retries_used: u8,
                           validation_reports: Vec<ValidationReport>,
-                          total_usage: TokenUsage| {
+                          total_usage: TokenUsage,
+                          activities: Vec<AiActivityItem>| {
         DetachedAiOutcome {
             run_id: input.run_id.clone(),
             base_revision: input.base_revision,
@@ -1319,18 +1452,7 @@ async fn execute_ai_attempts(
             cancelled: true,
             assistant_message: None,
             questions: Vec::new(),
-        }
-    };
-
-    let emit_progress = |attempt: u8, stage: &str, detail: String| {
-        if let Some(tx) = &progress_tx {
-            let _ = tx.send(AiProgressEvent {
-                run_id: input.run_id.clone(),
-                attempt: attempt + 1,
-                max_attempts: input.max_retries + 1,
-                stage: stage.to_string(),
-                detail,
-            });
+            activities,
         }
     };
 
@@ -1338,7 +1460,13 @@ async fn execute_ai_attempts(
 
     for attempt in 0..=input.max_retries {
         if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
-            return make_cancelled(tool_calls, retries_used, validation_reports, total_usage);
+            return make_cancelled(
+                tool_calls,
+                retries_used,
+                validation_reports,
+                total_usage,
+                recorder.finish(),
+            );
         }
         if llm_calls_used >= MAX_TOTAL_LLM_CALLS {
             return make_escalated(
@@ -1352,19 +1480,9 @@ async fn execute_ai_attempts(
                 retries_used,
                 validation_reports,
                 total_usage,
+                recorder.finish(),
             );
         }
-
-        emit_progress(
-            attempt,
-            "generating",
-            format!(
-                "試行 {}/{}: {} で回答・間取り案を生成中...",
-                attempt + 1,
-                input.max_retries + 1,
-                input.model_name
-            ),
-        );
 
         let req = LlmRequest {
             model_name: input.model_name.clone(),
@@ -1379,25 +1497,16 @@ async fn execute_ai_attempts(
         };
         llm_calls_used += 1;
 
-        let resp_res = match cancel_rx.as_mut() {
-            Some(rx) => {
-                tokio::select! {
-                    r = provider.generate(req) => r,
-                    _ = async {
-                        loop {
-                            if *rx.borrow() {
-                                break;
-                            }
-                            if rx.changed().await.is_err() {
-                                std::future::pending::<()>().await;
-                            }
-                        }
-                    } => {
-                        return make_cancelled(tool_calls, retries_used, validation_reports, total_usage);
-                    }
-                }
-            }
-            None => provider.generate(req).await,
+        let Some(resp_res) =
+            generate_with_thinking_activity(provider, req, &mut cancel_rx, &mut recorder).await
+        else {
+            return make_cancelled(
+                tool_calls,
+                retries_used,
+                validation_reports,
+                total_usage,
+                recorder.finish(),
+            );
         };
 
         let resp = match resp_res {
@@ -1406,17 +1515,20 @@ async fn execute_ai_attempts(
                 let msg = sanitize_secrets(&err.to_string(), &input.secrets);
                 if matches!(err, AiProviderError::Timeout) && attempt < input.max_retries {
                     retries_used += 1;
-                    emit_progress(
-                        attempt,
-                        "retrying",
-                        format!(
-                            "試行 {}/{}: 応答がタイムアウトしたため再試行中 ({}/{})...",
-                            attempt + 1,
-                            input.max_retries + 1,
+                    let rid = recorder.next_id("retry");
+                    recorder.emit(AiActivityItem {
+                        id: rid,
+                        kind: AiActivityKind::Retry,
+                        status: AiActivityStatus::Failed,
+                        summary: format!(
+                            "応答タイムアウトのため再試行 ({}/{})",
                             attempt + 2,
                             input.max_retries + 1
                         ),
-                    );
+                        detail: Some(msg),
+                        duration_ms: None,
+                        badge: None,
+                    });
                     continue;
                 }
                 return DetachedAiOutcome {
@@ -1442,6 +1554,7 @@ async fn execute_ai_attempts(
                     cancelled: false,
                     assistant_message: None,
                     questions: Vec::new(),
+                    activities: recorder.finish(),
                 };
             }
         };
@@ -1479,6 +1592,7 @@ async fn execute_ai_attempts(
                         retries_used,
                         validation_reports,
                         total_usage,
+                        recorder.finish(),
                     );
                 }
             };
@@ -1505,28 +1619,49 @@ async fn execute_ai_attempts(
                         retries_used,
                         validation_reports,
                         total_usage,
+                        recorder.finish(),
                     );
                 }
             };
-            emit_progress(
-                attempt,
-                "budget_calculated",
-                format!(
-                    "Stage 1 面積バジェット算出完了 (接道={:?}, 主採光={:?})",
-                    report
-                        .derived_site
-                        .approach_sides
-                        .iter()
-                        .map(|s| s.side)
-                        .collect::<Vec<_>>(),
+            let floor_dims = report
+                .floor_budgets
+                .iter()
+                .filter_map(|f| {
+                    f.recommended_grids
+                        .first()
+                        .map(|g| format!("{}F: {}×{}", f.floor_index, g.cols, g.rows))
+                })
+                .collect::<Vec<_>>()
+                .join(" / ");
+            let approach_sides = report
+                .derived_site
+                .approach_sides
+                .iter()
+                .map(|s| format!("{:?}", s.side))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let tool_id = recorder.next_id("budget");
+            recorder.emit(AiActivityItem {
+                id: tool_id,
+                kind: AiActivityKind::ToolCall,
+                status: AiActivityStatus::Completed,
+                summary: if floor_dims.is_empty() {
+                    "面積バジェットを計算".to_string()
+                } else {
+                    format!("面積バジェットを計算 ({floor_dims})")
+                },
+                detail: Some(format!(
+                    "接道方位: [{approach_sides}] / 主採光方位: {:?}",
                     report.derived_site.primary_daylight_side
-                ),
-            );
+                )),
+                duration_ms: None,
+                badge: Some("Stage 1".to_string()),
+            });
             return execute_three_stage_pipeline(
                 input,
                 provider,
                 &mut cancel_rx,
-                &progress_tx,
+                &mut recorder,
                 start,
                 report,
                 tool_calls,
@@ -1588,6 +1723,7 @@ async fn execute_ai_attempts(
                         cancelled: false,
                         assistant_message: Some(safe_msg),
                         questions: safe_questions,
+                        activities: recorder.finish(),
                     };
                 }
                 Err(err) => {
@@ -1622,73 +1758,8 @@ async fn execute_ai_attempts(
                         cancelled: false,
                         assistant_message: None,
                         questions: Vec::new(),
+                        activities: recorder.finish(),
                     };
-                }
-            }
-        }
-
-        if let Some(raw_plan) = resp.raw_plan_json.as_ref() {
-            tool_calls.push("plan_layout_steps".to_string());
-            let clean_plan = strip_markdown_json_fence(raw_plan);
-            match serde_json::from_str::<PlanLayoutStepsArgs>(clean_plan) {
-                Ok(plan) if !plan.steps.is_empty() => {
-                    return execute_orchestrated_plan(
-                        input,
-                        provider,
-                        &mut cancel_rx,
-                        &progress_tx,
-                        start,
-                        plan,
-                        tool_calls,
-                        retries_used,
-                        validation_reports,
-                        total_usage,
-                    )
-                    .await;
-                }
-                Ok(_) => {
-                    let msg = "plan_layout_steps returned empty steps list".to_string();
-                    if attempt < input.max_retries {
-                        retries_used += 1;
-                        feedback = Some(format!(
-                            "{msg}. Provide 2-4 concrete steps or call propose_layout_patch directly."
-                        ));
-                        continue;
-                    }
-                    return make_escalated(
-                        input,
-                        provider,
-                        start,
-                        format!("invalid plan_layout_steps: {msg}"),
-                        vec![msg],
-                        "invalid_schema",
-                        tool_calls,
-                        retries_used,
-                        validation_reports,
-                        total_usage,
-                    );
-                }
-                Err(err) => {
-                    let msg = sanitize_secrets(&err.to_string(), &input.secrets);
-                    if attempt < input.max_retries {
-                        retries_used += 1;
-                        feedback = Some(format!(
-                            "plan_layout_steps JSON schema error: {msg}. Return valid JSON matching PlanLayoutStepsArgs."
-                        ));
-                        continue;
-                    }
-                    return make_escalated(
-                        input,
-                        provider,
-                        start,
-                        format!("invalid plan_layout_steps JSON schema: {msg}"),
-                        vec![msg],
-                        "invalid_schema",
-                        tool_calls,
-                        retries_used,
-                        validation_reports,
-                        total_usage,
-                    );
                 }
             }
         }
@@ -1722,19 +1793,11 @@ async fn execute_ai_attempts(
                 cancelled: false,
                 assistant_message: Some(safe_msg),
                 questions: Vec::new(),
+                activities: recorder.finish(),
             };
         }
 
         tool_calls.push("propose_layout_patch".to_string());
-        emit_progress(
-            attempt,
-            "validating",
-            format!(
-                "試行 {}/{}: Rust 整合性・法規チェックを実行中...",
-                attempt + 1,
-                input.max_retries + 1
-            ),
-        );
 
         let clean_json = strip_markdown_json_fence(raw_patch_json);
         let filled_json =
@@ -1745,15 +1808,20 @@ async fn execute_ai_attempts(
                 let msg = sanitize_secrets(&err.to_string(), &input.secrets);
                 if attempt < input.max_retries {
                     retries_used += 1;
-                    emit_progress(
-                        attempt,
-                        "retrying",
-                        format!(
-                            "試行 {}/{}: JSON形式エラーのため再試行中...",
-                            attempt + 1,
+                    let rid = recorder.next_id("retry");
+                    recorder.emit(AiActivityItem {
+                        id: rid,
+                        kind: AiActivityKind::Retry,
+                        status: AiActivityStatus::Failed,
+                        summary: format!(
+                            "JSON形式エラーのため再試行 ({}/{})",
+                            attempt + 2,
                             input.max_retries + 1
                         ),
-                    );
+                        detail: Some(msg.clone()),
+                        duration_ms: None,
+                        badge: None,
+                    });
                     feedback = Some(format!(
                         "JSON schema error: {msg}. Return valid JSON matching ProposeLayoutPatchArgs."
                     ));
@@ -1782,6 +1850,7 @@ async fn execute_ai_attempts(
                     cancelled: false,
                     assistant_message: None,
                     questions: Vec::new(),
+                    activities: recorder.finish(),
                 };
             }
         };
@@ -1801,6 +1870,17 @@ async fn execute_ai_attempts(
         {
             Ok(mut report) => {
                 sanitize_validation_report(&mut report, &input.secrets);
+                let ops_len = batch.operations.len();
+                let vid = recorder.next_id("validation");
+                recorder.emit(AiActivityItem {
+                    id: vid,
+                    kind: AiActivityKind::Validation,
+                    status: AiActivityStatus::Completed,
+                    summary: "差分パッチの整合性チェック完了".to_string(),
+                    detail: None,
+                    duration_ms: None,
+                    badge: Some(format!("{ops_len}操作")),
+                });
                 validation_reports.push(report.clone());
                 return DetachedAiOutcome {
                     run_id: input.run_id.clone(),
@@ -1827,6 +1907,7 @@ async fn execute_ai_attempts(
                     cancelled: false,
                     assistant_message: None,
                     questions: Vec::new(),
+                    activities: recorder.finish(),
                 };
             }
             Err(err) => {
@@ -1863,6 +1944,16 @@ async fn execute_ai_attempts(
                                 description: final_rationale.clone(),
                                 operations: accepted_ops,
                             };
+                            let vid = recorder.next_id("validation");
+                            recorder.emit(AiActivityItem {
+                                id: vid,
+                                kind: AiActivityKind::Validation,
+                                status: AiActivityStatus::Completed,
+                                summary: "差分パッチの整合性チェック完了（建具救済）".to_string(),
+                                detail: None,
+                                duration_ms: None,
+                                badge: Some(format!("{}操作", rescued_batch.operations.len())),
+                            });
                             return DetachedAiOutcome {
                                 run_id: input.run_id.clone(),
                                 base_revision: input.base_revision,
@@ -1888,6 +1979,7 @@ async fn execute_ai_attempts(
                                 cancelled: false,
                                 assistant_message: None,
                                 questions: Vec::new(),
+                                activities: recorder.finish(),
                             };
                         }
                         IncrementalApplyResult::PartialAccepted {
@@ -1924,6 +2016,20 @@ async fn execute_ai_attempts(
                                         &input.secrets,
                                     );
                                     validation_reports.push(report.clone());
+                                    let vid = recorder.next_id("validation");
+                                    recorder.emit(AiActivityItem {
+                                        id: vid,
+                                        kind: AiActivityKind::Validation,
+                                        status: AiActivityStatus::Completed,
+                                        summary: "差分パッチの整合性チェック完了（一部スキップ）"
+                                            .to_string(),
+                                        detail: None,
+                                        duration_ms: None,
+                                        badge: Some(format!(
+                                            "{}操作",
+                                            partial_batch.operations.len()
+                                        )),
+                                    });
                                     return DetachedAiOutcome {
                                         run_id: input.run_id.clone(),
                                         base_revision: input.base_revision,
@@ -1951,6 +2057,7 @@ async fn execute_ai_attempts(
                                         cancelled: false,
                                         assistant_message: None,
                                         questions: Vec::new(),
+                                        activities: recorder.finish(),
                                     };
                                 }
                             }
@@ -1977,20 +2084,23 @@ async fn execute_ai_attempts(
                 let safe_diag = sanitize_secrets(&diag_str, &input.secrets);
                 if attempt < input.max_retries {
                     retries_used += 1;
-                    emit_progress(
-                        attempt,
-                        "retrying",
-                        format!(
-                            "試行 {}/{}: 整合性エラー検知 → 自動修正リトライ ({}/{})",
-                            attempt + 1,
-                            input.max_retries + 1,
-                            attempt + 2,
-                            input.max_retries + 1
-                        ),
-                    );
                     let feedback_base = enriched_opt
                         .map(|e| sanitize_secrets(&e, &input.secrets))
                         .unwrap_or_else(|| safe_diag.clone());
+                    let rid = recorder.next_id("retry");
+                    recorder.emit(AiActivityItem {
+                        id: rid,
+                        kind: AiActivityKind::Retry,
+                        status: AiActivityStatus::Failed,
+                        summary: format!(
+                            "整合性エラー検知のため自動修正リトライ ({}/{})",
+                            attempt + 2,
+                            input.max_retries + 1
+                        ),
+                        detail: Some(feedback_base.clone()),
+                        duration_ms: None,
+                        badge: None,
+                    });
                     feedback = Some(append_validation_retry_hints(feedback_base));
                     continue;
                 }
@@ -2020,12 +2130,19 @@ async fn execute_ai_attempts(
                     cancelled: false,
                     assistant_message: None,
                     questions: Vec::new(),
+                    activities: recorder.finish(),
                 };
             }
         }
     }
 
-    make_cancelled(tool_calls, retries_used, validation_reports, total_usage)
+    make_cancelled(
+        tool_calls,
+        retries_used,
+        validation_reports,
+        total_usage,
+        recorder.finish(),
+    )
 }
 
 fn append_validation_retry_hints(mut hint: String) -> String {
@@ -2177,14 +2294,11 @@ enum IncrementalApplyResult {
     PartialAccepted {
         accepted_ops: Vec<PatchOp>,
         failed_ops: Vec<PatchOp>,
-        reports: Vec<ValidationReport>,
         last_failed_report: ValidationReport,
         rescue_notes: Vec<String>,
     },
-    NoneAccepted {
-        report: ValidationReport,
-    },
-    Fatal(EngineError),
+    NoneAccepted,
+    Fatal,
 }
 
 #[derive(Debug, Clone)]
@@ -2419,7 +2533,7 @@ fn try_apply_incremental(
             };
         }
         Err(EngineError::ValidationFailed(rep)) => rep,
-        Err(err) => return IncrementalApplyResult::Fatal(err),
+        Err(_) => return IncrementalApplyResult::Fatal,
     };
 
     if ops.len() <= 1 {
@@ -2441,9 +2555,7 @@ fn try_apply_incremental(
                 rescue_notes: vec![note],
             };
         }
-        return IncrementalApplyResult::NoneAccepted {
-            report: full_report,
-        };
+        return IncrementalApplyResult::NoneAccepted;
     }
 
     let mut cand = working_engine.clone();
@@ -2514,7 +2626,7 @@ fn try_apply_incremental(
                             last_failed_report = Some(rep);
                             failed_ops.push(single_op);
                         }
-                        Err(err) => return IncrementalApplyResult::Fatal(err),
+                        Err(_) => return IncrementalApplyResult::Fatal,
                     }
                 }
             }
@@ -2523,14 +2635,12 @@ fn try_apply_incremental(
                 last_failed_report = Some(rep);
                 failed_ops.extend(group);
             }
-            Err(err) => return IncrementalApplyResult::Fatal(err),
+            Err(_) => return IncrementalApplyResult::Fatal,
         }
     }
 
     if accepted_ops.is_empty() {
-        IncrementalApplyResult::NoneAccepted {
-            report: full_report,
-        }
+        IncrementalApplyResult::NoneAccepted
     } else if failed_ops.is_empty() {
         *working_engine = cand;
         let final_rep = reports.pop().unwrap_or(full_report);
@@ -2544,7 +2654,6 @@ fn try_apply_incremental(
         IncrementalApplyResult::PartialAccepted {
             accepted_ops,
             failed_ops,
-            reports,
             last_failed_report: last_failed_report.unwrap_or(full_report),
             rescue_notes,
         }
@@ -2564,7 +2673,7 @@ async fn execute_three_stage_pipeline(
     input: &DetachedAiInput,
     provider: &dyn LlmProvider,
     cancel_rx: &mut Option<tokio::sync::watch::Receiver<bool>>,
-    progress_tx: &Option<tokio::sync::mpsc::UnboundedSender<AiProgressEvent>>,
+    recorder: &mut ActivityRecorder,
     start: Instant,
     budget: AreaBudgetReport,
     mut tool_calls: Vec<String>,
@@ -2573,8 +2682,12 @@ async fn execute_three_stage_pipeline(
     mut total_usage: TokenUsage,
     mut llm_calls_used: usize,
 ) -> DetachedAiOutcome {
-    let make_cancelled =
-        |tool_calls, retry_count, validation_reports, token_usage| DetachedAiOutcome {
+    let make_cancelled = |tool_calls,
+                          retry_count,
+                          validation_reports,
+                          token_usage,
+                          activities: Vec<AiActivityItem>| {
+        DetachedAiOutcome {
             run_id: input.run_id.clone(),
             base_revision: input.base_revision,
             next_state: AiWorkflowState::Idle,
@@ -2593,17 +2706,7 @@ async fn execute_three_stage_pipeline(
             cancelled: true,
             assistant_message: None,
             questions: Vec::new(),
-        };
-
-    let emit_progress = |attempt: u8, stage: &str, detail: String| {
-        if let Some(tx) = progress_tx {
-            let _ = tx.send(AiProgressEvent {
-                run_id: input.run_id.clone(),
-                attempt: attempt + 1,
-                max_attempts: input.max_retries + 1,
-                stage: stage.to_string(),
-                detail,
-            });
+            activities,
         }
     };
 
@@ -2634,7 +2737,13 @@ async fn execute_three_stage_pipeline(
 
     for attempt in 0..=input.max_retries {
         if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
-            return make_cancelled(tool_calls, retries_used, validation_reports, total_usage);
+            return make_cancelled(
+                tool_calls,
+                retries_used,
+                validation_reports,
+                total_usage,
+                recorder.finish(),
+            );
         }
         if llm_calls_used >= MAX_TOTAL_LLM_CALLS {
             return make_escalated(
@@ -2648,17 +2757,9 @@ async fn execute_three_stage_pipeline(
                 retries_used,
                 validation_reports,
                 total_usage,
+                recorder.finish(),
             );
         }
-        emit_progress(
-            attempt,
-            "zoning",
-            format!(
-                "Stage 2 ゾーニング計画を作成中 (試行 {}/{})...",
-                attempt + 1,
-                input.max_retries + 1
-            ),
-        );
         let req = LlmRequest {
             model_name: input.model_name.clone(),
             system_instruction: stage_pipeline_system_instruction().to_string(),
@@ -2675,19 +2776,16 @@ async fn execute_three_stage_pipeline(
         };
         llm_calls_used += 1;
 
-        let resp_res = match cancel_rx.as_mut() {
-            Some(rx) => tokio::select! {
-                r = provider.generate(req) => r,
-                _ = async {
-                    loop {
-                        if *rx.borrow() { break; }
-                        if rx.changed().await.is_err() { std::future::pending::<()>().await; }
-                    }
-                } => {
-                    return make_cancelled(tool_calls, retries_used, validation_reports, total_usage);
-                }
-            },
-            None => provider.generate(req).await,
+        let Some(resp_res) =
+            generate_with_thinking_activity(provider, req, cancel_rx, recorder).await
+        else {
+            return make_cancelled(
+                tool_calls,
+                retries_used,
+                validation_reports,
+                total_usage,
+                recorder.finish(),
+            );
         };
         let resp = match resp_res {
             Ok(r) => r,
@@ -2704,6 +2802,7 @@ async fn execute_three_stage_pipeline(
                     retries_used,
                     validation_reports,
                     total_usage,
+                    recorder.finish(),
                 );
             }
         };
@@ -2742,10 +2841,25 @@ async fn execute_three_stage_pipeline(
                         retries_used,
                         validation_reports,
                         total_usage,
+                        recorder.finish(),
                     );
                 }
                 prev_stage2_rules = Some(cur_rules);
                 retries_used += 1;
+                let rid = recorder.next_id("retry");
+                recorder.emit(AiActivityItem {
+                    id: rid,
+                    kind: AiActivityKind::Retry,
+                    status: AiActivityStatus::Failed,
+                    summary: format!(
+                        "Stage 2 ゾーニング形式エラーのため再試行 ({}/{})",
+                        attempt + 2,
+                        input.max_retries + 1
+                    ),
+                    detail: Some(msg.clone()),
+                    duration_ms: None,
+                    badge: None,
+                });
                 stage2_feedback = Some(format!(
                     "plan_architectural_zoning JSON schema error: {msg}"
                 ));
@@ -2756,6 +2870,16 @@ async fn execute_three_stage_pipeline(
         let check =
             validate_zoning_plan_with_locked_floors(&parsed, &budget, &locked_floor_indices);
         if check.is_ok() {
+            let zid = recorder.next_id("zoning");
+            recorder.emit(AiActivityItem {
+                id: zid,
+                kind: AiActivityKind::ToolCall,
+                status: AiActivityStatus::Completed,
+                summary: "ゾーニング計画を確定".to_string(),
+                detail: Some(parsed.rationale.clone()),
+                duration_ms: None,
+                badge: Some("0エラー".to_string()),
+            });
             zoning_plan = Some(parsed);
             break;
         }
@@ -2774,10 +2898,25 @@ async fn execute_three_stage_pipeline(
                 retries_used,
                 validation_reports,
                 total_usage,
+                recorder.finish(),
             );
         }
         prev_stage2_rules = Some(sorted_rules);
         retries_used += 1;
+        let rid = recorder.next_id("retry");
+        recorder.emit(AiActivityItem {
+            id: rid,
+            kind: AiActivityKind::Retry,
+            status: AiActivityStatus::Failed,
+            summary: format!(
+                "Stage 2 ゾーニング検証エラーのため再試行 ({}/{})",
+                attempt + 2,
+                input.max_retries + 1
+            ),
+            detail: Some(check.errors.join("\n")),
+            duration_ms: None,
+            badge: Some(format!("{}エラー", check.errors.len())),
+        });
         stage2_feedback = Some(format!(
             "Zoning validation errors:\n- {}\nWarnings:\n- {}",
             check.errors.join("\n- "),
@@ -2797,6 +2936,7 @@ async fn execute_three_stage_pipeline(
             retries_used,
             validation_reports,
             total_usage,
+            recorder.finish(),
         );
     };
 
@@ -2821,7 +2961,13 @@ async fn execute_three_stage_pipeline(
 
     for attempt in 0..=input.max_retries {
         if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
-            return make_cancelled(tool_calls, retries_used, validation_reports, total_usage);
+            return make_cancelled(
+                tool_calls,
+                retries_used,
+                validation_reports,
+                total_usage,
+                recorder.finish(),
+            );
         }
         if llm_calls_used >= MAX_TOTAL_LLM_CALLS {
             return make_escalated(
@@ -2835,17 +2981,9 @@ async fn execute_three_stage_pipeline(
                 retries_used,
                 validation_reports,
                 total_usage,
+                recorder.finish(),
             );
         }
-        emit_progress(
-            attempt,
-            "blueprint",
-            format!(
-                "Stage 3 Blueprint を生成・コンパイル中 (試行 {}/{})...",
-                attempt + 1,
-                input.max_retries + 1
-            ),
-        );
         let req = LlmRequest {
             model_name: input.model_name.clone(),
             system_instruction: stage_pipeline_system_instruction().to_string(),
@@ -2862,19 +3000,16 @@ async fn execute_three_stage_pipeline(
         };
         llm_calls_used += 1;
 
-        let resp_res = match cancel_rx.as_mut() {
-            Some(rx) => tokio::select! {
-                r = provider.generate(req) => r,
-                _ = async {
-                    loop {
-                        if *rx.borrow() { break; }
-                        if rx.changed().await.is_err() { std::future::pending::<()>().await; }
-                    }
-                } => {
-                    return make_cancelled(tool_calls, retries_used, validation_reports, total_usage);
-                }
-            },
-            None => provider.generate(req).await,
+        let Some(resp_res) =
+            generate_with_thinking_activity(provider, req, cancel_rx, recorder).await
+        else {
+            return make_cancelled(
+                tool_calls,
+                retries_used,
+                validation_reports,
+                total_usage,
+                recorder.finish(),
+            );
         };
         let resp = match resp_res {
             Ok(r) => r,
@@ -2891,6 +3026,7 @@ async fn execute_three_stage_pipeline(
                     retries_used,
                     validation_reports,
                     total_usage,
+                    recorder.finish(),
                 );
             }
         };
@@ -2929,10 +3065,25 @@ async fn execute_three_stage_pipeline(
                         retries_used,
                         validation_reports,
                         total_usage,
+                        recorder.finish(),
                     );
                 }
                 prev_stage3_rules = Some(cur_rules);
                 retries_used += 1;
+                let rid = recorder.next_id("retry");
+                recorder.emit(AiActivityItem {
+                    id: rid,
+                    kind: AiActivityKind::Retry,
+                    status: AiActivityStatus::Failed,
+                    summary: format!(
+                        "Stage 3 Blueprint 形式エラーのため再試行 ({}/{})",
+                        attempt + 2,
+                        input.max_retries + 1
+                    ),
+                    detail: Some(msg.clone()),
+                    duration_ms: None,
+                    badge: None,
+                });
                 stage3_feedback = Some(format!(
                     "compile_floorplan_blueprint JSON schema error: {msg}"
                 ));
@@ -2949,6 +3100,52 @@ async fn execute_three_stage_pipeline(
             Ok(output) => {
                 let mut rep = output.report;
                 sanitize_validation_report(&mut rep, &input.secrets);
+                let room_count = output
+                    .batch
+                    .operations
+                    .iter()
+                    .filter(|op| matches!(op, PatchOp::AddRoom { .. }))
+                    .count();
+                let wall_count = output
+                    .batch
+                    .operations
+                    .iter()
+                    .filter(|op| matches!(op, PatchOp::AddWall { .. }))
+                    .count();
+                let err_count = rep
+                    .diagnostics
+                    .iter()
+                    .filter(|d| d.severity == Severity::Error)
+                    .count();
+                let warn_count = rep
+                    .diagnostics
+                    .iter()
+                    .filter(|d| d.severity == Severity::Warning)
+                    .count();
+                let cid = recorder.next_id("compile");
+                recorder.emit(AiActivityItem {
+                    id: cid,
+                    kind: AiActivityKind::Compile,
+                    status: AiActivityStatus::Completed,
+                    summary: "Blueprint をコンパイル".to_string(),
+                    detail: if output.ascii_summary.trim().is_empty() {
+                        None
+                    } else {
+                        Some(output.ascii_summary.clone())
+                    },
+                    duration_ms: None,
+                    badge: Some(format!("+{room_count}部屋 +{wall_count}壁")),
+                });
+                let vid = recorder.next_id("validation");
+                recorder.emit(AiActivityItem {
+                    id: vid,
+                    kind: AiActivityKind::Validation,
+                    status: AiActivityStatus::Completed,
+                    summary: "整合性チェック完了 (BlueprintFull)".to_string(),
+                    detail: None,
+                    duration_ms: None,
+                    badge: Some(format!("{err_count}エラー / {warn_count}警告")),
+                });
                 validation_reports.push(rep.clone());
                 let safe_rat = sanitize_secrets(&output.batch.description, &input.secrets);
                 return DetachedAiOutcome {
@@ -2976,18 +3173,29 @@ async fn execute_three_stage_pipeline(
                     cancelled: false,
                     assistant_message: None,
                     questions: Vec::new(),
+                    activities: recorder.finish(),
                 };
             }
             Err(
                 BlueprintCompileError::DocumentContainsLockedElement
                 | BlueprintCompileError::FloorContainsLockedElement { .. },
             ) => {
+                let rid = recorder.next_id("retry");
+                recorder.emit(AiActivityItem {
+                    id: rid,
+                    kind: AiActivityKind::Retry,
+                    status: AiActivityStatus::Completed,
+                    summary: "ロック要素検知のため部分修正モードへ切替".to_string(),
+                    detail: None,
+                    duration_ms: None,
+                    badge: None,
+                });
                 // ロック要素を含むため IncrementalPatchOnly へ安全フォールバック
                 return execute_incremental_patch_fallback(
                     input,
                     provider,
                     cancel_rx,
-                    progress_tx,
+                    recorder,
                     start,
                     "ロック済み要素が含まれるため Blueprint 一括再生成から部分修正モードへ切り替えました。",
                     tool_calls,
@@ -3012,10 +3220,25 @@ async fn execute_three_stage_pipeline(
                         retries_used,
                         validation_reports,
                         total_usage,
+                        recorder.finish(),
                     );
                 }
                 prev_stage3_rules = Some(cur_rules);
                 retries_used += 1;
+                let rid = recorder.next_id("retry");
+                recorder.emit(AiActivityItem {
+                    id: rid,
+                    kind: AiActivityKind::Retry,
+                    status: AiActivityStatus::Failed,
+                    summary: format!(
+                        "Blueprint 入力エラーのため再試行 ({}/{})",
+                        attempt + 2,
+                        input.max_retries + 1
+                    ),
+                    detail: Some(msg.clone()),
+                    duration_ms: None,
+                    badge: None,
+                });
                 stage3_feedback = Some(format!("Blueprint input error: {msg}"));
             }
             Err(BlueprintCompileError::ValidationFailed {
@@ -3030,6 +3253,20 @@ async fn execute_three_stage_pipeline(
                     diagnostics.join("\n- ")
                 );
                 let safe_diag = sanitize_secrets(&combined_diag, &input.secrets);
+                let vid = recorder.next_id("validation");
+                recorder.emit(AiActivityItem {
+                    id: vid,
+                    kind: AiActivityKind::Validation,
+                    status: AiActivityStatus::Failed,
+                    summary: format!(
+                        "Blueprint 検証エラー (試行 {}/{})",
+                        attempt + 1,
+                        input.max_retries + 1
+                    ),
+                    detail: Some(safe_diag.clone()),
+                    duration_ms: None,
+                    badge: Some(format!("{}件", rule_ids.len())),
+                });
                 if prev_stage3_rules.as_ref() == Some(&rule_ids) || attempt >= input.max_retries {
                     return make_escalated(
                         input,
@@ -3042,6 +3279,7 @@ async fn execute_three_stage_pipeline(
                         retries_used,
                         validation_reports,
                         total_usage,
+                        recorder.finish(),
                     );
                 }
                 prev_stage3_rules = Some(rule_ids);
@@ -3062,6 +3300,7 @@ async fn execute_three_stage_pipeline(
         retries_used,
         validation_reports,
         total_usage,
+        recorder.finish(),
     )
 }
 
@@ -3070,7 +3309,7 @@ async fn execute_incremental_patch_fallback(
     input: &DetachedAiInput,
     provider: &dyn LlmProvider,
     cancel_rx: &mut Option<tokio::sync::watch::Receiver<bool>>,
-    _progress_tx: &Option<tokio::sync::mpsc::UnboundedSender<AiProgressEvent>>,
+    recorder: &mut ActivityRecorder,
     start: Instant,
     reason_note: &str,
     mut tool_calls: Vec<String>,
@@ -3091,6 +3330,7 @@ async fn execute_incremental_patch_fallback(
             retries_used,
             validation_reports,
             total_usage,
+            recorder.finish(),
         );
     }
     let req = LlmRequest {
@@ -3109,18 +3349,7 @@ async fn execute_incremental_patch_fallback(
     };
     llm_calls_used += 1;
     let _ = llm_calls_used;
-    let resp_res = match cancel_rx.as_mut() {
-        Some(rx) => tokio::select! {
-            r = provider.generate(req) => Some(r),
-            _ = async {
-                loop {
-                    if *rx.borrow() { break; }
-                    if rx.changed().await.is_err() { std::future::pending::<()>().await; }
-                }
-            } => None,
-        },
-        None => Some(provider.generate(req).await),
-    };
+    let resp_res = generate_with_thinking_activity(provider, req, cancel_rx, recorder).await;
     let resp = match resp_res {
         None => {
             return DetachedAiOutcome {
@@ -3142,6 +3371,7 @@ async fn execute_incremental_patch_fallback(
                 cancelled: true,
                 assistant_message: None,
                 questions: Vec::new(),
+                activities: recorder.finish(),
             };
         }
         Some(Err(err)) => {
@@ -3157,6 +3387,7 @@ async fn execute_incremental_patch_fallback(
                 retries_used,
                 validation_reports,
                 total_usage,
+                recorder.finish(),
             );
         }
         Some(Ok(r)) => r,
@@ -3184,6 +3415,7 @@ async fn execute_incremental_patch_fallback(
             retries_used,
             validation_reports,
             total_usage,
+            recorder.finish(),
         );
     };
     let safe_rationale = sanitize_secrets(&args.rationale, &input.secrets);
@@ -3201,6 +3433,16 @@ async fn execute_incremental_patch_fallback(
         Ok(mut report) => {
             sanitize_validation_report(&mut report, &input.secrets);
             validation_reports.push(report.clone());
+            let vid = recorder.next_id("validation");
+            recorder.emit(AiActivityItem {
+                id: vid,
+                kind: AiActivityKind::Validation,
+                status: AiActivityStatus::Completed,
+                summary: "部分修正パッチの整合性チェック完了".to_string(),
+                detail: None,
+                duration_ms: None,
+                badge: Some(format!("{}操作", batch.operations.len())),
+            });
             DetachedAiOutcome {
                 run_id: input.run_id.clone(),
                 base_revision: input.base_revision,
@@ -3226,6 +3468,7 @@ async fn execute_incremental_patch_fallback(
                 cancelled: false,
                 assistant_message: None,
                 questions: Vec::new(),
+                activities: recorder.finish(),
             }
         }
         Err(err) => {
@@ -3241,6 +3484,7 @@ async fn execute_incremental_patch_fallback(
                 retries_used,
                 validation_reports,
                 total_usage,
+                recorder.finish(),
             )
         }
     }
@@ -3258,6 +3502,7 @@ fn make_escalated(
     retry_count: u8,
     validation_reports: Vec<ValidationReport>,
     token_usage: TokenUsage,
+    activities: Vec<AiActivityItem>,
 ) -> DetachedAiOutcome {
     DetachedAiOutcome {
         run_id: input.run_id.clone(),
@@ -3282,504 +3527,6 @@ fn make_escalated(
         cancelled: false,
         assistant_message: None,
         questions: Vec::new(),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn execute_orchestrated_plan(
-    input: &DetachedAiInput,
-    provider: &dyn LlmProvider,
-    cancel_rx: &mut Option<tokio::sync::watch::Receiver<bool>>,
-    progress_tx: &Option<tokio::sync::mpsc::UnboundedSender<AiProgressEvent>>,
-    start: Instant,
-    plan: PlanLayoutStepsArgs,
-    mut tool_calls: Vec<String>,
-    mut retries_used: u8,
-    mut validation_reports: Vec<ValidationReport>,
-    mut total_usage: TokenUsage,
-) -> DetachedAiOutcome {
-    let make_cancelled =
-        |tool_calls, retry_count, validation_reports, token_usage| DetachedAiOutcome {
-            run_id: input.run_id.clone(),
-            base_revision: input.base_revision,
-            next_state: AiWorkflowState::Idle,
-            trace: AiRunTrace {
-                run_id: input.run_id.clone(),
-                provider_id: provider.provider_id().to_string(),
-                model_name: input.model_name.clone(),
-                prompt_version: PROMPT_VERSION.to_string(),
-                tool_calls,
-                retry_count,
-                validation_reports,
-                token_usage,
-                stop_reason: "cancelled".to_string(),
-                latency_ms: start.elapsed().as_millis() as u64,
-            },
-            cancelled: true,
-            assistant_message: None,
-            questions: Vec::new(),
-        };
-
-    let emit_progress = |attempt: u8, stage: &str, detail: String| {
-        if let Some(tx) = progress_tx {
-            let _ = tx.send(AiProgressEvent {
-                run_id: input.run_id.clone(),
-                attempt: attempt + 1,
-                max_attempts: input.max_retries + 1,
-                stage: stage.to_string(),
-                detail,
-            });
-        }
-    };
-
-    let steps: Vec<PlannedStep> = plan.steps.into_iter().take(8).collect();
-    let total_steps = steps.len();
-    let mut working_engine = input.engine_snapshot.clone();
-    let mut accumulated_ops: Vec<PatchOp> = Vec::new();
-    let mut step_rationales: Vec<String> = Vec::new();
-    let mut skipped_openings: Vec<SkippedOpeningWarning> = Vec::new();
-
-    for (idx, step) in steps.iter().enumerate() {
-        if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
-            return make_cancelled(tool_calls, retries_used, validation_reports, total_usage);
-        }
-
-        let safe_title = sanitize_secrets(&step.title, &input.secrets);
-        let safe_instr = sanitize_secrets(&step.instruction, &input.secrets);
-        emit_progress(
-            0,
-            "planning_step",
-            format!(
-                "ステップ {}/{}: {} を実行中...",
-                idx + 1,
-                total_steps,
-                safe_title
-            ),
-        );
-
-        let (mut step_context_str, _) =
-            build_sanitized_context(working_engine.document(), &safe_instr, &input.secrets);
-        let step_prompt = format!(
-            "全体要望:\n{}\n\n【現在のステップ ({}/{}: {})】\n{}\n※このステップの作業のみを propose_layout_patch で提案してください（plan_layout_steps や ask_user_questions は呼ばないでください）。",
-            input.safe_prompt,
-            idx + 1,
-            total_steps,
-            safe_title,
-            safe_instr
-        );
-
-        let mut step_feedback: Option<String> = None;
-        let mut step_done = false;
-        let mut zero_progress_failures: u8 = 0;
-        let max_total_turns = input.max_retries.saturating_add(3);
-
-        for turn in 0..=max_total_turns {
-            if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
-                return make_cancelled(tool_calls, retries_used, validation_reports, total_usage);
-            }
-
-            let req = LlmRequest {
-                model_name: input.model_name.clone(),
-                system_instruction: core_v2_system_instruction().to_string(),
-                user_prompt: step_prompt.clone(),
-                context_json: step_context_str.clone(),
-                feedback_diagnostics: step_feedback.clone(),
-                attempt: turn,
-                conversation_history: input.conversation_history.clone(),
-                thinking_effort: input.thinking_effort,
-                tool_mode: AiToolMode::IncrementalPatchOnly,
-            };
-
-            let resp_res = match cancel_rx.as_mut() {
-                Some(rx) => {
-                    tokio::select! {
-                        r = provider.generate(req) => r,
-                        _ = async {
-                            loop {
-                                if *rx.borrow() {
-                                    break;
-                                }
-                                if rx.changed().await.is_err() {
-                                    std::future::pending::<()>().await;
-                                }
-                            }
-                        } => {
-                            return make_cancelled(tool_calls, retries_used, validation_reports, total_usage);
-                        }
-                    }
-                }
-                None => provider.generate(req).await,
-            };
-
-            let step_resp = match resp_res {
-                Ok(r) => r,
-                Err(err) => {
-                    let msg = sanitize_secrets(&err.to_string(), &input.secrets);
-                    if matches!(err, AiProviderError::Timeout)
-                        && zero_progress_failures < input.max_retries
-                        && turn < max_total_turns
-                    {
-                        zero_progress_failures += 1;
-                        retries_used += 1;
-                        emit_progress(
-                            zero_progress_failures - 1,
-                            "retrying",
-                            format!(
-                                "ステップ {}/{} (試行 {}/{}): 応答タイムアウトのため再試行中...",
-                                idx + 1,
-                                total_steps,
-                                zero_progress_failures,
-                                input.max_retries + 1
-                            ),
-                        );
-                        continue;
-                    }
-                    return make_escalated(
-                        input,
-                        provider,
-                        start,
-                        format!("provider error in step {}: {msg}", idx + 1),
-                        vec![msg.clone()],
-                        &format!("provider_error: {msg}"),
-                        tool_calls,
-                        retries_used,
-                        validation_reports,
-                        total_usage,
-                    );
-                }
-            };
-
-            total_usage.input_tokens += step_resp.token_usage.input_tokens;
-            total_usage.output_tokens += step_resp.token_usage.output_tokens;
-            tool_calls.push("propose_layout_patch".to_string());
-
-            let clean_json = strip_markdown_json_fence(&step_resp.raw_tool_json);
-            let filled_json = prefill_missing_patch_defaults(clean_json, working_engine.document());
-            let args: ProposeLayoutPatchArgs = match serde_json::from_str(&filled_json) {
-                Ok(parsed) => parsed,
-                Err(err) => {
-                    let msg = sanitize_secrets(&err.to_string(), &input.secrets);
-                    if zero_progress_failures < input.max_retries && turn < max_total_turns {
-                        zero_progress_failures += 1;
-                        retries_used += 1;
-                        emit_progress(
-                            zero_progress_failures - 1,
-                            "retrying",
-                            format!(
-                                "ステップ {}/{} (試行 {}/{}): JSON形式エラーのため再試行中...",
-                                idx + 1,
-                                total_steps,
-                                zero_progress_failures,
-                                input.max_retries + 1
-                            ),
-                        );
-                        step_feedback = Some(format!(
-                            "JSON schema error: {msg}. Return valid JSON matching ProposeLayoutPatchArgs."
-                        ));
-                        continue;
-                    }
-                    return make_escalated(
-                        input,
-                        provider,
-                        start,
-                        format!("invalid tool JSON schema in step {}: {msg}", idx + 1),
-                        vec![msg],
-                        "invalid_schema",
-                        tool_calls,
-                        retries_used,
-                        validation_reports,
-                        total_usage,
-                    );
-                }
-            };
-
-            let safe_rationale = sanitize_secrets(&args.rationale, &input.secrets);
-            let safe_key = sanitize_secrets(&args.idempotency_key, &input.secrets);
-
-            match try_apply_incremental(
-                &mut working_engine,
-                &args.patches,
-                &safe_key,
-                &safe_rationale,
-                effective_patch_profile(&input.engine_snapshot),
-            ) {
-                IncrementalApplyResult::AllAccepted {
-                    mut report,
-                    accepted_ops,
-                    rescue_notes,
-                } => {
-                    sanitize_validation_report(&mut report, &input.secrets);
-                    validation_reports.push(report);
-                    accumulated_ops.extend(accepted_ops);
-                    if rescue_notes.is_empty() {
-                        step_rationales.push(safe_rationale);
-                    } else {
-                        step_rationales
-                            .push(format!("{safe_rationale}（{}）", rescue_notes.join(" / ")));
-                    }
-                    step_done = true;
-                    break;
-                }
-                IncrementalApplyResult::PartialAccepted {
-                    accepted_ops,
-                    failed_ops,
-                    mut reports,
-                    mut last_failed_report,
-                    rescue_notes,
-                } => {
-                    for rep in &mut reports {
-                        sanitize_validation_report(rep, &input.secrets);
-                    }
-                    validation_reports.extend(reports);
-                    sanitize_validation_report(&mut last_failed_report, &input.secrets);
-
-                    let accepted_count = accepted_ops.len();
-                    let failed_count = failed_ops.len();
-                    accumulated_ops.extend(accepted_ops);
-                    if rescue_notes.is_empty() {
-                        step_rationales.push(safe_rationale);
-                    } else {
-                        step_rationales
-                            .push(format!("{safe_rationale}（{}）", rescue_notes.join(" / ")));
-                    }
-
-                    let (rebuilt_ctx, _) = build_sanitized_context(
-                        working_engine.document(),
-                        &safe_instr,
-                        &input.secrets,
-                    );
-                    step_context_str = rebuilt_ctx;
-
-                    let enriched = format_enriched_validation_diagnostics(
-                        &last_failed_report,
-                        working_engine.document(),
-                        &failed_ops,
-                    );
-                    let safe_diag = sanitize_secrets(&enriched, &input.secrets);
-                    let failed_json = sanitize_secrets(
-                        &serde_json::to_string(&failed_ops).unwrap_or_default(),
-                        &input.secrets,
-                    );
-
-                    if turn < max_total_turns {
-                        retries_used += 1;
-                        emit_progress(
-                            turn,
-                            "retrying",
-                            format!(
-                                "ステップ {}/{}: {}件を確定・残り{}件を小分け修正中...",
-                                idx + 1,
-                                total_steps,
-                                accepted_count,
-                                failed_count
-                            ),
-                        );
-                        step_feedback = Some(append_validation_retry_hints(format!(
-                            "PARTIAL PROGRESS: {accepted_count} valid operations were already accepted into context_json (DO NOT repeat them!). Fix ONLY the {failed_count} failed operation(s) below and output ONLY their corrected patches in propose_layout_patch.\nFailed operations: {failed_json}\n{safe_diag}"
-                        )));
-                        continue;
-                    }
-                    if let Some(skipped) =
-                        collect_skipped_opening_warnings(&failed_ops, &last_failed_report)
-                    {
-                        step_rationales.push(format!(
-                            "ステップ{}の干渉建具{}件を警告付きでスキップ",
-                            idx + 1,
-                            skipped.len()
-                        ));
-                        skipped_openings.extend(skipped);
-                        step_done = true;
-                        break;
-                    }
-                    return make_escalated(
-                        input,
-                        provider,
-                        start,
-                        format!(
-                            "partial validation check failed in step {} ({failed_count} remaining ops)",
-                            idx + 1
-                        ),
-                        vec![safe_diag],
-                        "retry_exhausted",
-                        tool_calls,
-                        retries_used,
-                        validation_reports,
-                        total_usage,
-                    );
-                }
-                IncrementalApplyResult::NoneAccepted { mut report } => {
-                    sanitize_validation_report(&mut report, &input.secrets);
-                    let enriched = format_enriched_validation_diagnostics(
-                        &report,
-                        working_engine.document(),
-                        &args.patches,
-                    );
-                    validation_reports.push(report.clone());
-                    let safe_diag = sanitize_secrets(&enriched, &input.secrets);
-                    if zero_progress_failures < input.max_retries && turn < max_total_turns {
-                        zero_progress_failures += 1;
-                        retries_used += 1;
-                        emit_progress(
-                            zero_progress_failures - 1,
-                            "retrying",
-                            format!(
-                                "ステップ {}/{} (試行 {}/{}): 整合性エラー検知 → 自動修正リトライ中...",
-                                idx + 1,
-                                total_steps,
-                                zero_progress_failures,
-                                input.max_retries + 1
-                            ),
-                        );
-                        step_feedback = Some(append_validation_retry_hints(safe_diag));
-                        continue;
-                    }
-                    if !accumulated_ops.is_empty()
-                        && let Some(skipped) =
-                            collect_skipped_opening_warnings(&args.patches, &report)
-                    {
-                        step_rationales.push(format!(
-                            "ステップ{}の干渉建具{}件を警告付きでスキップ",
-                            idx + 1,
-                            skipped.len()
-                        ));
-                        skipped_openings.extend(skipped);
-                        step_done = true;
-                        break;
-                    }
-                    return make_escalated(
-                        input,
-                        provider,
-                        start,
-                        format!(
-                            "validation/lock check failed in step {} after {} attempts",
-                            idx + 1,
-                            zero_progress_failures + 1
-                        ),
-                        vec![safe_diag],
-                        "retry_exhausted",
-                        tool_calls,
-                        retries_used,
-                        validation_reports,
-                        total_usage,
-                    );
-                }
-                IncrementalApplyResult::Fatal(err) => {
-                    let safe_diag = sanitize_secrets(&err.to_string(), &input.secrets);
-                    if zero_progress_failures < input.max_retries && turn < max_total_turns {
-                        zero_progress_failures += 1;
-                        retries_used += 1;
-                        emit_progress(
-                            zero_progress_failures - 1,
-                            "retrying",
-                            format!(
-                                "ステップ {}/{} (試行 {}/{}): エラー検知 → 再試行中...",
-                                idx + 1,
-                                total_steps,
-                                zero_progress_failures,
-                                input.max_retries + 1
-                            ),
-                        );
-                        step_feedback = Some(safe_diag);
-                        continue;
-                    }
-                    return make_escalated(
-                        input,
-                        provider,
-                        start,
-                        format!(
-                            "validation/lock check failed in step {} after {} attempts",
-                            idx + 1,
-                            zero_progress_failures + 1
-                        ),
-                        vec![safe_diag],
-                        "retry_exhausted",
-                        tool_calls,
-                        retries_used,
-                        validation_reports,
-                        total_usage,
-                    );
-                }
-            }
-        }
-
-        if !step_done {
-            return make_cancelled(tool_calls, retries_used, validation_reports, total_usage);
-        }
-    }
-
-    let base_rationale = if !plan.summary.trim().is_empty() {
-        sanitize_secrets(&plan.summary, &input.secrets)
-    } else if !step_rationales.is_empty() {
-        step_rationales.join(" / ")
-    } else {
-        "段階的間取り提案".to_string()
-    };
-    let combined_rationale = if skipped_openings.is_empty() {
-        base_rationale
-    } else {
-        format!(
-            "{base_rationale}（干渉回避のため建具{}件をスキップ: 警告参照）",
-            skipped_openings.len()
-        )
-    };
-
-    let final_batch = PatchBatch {
-        idempotency_key: format!("{}-plan", input.run_id),
-        source: ChangeSource::AiProposal,
-        description: combined_rationale.clone(),
-        operations: accumulated_ops,
-    };
-
-    let patch_profile = effective_patch_profile(&input.engine_snapshot);
-    match input
-        .engine_snapshot
-        .dry_run_with_profile(&final_batch, patch_profile)
-    {
-        Ok(mut report) => {
-            sanitize_validation_report(&mut report, &input.secrets);
-            append_skipped_opening_diagnostics(&mut report, &skipped_openings, &input.secrets);
-            validation_reports.push(report.clone());
-            DetachedAiOutcome {
-                run_id: input.run_id.clone(),
-                base_revision: input.base_revision,
-                next_state: AiWorkflowState::WaitingForApproval(PendingProposal {
-                    run_id: input.run_id.clone(),
-                    base_revision: input.base_revision,
-                    batch: final_batch,
-                    rationale: combined_rationale,
-                    report,
-                }),
-                trace: AiRunTrace {
-                    run_id: input.run_id.clone(),
-                    provider_id: provider.provider_id().to_string(),
-                    model_name: input.model_name.clone(),
-                    prompt_version: PROMPT_VERSION.to_string(),
-                    tool_calls,
-                    retry_count: retries_used,
-                    validation_reports,
-                    token_usage: total_usage,
-                    stop_reason: "waiting_for_approval".to_string(),
-                    latency_ms: start.elapsed().as_millis() as u64,
-                },
-                cancelled: false,
-                assistant_message: None,
-                questions: Vec::new(),
-            }
-        }
-        Err(err) => {
-            let safe_diag = sanitize_secrets(&err.to_string(), &input.secrets);
-            make_escalated(
-                input,
-                provider,
-                start,
-                format!("combined plan validation failed: {safe_diag}"),
-                vec![safe_diag],
-                "retry_exhausted",
-                tool_calls,
-                retries_used,
-                validation_reports,
-                total_usage,
-            )
-        }
+        activities,
     }
 }

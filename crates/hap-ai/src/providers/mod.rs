@@ -466,31 +466,6 @@ pub fn ask_user_questions_parameters_schema() -> Value {
     })
 }
 
-pub fn plan_layout_steps_parameters_schema() -> Value {
-    json!({
-        "type": "object",
-        "required": ["summary", "steps"],
-        "properties": {
-            "summary": {
-                "type": "string",
-                "description": "Overall architectural design plan summary."
-            },
-            "steps": {
-                "type": "array",
-                "description": "2 to 4 small sequential execution steps (e.g. 1F rooms/stairs, 2F rooms/void, walls/openings).",
-                "items": {
-                    "type": "object",
-                    "required": ["title", "instruction"],
-                    "properties": {
-                        "title": { "type": "string", "description": "Short step title" },
-                        "instruction": { "type": "string", "description": "Concrete architectural edit instruction for this step" }
-                    }
-                }
-            }
-        }
-    })
-}
-
 pub fn calculate_area_budget_parameters_schema() -> Value {
     json!({
         "type": "object",
@@ -765,7 +740,6 @@ pub fn parse_text_envelope_to_response(
                     token_usage,
                     assistant_message: Some(text),
                     raw_questions_json: None,
-                    raw_plan_json: None,
                     tool_calls: Vec::new(),
                     thinking_summary: None,
                 };
@@ -787,8 +761,7 @@ pub fn parse_text_envelope_to_response(
                 },
                 token_usage,
                 assistant_message: None,
-                raw_questions_json: (tool_name == "ask_user_questions").then(|| args_str.clone()),
-                raw_plan_json: (tool_name == "plan_layout_steps").then_some(args_str),
+                raw_questions_json: (tool_name == "ask_user_questions").then_some(args_str),
                 tool_calls: vec![call],
                 thinking_summary: None,
             };
@@ -799,7 +772,6 @@ pub fn parse_text_envelope_to_response(
                 token_usage,
                 assistant_message: None,
                 raw_questions_json: None,
-                raw_plan_json: None,
                 tool_calls: vec![LlmToolCall {
                     name: "propose_layout_patch".to_string(),
                     arguments_json: clean.to_string(),
@@ -813,23 +785,8 @@ pub fn parse_text_envelope_to_response(
                 token_usage,
                 assistant_message: None,
                 raw_questions_json: Some(clean.to_string()),
-                raw_plan_json: None,
                 tool_calls: vec![LlmToolCall {
                     name: "ask_user_questions".to_string(),
-                    arguments_json: clean.to_string(),
-                }],
-                thinking_summary: None,
-            };
-        }
-        if parsed.get("steps").is_some() && parsed.get("summary").is_some() {
-            return LlmResponse {
-                raw_tool_json: String::new(),
-                token_usage,
-                assistant_message: None,
-                raw_questions_json: None,
-                raw_plan_json: Some(clean.to_string()),
-                tool_calls: vec![LlmToolCall {
-                    name: "plan_layout_steps".to_string(),
                     arguments_json: clean.to_string(),
                 }],
                 thinking_summary: None,
@@ -842,7 +799,6 @@ pub fn parse_text_envelope_to_response(
         token_usage,
         assistant_message: Some(trimmed.to_string()),
         raw_questions_json: None,
-        raw_plan_json: None,
         tool_calls: Vec::new(),
         thinking_summary: None,
     }

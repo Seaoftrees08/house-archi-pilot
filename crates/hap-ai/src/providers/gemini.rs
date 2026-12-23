@@ -86,7 +86,8 @@ fn build_gemini_thinking_config(model_name: &str, effort: ThinkingEffort) -> Val
             ThinkingEffort::ExtraHigh => 24576,
         };
         json!({
-            "thinkingBudget": budget
+            "thinkingBudget": budget,
+            "includeThoughts": true
         })
     }
 }
@@ -241,7 +242,6 @@ impl LlmProvider for GeminiProvider {
 
         let mut raw_tool_json = None;
         let mut raw_questions_json = None;
-        let mut raw_plan_json = None;
         let mut tool_calls = Vec::new();
         let mut text_parts = Vec::new();
         let mut thinking_parts = Vec::new();
@@ -266,8 +266,6 @@ impl LlmProvider for GeminiProvider {
                 });
                 if name == "ask_user_questions" && raw_questions_json.is_none() {
                     raw_questions_json = Some(args_str);
-                } else if name == "plan_layout_steps" && raw_plan_json.is_none() {
-                    raw_plan_json = Some(args_str);
                 } else if name == "propose_layout_patch" && raw_tool_json.is_none() {
                     raw_tool_json = Some(args_str);
                 }
@@ -282,31 +280,29 @@ impl LlmProvider for GeminiProvider {
         } else {
             Some(sanitize_secrets(&thinking_parts.join("\n"), &secrets))
         };
-        let (raw_tool_json, assistant_message, raw_questions_json, raw_plan_json) =
-            if !tool_calls.is_empty() {
-                (
-                    raw_tool_json.unwrap_or_default(),
-                    if text_parts.is_empty() {
-                        None
-                    } else {
-                        Some(text_parts.join("\n"))
-                    },
-                    raw_questions_json,
-                    raw_plan_json,
-                )
-            } else if !text_parts.is_empty() {
-                let joined = text_parts.join("\n");
-                let trimmed = crate::strip_markdown_json_fence(&joined);
-                if trimmed.starts_with('{') && trimmed.contains("\"patches\"") {
-                    (trimmed.to_string(), None, None, None)
+        let (raw_tool_json, assistant_message, raw_questions_json) = if !tool_calls.is_empty() {
+            (
+                raw_tool_json.unwrap_or_default(),
+                if text_parts.is_empty() {
+                    None
                 } else {
-                    (String::new(), Some(joined), None, None)
-                }
+                    Some(text_parts.join("\n"))
+                },
+                raw_questions_json,
+            )
+        } else if !text_parts.is_empty() {
+            let joined = text_parts.join("\n");
+            let trimmed = crate::strip_markdown_json_fence(&joined);
+            if trimmed.starts_with('{') && trimmed.contains("\"patches\"") {
+                (trimmed.to_string(), None, None)
             } else {
-                return Err(AiProviderError::Other(
-                    "Gemini response contained no functionCall or text part".to_string(),
-                ));
-            };
+                (String::new(), Some(joined), None)
+            }
+        } else {
+            return Err(AiProviderError::Other(
+                "Gemini response contained no functionCall or text part".to_string(),
+            ));
+        };
 
         let input_tokens = parsed
             .pointer("/usageMetadata/promptTokenCount")
@@ -325,7 +321,6 @@ impl LlmProvider for GeminiProvider {
             },
             assistant_message,
             raw_questions_json,
-            raw_plan_json,
             tool_calls,
             thinking_summary,
         })
@@ -350,7 +345,7 @@ mod tests {
     fn build_thinking_config_selects_level_or_budget() {
         assert_eq!(
             build_gemini_thinking_config("gemini-2.5-pro", ThinkingEffort::Medium),
-            json!({ "thinkingBudget": 4096 })
+            json!({ "thinkingBudget": 4096, "includeThoughts": true })
         );
         for (effort, expected) in [
             (ThinkingEffort::Low, "low"),

@@ -253,7 +253,6 @@ impl LlmProvider for OpenAiCompatibleProvider {
         let mut tool_calls = Vec::new();
         let mut raw_tool_json = String::new();
         let mut raw_questions_json = None;
-        let mut raw_plan_json = None;
         let mut assistant_message = None;
 
         if let Some(arr) = message.get("tool_calls").and_then(Value::as_array)
@@ -275,8 +274,6 @@ impl LlmProvider for OpenAiCompatibleProvider {
                     });
                     if name == "ask_user_questions" && raw_questions_json.is_none() {
                         raw_questions_json = Some(raw);
-                    } else if name == "plan_layout_steps" && raw_plan_json.is_none() {
-                        raw_plan_json = Some(raw);
                     } else if name == "propose_layout_patch" && raw_tool_json.is_empty() {
                         raw_tool_json = raw;
                     }
@@ -312,7 +309,6 @@ impl LlmProvider for OpenAiCompatibleProvider {
             },
             assistant_message,
             raw_questions_json,
-            raw_plan_json,
             tool_calls,
             thinking_summary: None,
         })

@@ -86,7 +86,6 @@ async fn t_r05_conversation_history_and_hearing_reply_without_mutating_model() {
             "ご家族の人数とご希望の間取り（例：3LDK）を教えてください。".to_string(),
         ),
         raw_questions_json: None,
-        raw_plan_json: None,
         tool_calls: Vec::new(),
         thinking_summary: None,
     };
@@ -334,92 +333,190 @@ fn prefill_missing_patch_defaults_fills_omitted_building_meta_and_roof_fields() 
 }
 
 #[tokio::test]
-async fn plan_layout_steps_orchestrates_steps_sequentially_and_aggregates_pending_proposal() {
-    let doc = sample_two_story_house();
-    let initial_rev = doc.revision;
-    let engine = PatchEngine::new(doc.clone());
+async fn three_stage_pipeline_emits_structured_ai_activity_events() {
+    let mut doc = hap_model::fixtures::starter_project("test", hap_model::ModuleGrid::Shaku910 {});
+    doc.site.boundary = vec![
+        hap_model::Point2::new(0, 0),
+        hap_model::Point2::new(12000, 0),
+        hap_model::Point2::new(12000, 12000),
+        hap_model::Point2::new(0, 12000),
+    ];
+    let engine = PatchEngine::new(doc);
     let store = Arc::new(InMemoryCredentialStore::default());
 
-    let plan_resp = LlmResponse {
-        raw_plan_json: Some(
-            r#"{
-                "summary": "屋根形状と軒の出を段階的に更新",
-                "steps": [
-                    {"title": "屋根形状を更新", "instruction": "屋根を寄棟に変更する"},
-                    {"title": "軒の出を更新", "instruction": "軒の出を600mmに調整する"}
+    let budget_resp = LlmResponse {
+        thinking_summary: Some("面積バジェットを計算します。".to_string()),
+        tool_calls: vec![hap_ai::LlmToolCall {
+            name: "calculate_area_budget".to_string(),
+            arguments_json: r#"{
+                "target_floors": 1,
+                "desired_rooms": [
+                    {"name":"LDK","kind":"living","floor_index":1,"desired_tatami":8.0},
+                    {"name":"玄関","kind":"entrance","floor_index":1,"desired_tatami":2.0},
+                    {"name":"寝室","kind":"bedroom","floor_index":1,"desired_tatami":6.0},
+                    {"name":"収納","kind":"storage","floor_index":1,"desired_tatami":2.0}
                 ]
             }"#
             .to_string(),
-        ),
+        }],
         ..Default::default()
     };
 
-    let step1_resp = LlmResponse {
-        raw_tool_json: r#"{
-            "patches": [
-                {
-                    "op": "update_roof",
-                    "roof": {
-                        "kind": "hip",
-                        "pitch_ratio_tenths": 40
-                    }
-                }
-            ],
-            "idempotency_key": "step-1",
-            "rationale": "寄棟に変更"
-        }"#
-        .to_string(),
+    let zoning_resp = LlmResponse {
+        thinking_summary: Some("ゾーニング方針を検討しました。".to_string()),
+        tool_calls: vec![hap_ai::LlmToolCall {
+            name: "plan_architectural_zoning".to_string(),
+            arguments_json: r#"{
+                "entrance_side": "south",
+                "daylight_rooms_side": "south",
+                "wet_zone_region": "north",
+                "floor_volumes": [
+                    {"floor_index":1,"cols":6,"rows":6,"is_partial_upper_floor":false,"hallway_hub_connected_rooms":["ldk","bed"]}
+                ],
+                "acoustic_buffer_strategy": "収納で緩衝",
+                "rationale": "南面採光平屋ゾーニング"
+            }"#
+            .to_string(),
+        }],
         ..Default::default()
     };
 
-    let step2_resp = LlmResponse {
-        raw_tool_json: r#"{
-            "patches": [
-                {
-                    "op": "update_roof",
-                    "roof": {
-                        "kind": "hip",
-                        "pitch_ratio_tenths": 40,
-                        "eaves_overhang": 600
-                    }
-                }
-            ],
-            "idempotency_key": "step-2",
-            "rationale": "軒の出600mm"
-        }"#
-        .to_string(),
+    let bp_resp = LlmResponse {
+        thinking_summary: Some("Blueprint JSON を生成しました。".to_string()),
+        tool_calls: vec![hap_ai::LlmToolCall {
+            name: "compile_floorplan_blueprint".to_string(),
+            arguments_json: r#"{
+                "scope": {"mode": "full_building"},
+                "grid_cols": 6,
+                "grid_rows": 6,
+                "floors": [{
+                    "floor_index": 1,
+                    "name": "1F",
+                    "rooms": [
+                        {"key":"ldk","name":"LDK","kind":"living","rects":[{"x":0,"y":0,"w":4,"h":4}]},
+                        {"key":"ent","name":"玄関","kind":"entrance","rects":[{"x":4,"y":0,"w":2,"h":2}]},
+                        {"key":"sto","name":"収納","kind":"storage","rects":[{"x":4,"y":2,"w":2,"h":2}]},
+                        {"key":"bed","name":"寝室","kind":"bedroom","rects":[{"x":0,"y":4,"w":6,"h":2}]}
+                    ],
+                    "doors": [
+                        {"from":"ent","to":"ldk"},
+                        {"from":"ldk","to":"bed"},
+                        {"from":"ldk","to":"sto"}
+                    ],
+                    "windows": [
+                        {"room":"ldk","side":"south","style":"sweep_window"},
+                        {"room":"bed","side":"north","style":"standard_window"}
+                    ]
+                }],
+                "stairs": [],
+                "idempotency_key": "t20-3stage",
+                "rationale": "平屋3ステージテスト"
+            }"#
+            .to_string(),
+        }],
         ..Default::default()
     };
 
     let mock = MockLlmProvider::new(
         "openai",
-        vec![Ok(plan_resp), Ok(step1_resp), Ok(step2_resp)],
+        vec![Ok(budget_resp), Ok(zoning_resp), Ok(bp_resp)],
     );
     let mut orch = AiOrchestrator::new(store);
-    let input = orch.prepare_detached_run(&engine, "gpt-test", "屋根を寄棟・軒出600mmにして");
+    let input = orch.prepare_detached_run(&engine, "gpt-test", "1F平屋を作って");
     let (_tx, rx) = tokio::sync::watch::channel(false);
-    let (prog_tx, mut prog_rx) = tokio::sync::mpsc::unbounded_channel();
-    let outcome = hap_ai::execute_detached_ai_with_progress(&input, &mock, rx, prog_tx).await;
+    let (act_tx, mut act_rx) = tokio::sync::mpsc::unbounded_channel();
+    let outcome = hap_ai::execute_detached_ai_with_activities(&input, &mock, rx, act_tx).await;
 
     assert!(
-        matches!(outcome.next_state, AiWorkflowState::WaitingForApproval(ref p) if p.batch.operations.len() == 2),
-        "expected WaitingForApproval with 2 aggregated ops, got {:?}",
+        matches!(outcome.next_state, AiWorkflowState::WaitingForApproval(_)),
+        "expected WaitingForApproval, got {:?}",
         outcome.next_state
     );
-    assert_eq!(outcome.trace.stop_reason, "waiting_for_approval");
+
+    let mut events = Vec::new();
+    while let Ok(ev) = act_rx.try_recv() {
+        events.push(ev);
+    }
+    assert!(
+        events
+            .iter()
+            .any(|e| e.item.kind == hap_model::AiActivityKind::Thinking
+                && e.item.status == hap_model::AiActivityStatus::Running)
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| e.item.kind == hap_model::AiActivityKind::Thinking
+                && e.item.status == hap_model::AiActivityStatus::Completed
+                && e.item.detail.as_deref() == Some("面積バジェットを計算します。"))
+    );
     assert!(
         outcome
-            .trace
-            .tool_calls
-            .contains(&"plan_layout_steps".to_string())
+            .activities
+            .iter()
+            .any(|a| a.kind == hap_model::AiActivityKind::ToolCall
+                && a.badge.as_deref() == Some("Stage 1"))
     );
-    assert_eq!(engine.document().revision, initial_rev);
+    assert!(
+        outcome
+            .activities
+            .iter()
+            .any(|a| a.kind == hap_model::AiActivityKind::Compile)
+    );
+    assert!(
+        outcome
+            .activities
+            .iter()
+            .any(|a| a.kind == hap_model::AiActivityKind::Validation)
+    );
+}
 
-    let mut stages = Vec::new();
-    while let Ok(ev) = prog_rx.try_recv() {
-        stages.push(ev.stage);
-    }
-    assert!(stages.iter().any(|s| s == "planning_step"));
+#[test]
+fn t_20_02_activity_sanitizes_secrets_and_clamps_lengths_and_count() {
+    let secret = "sk-test-secret-12345";
+    let secrets = vec![secret.to_string()];
+    let mut item = hap_model::AiActivityItem {
+        id: "act-long".to_string(),
+        kind: hap_model::AiActivityKind::Validation,
+        status: hap_model::AiActivityStatus::Failed,
+        summary: format!("{secret} {}", "あ".repeat(250)),
+        detail: Some(format!("token={secret} {}", "設計検討ログ".repeat(1000))),
+        duration_ms: Some(1234),
+        badge: Some(format!("{secret}-{}", "B".repeat(60))),
+    };
+    hap_ai::sanitize_and_clamp_activity_item(&mut item, &secrets);
+    assert!(!item.summary.contains(secret));
+    assert!(item.summary.chars().count() <= hap_model::MAX_AI_ACTIVITY_SUMMARY_CHARS);
+    assert!(item.summary.ends_with("..."));
+    let detail = item.detail.as_deref().unwrap();
+    assert!(!detail.contains(secret));
+    assert!(detail.chars().count() <= hap_model::MAX_AI_ACTIVITY_DETAIL_CHARS);
+    assert!(detail.ends_with("..."));
+    let badge = item.badge.as_deref().unwrap();
+    assert!(!badge.contains(secret));
+    assert!(badge.chars().count() <= hap_model::MAX_AI_ACTIVITY_BADGE_CHARS);
+    assert!(badge.ends_with("..."));
+
+    let mut list: Vec<hap_model::AiActivityItem> = (0..40)
+        .map(|i| hap_model::AiActivityItem {
+            id: format!("act-{i}"),
+            kind: hap_model::AiActivityKind::ToolCall,
+            status: hap_model::AiActivityStatus::Completed,
+            summary: format!("step {i} {secret}"),
+            detail: None,
+            duration_ms: None,
+            badge: None,
+        })
+        .collect();
+    hap_ai::sanitize_and_clamp_activities(&mut list, &secrets);
+    assert_eq!(list.len(), hap_model::MAX_AI_ACTIVITIES_PER_MESSAGE);
+    assert_eq!(list[0].id, "act-0");
+    assert_eq!(list[3].id, "act-3");
+    assert!(!list[0].summary.contains(secret));
+    assert_eq!(list[4].id, "omitted");
+    assert_eq!(list[4].summary, "... 9件を省略");
+    assert_eq!(list[5].id, "act-13");
+    assert_eq!(list[31].id, "act-39");
 }
 
 #[test]
@@ -430,116 +527,6 @@ fn thinking_effort_defaults_to_medium_and_roundtrips() {
     assert_eq!(json, "\"extra_high\"");
     let decoded: hap_ai::ThinkingEffort = serde_json::from_str(&json).unwrap();
     assert_eq!(decoded, hap_ai::ThinkingEffort::ExtraHigh);
-}
-
-#[tokio::test]
-async fn incremental_step_validation_commits_valid_ops_and_fixes_only_failed_subset() {
-    let doc = sample_two_story_house();
-    let f2_id = doc.building.floors[1].id;
-    let engine = PatchEngine::new(doc);
-    let store = Arc::new(InMemoryCredentialStore::default());
-
-    let plan_resp = LlmResponse {
-        raw_plan_json: Some(
-            r#"{
-                "summary": "2F間仕切り壁を追加",
-                "steps": [
-                    {"title": "2F壁追加", "instruction": "2Fに間仕切り壁を追加する"}
-                ]
-            }"#
-            .to_string(),
-        ),
-        ..Default::default()
-    };
-
-    let w_ok_id = uuid::Uuid::new_v4();
-    let w_bad_id = uuid::Uuid::new_v4();
-    let turn1_resp = LlmResponse {
-        raw_tool_json: format!(
-            r#"{{
-                "patches": [
-                    {{
-                        "op": "add_wall",
-                        "floor_id": "{f2_id}",
-                        "wall": {{
-                            "id": "{w_ok_id}",
-                            "start": {{"x": 1820, "y": 910}},
-                            "end": {{"x": 3640, "y": 910}},
-                            "thickness": 120,
-                            "height": 2700,
-                            "role": "interior_partition",
-                            "is_load_bearing": false,
-                            "material_ref_id": null
-                        }}
-                    }},
-                    {{
-                        "op": "add_wall",
-                        "floor_id": "{f2_id}",
-                        "wall": {{
-                            "id": "{w_bad_id}",
-                            "start": {{"x": 2730, "y": 0}},
-                            "end": {{"x": 2730, "y": 3640}},
-                            "thickness": 150,
-                            "height": 2700,
-                            "role": "interior_partition",
-                            "is_load_bearing": true,
-                            "material_ref_id": null
-                        }}
-                    }}
-                ],
-                "idempotency_key": "inc-step-1",
-                "rationale": "2F壁を2本追加"
-            }}"#
-        ),
-        ..Default::default()
-    };
-
-    // Turn 2 returns ONLY the fixed wall (not repeating w_ok_id)
-    let turn2_resp = LlmResponse {
-        raw_tool_json: format!(
-            r#"{{
-                "patches": [
-                    {{
-                        "op": "add_wall",
-                        "floor_id": "{f2_id}",
-                        "wall": {{
-                            "id": "{w_bad_id}",
-                            "start": {{"x": 2730, "y": 0}},
-                            "end": {{"x": 2730, "y": 3640}},
-                            "thickness": 120,
-                            "height": 2700,
-                            "role": "interior_partition",
-                            "is_load_bearing": false,
-                            "material_ref_id": null
-                        }}
-                    }}
-                ],
-                "idempotency_key": "inc-step-1-fix",
-                "rationale": "残りの2F間仕切り壁を非耐力壁に修正"
-            }}"#
-        ),
-        ..Default::default()
-    };
-
-    let mock = MockLlmProvider::new(
-        "openai",
-        vec![Ok(plan_resp), Ok(turn1_resp), Ok(turn2_resp)],
-    );
-    let mut orch = AiOrchestrator::new(store);
-    let input = orch.prepare_detached_run(&engine, "gpt-test", "2Fに間仕切りを追加して");
-    let (_tx, rx) = tokio::sync::watch::channel(false);
-    let outcome = execute_detached_ai(&input, &mock, rx).await;
-
-    assert!(
-        matches!(outcome.next_state, AiWorkflowState::WaitingForApproval(ref p) if p.batch.operations.len() == 2),
-        "expected WaitingForApproval with both valid+fixed walls, got {:?}",
-        outcome.next_state
-    );
-    let recorded = mock.recorded_requests();
-    assert_eq!(recorded.len(), 3);
-    let retry_feedback = recorded[2].feedback_diagnostics.as_deref().unwrap_or("");
-    assert!(retry_feedback.contains("PARTIAL PROGRESS: 1 valid operations were already accepted"));
-    assert!(retry_feedback.contains("1F existing wall segments for alignment"));
 }
 
 #[tokio::test]
@@ -555,20 +542,7 @@ async fn quality_polish_detects_missing_door_and_dead_space_on_multi_room_plan()
     let engine = PatchEngine::new(doc);
     let store = Arc::new(InMemoryCredentialStore::default());
 
-    let plan_resp = LlmResponse {
-        raw_plan_json: Some(
-            r#"{
-                "summary": "1F間取り構築",
-                "steps": [
-                    {"title": "1F構築", "instruction": "1Fの部屋と壁を作成する"}
-                ]
-            }"#
-            .to_string(),
-        ),
-        ..Default::default()
-    };
-
-    // 4室と外周・仕切り壁（ドアなし）を追加 → 品質チェックがドア欠落＋空白を検知し仕上げターンが呼ばれる
+    // 4室と外周・仕切り壁（ドアなし）を追加 → 品質チェックがドア欠落＋空白を検知
     let r1 = uuid::Uuid::new_v4();
     let r2 = uuid::Uuid::new_v4();
     let r3 = uuid::Uuid::new_v4();
@@ -614,10 +588,7 @@ async fn quality_polish_detects_missing_door_and_dead_space_on_multi_room_plan()
         ..Default::default()
     };
 
-    let mock = MockLlmProvider::new(
-        "openai",
-        vec![Ok(plan_resp), Ok(step1_resp), Ok(polish_resp)],
-    );
+    let mock = MockLlmProvider::new("openai", vec![Ok(step1_resp), Ok(polish_resp)]);
     let mut orch = AiOrchestrator::new(store);
     let input = orch.prepare_detached_run(&engine, "gpt-test", "1Fの間取りを作成して");
     let (_tx, rx) = tokio::sync::watch::channel(false);
@@ -666,19 +637,6 @@ async fn quality_polish_detects_2f_dead_space_walkthrough_bedroom_and_bath_noise
     let f2_id = uuid::Uuid::new_v4();
     let engine = PatchEngine::new(doc);
     let store = Arc::new(InMemoryCredentialStore::default());
-
-    let plan_resp = LlmResponse {
-        raw_plan_json: Some(
-            r#"{
-                "summary": "2階建て間取り",
-                "steps": [
-                    {"title": "1Fと2F一括テスト", "instruction": "品質監査対象データ"}
-                ]
-            }"#
-            .to_string(),
-        ),
-        ..Default::default()
-    };
 
     // 1F: 主寝室と浴室が壁を共有 + 2F: 中央に未割当空白あり + 子ども室1が子ども室2経由でしか行けない
     let w1_e = uuid::Uuid::new_v4();
@@ -735,7 +693,7 @@ async fn quality_polish_detects_2f_dead_space_walkthrough_bedroom_and_bath_noise
         ..Default::default()
     };
 
-    let mock = MockLlmProvider::new("openai", vec![Ok(plan_resp), Ok(step1_resp)]);
+    let mock = MockLlmProvider::new("openai", vec![Ok(step1_resp)]);
     let mut orch = AiOrchestrator::new(store);
     let input = orch.prepare_detached_run(&engine, "gpt-test", "2階建てを作成して");
     let (_tx, rx) = tokio::sync::watch::channel(false);
