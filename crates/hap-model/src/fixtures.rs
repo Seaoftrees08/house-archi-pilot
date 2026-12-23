@@ -67,6 +67,7 @@ pub fn empty_project(name: &str, grid: ModuleGrid) -> ProjectDocument {
         plugin_extensions: BTreeMap::new(),
         ai_chat_history: Vec::new(),
         ai_sessions: Vec::new(),
+        design_brief: None,
     }
 }
 
@@ -479,6 +480,7 @@ pub fn sample_two_story_house() -> ProjectDocument {
         plugin_extensions: BTreeMap::new(),
         ai_chat_history: Vec::new(),
         ai_sessions: Vec::new(),
+        design_brief: None,
     }
 }
 

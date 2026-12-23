@@ -2530,7 +2530,8 @@ fn op_priority_bucket(op: &PatchOp) -> u8 {
         PatchOp::UpdateSite { .. }
         | PatchOp::UpdateBuildingMeta { .. }
         | PatchOp::UpdateRoof { .. }
-        | PatchOp::SetLock { .. } => 0,
+        | PatchOp::SetLock { .. }
+        | PatchOp::UpdateDesignBrief { .. } => 0,
         PatchOp::AddFloor { .. } | PatchOp::UpdateFloor { .. } | PatchOp::RemoveFloor { .. } => 1,
         PatchOp::AddRoom { room, .. } if !room.is_void => 2,
         PatchOp::UpdateRoom { room, .. } if !room.is_void => 2,

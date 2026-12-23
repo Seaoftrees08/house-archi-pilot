@@ -1,8 +1,9 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    ColumnId, CoreError, FloorId, ModuleGrid, OpeningId, ProjectDocument, RoofKind, RoomId,
-    StairId, WallId,
+    ALL_DESIGN_PRINCIPLE_AXES, ColumnId, CoreError, DesignPrincipleAxis, FloorId,
+    MAX_DESIGN_BRIEF_ITEM_CHARS, MAX_DESIGN_BRIEF_ITEMS, MAX_DESIGN_BRIEF_TRADEOFF_CHARS,
+    ModuleGrid, OpeningId, ProjectDocument, RoofKind, RoomId, StairId, WallId,
 };
 
 impl ProjectDocument {
@@ -231,6 +232,77 @@ impl ProjectDocument {
                         message: format!("stair {} has invalid geometry/dimensions", stair.id),
                     });
                 }
+            }
+        }
+
+        if let Some(brief) = &self.design_brief {
+            let unique: BTreeSet<DesignPrincipleAxis> =
+                brief.priority_ranking.iter().copied().collect();
+            if brief.priority_ranking.len() != ALL_DESIGN_PRINCIPLE_AXES.len()
+                || unique.len() != ALL_DESIGN_PRINCIPLE_AXES.len()
+            {
+                return Err(CoreError::InvariantViolation {
+                    code: "HAP-MODEL-130",
+                    message: format!(
+                        "design_brief.priority_ranking must contain all {} unique axes, got {} items ({} unique)",
+                        ALL_DESIGN_PRINCIPLE_AXES.len(),
+                        brief.priority_ranking.len(),
+                        unique.len()
+                    ),
+                });
+            }
+            if brief.must_haves.len() > MAX_DESIGN_BRIEF_ITEMS {
+                return Err(CoreError::InvariantViolation {
+                    code: "HAP-MODEL-131",
+                    message: format!(
+                        "design_brief.must_haves must have <= {MAX_DESIGN_BRIEF_ITEMS} items, got {}",
+                        brief.must_haves.len()
+                    ),
+                });
+            }
+            if let Some(bad) = brief
+                .must_haves
+                .iter()
+                .find(|s| s.chars().count() > MAX_DESIGN_BRIEF_ITEM_CHARS)
+            {
+                return Err(CoreError::InvariantViolation {
+                    code: "HAP-MODEL-131",
+                    message: format!(
+                        "design_brief.must_haves item exceeds {MAX_DESIGN_BRIEF_ITEM_CHARS} chars: {}",
+                        bad.chars().count()
+                    ),
+                });
+            }
+            if brief.avoid_list.len() > MAX_DESIGN_BRIEF_ITEMS {
+                return Err(CoreError::InvariantViolation {
+                    code: "HAP-MODEL-131",
+                    message: format!(
+                        "design_brief.avoid_list must have <= {MAX_DESIGN_BRIEF_ITEMS} items, got {}",
+                        brief.avoid_list.len()
+                    ),
+                });
+            }
+            if let Some(bad) = brief
+                .avoid_list
+                .iter()
+                .find(|s| s.chars().count() > MAX_DESIGN_BRIEF_ITEM_CHARS)
+            {
+                return Err(CoreError::InvariantViolation {
+                    code: "HAP-MODEL-131",
+                    message: format!(
+                        "design_brief.avoid_list item exceeds {MAX_DESIGN_BRIEF_ITEM_CHARS} chars: {}",
+                        bad.chars().count()
+                    ),
+                });
+            }
+            if brief.tradeoff_summary.chars().count() > MAX_DESIGN_BRIEF_TRADEOFF_CHARS {
+                return Err(CoreError::InvariantViolation {
+                    code: "HAP-MODEL-131",
+                    message: format!(
+                        "design_brief.tradeoff_summary exceeds {MAX_DESIGN_BRIEF_TRADEOFF_CHARS} chars: {}",
+                        brief.tradeoff_summary.chars().count()
+                    ),
+                });
             }
         }
 

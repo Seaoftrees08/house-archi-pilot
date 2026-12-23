@@ -1,9 +1,9 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use hap_model::{
-    Column, ColumnId, ConstructionMethod, CoreError, Floor, FloorId, LockTarget, Mm, ModuleGrid,
-    Opening, OpeningId, PluginId, Point2, ProjectDocument, Roof, Room, RoomId, Site, Stair,
-    StairId, Wall, WallId, point_on_polygon_boundary, wall_touches_room_boundary,
+    Column, ColumnId, ConstructionMethod, CoreError, DesignBrief, Floor, FloorId, LockTarget, Mm,
+    ModuleGrid, Opening, OpeningId, PluginId, Point2, ProjectDocument, Roof, Room, RoomId, Site,
+    Stair, StairId, Wall, WallId, point_on_polygon_boundary, wall_touches_room_boundary,
 };
 use hap_validator::{
     FloorPlanMetrics, Severity, ValidationConfig, ValidationProfile, ValidationReport,
@@ -134,6 +134,9 @@ pub enum PatchOp {
     SetLock {
         target: LockTarget,
         locked: bool,
+    },
+    UpdateDesignBrief {
+        brief: Option<DesignBrief>,
     },
 }
 
@@ -740,6 +743,9 @@ impl PatchEngine {
                         violations.push(stair_id.to_string());
                     }
                 }
+                PatchOp::UpdateDesignBrief { .. } => {
+                    // DesignBrief は部材ロック（LockSet）対象外（AI変更は承認制のみで保護）。
+                }
             }
         }
 
@@ -1001,6 +1007,9 @@ fn apply_single_op(doc: &mut ProjectDocument, op: &PatchOp) -> Result<(), Engine
         }
         PatchOp::SetLock { target, locked } => {
             doc.locks.set_locked(target, *locked);
+        }
+        PatchOp::UpdateDesignBrief { brief } => {
+            doc.design_brief = brief.clone();
         }
     }
     Ok(())
