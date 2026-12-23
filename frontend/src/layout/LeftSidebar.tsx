@@ -12,6 +12,7 @@ import {
   buildRemoveFloorBatch,
   findFloorReferencedStairs,
 } from "../canvas/patchBuilder";
+import { DesignBriefPanel } from "../panels/DesignBriefPanel";
 import { useUiStore } from "../store/uiStore";
 
 interface LeftSidebarProps {
@@ -138,6 +139,15 @@ export function LeftSidebar({
         >
           パーツ
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={leftSidebarTab === "brief"}
+          className={`tab-btn ${leftSidebarTab === "brief" ? "active" : ""}`}
+          onClick={() => setLeftSidebarTab("brief")}
+        >
+          設計方針
+        </button>
         <div className="tab-header-spacer" />
         <button
           type="button"
@@ -151,7 +161,12 @@ export function LeftSidebar({
       </div>
 
       <div className="sidebar-body">
-        {leftSidebarTab === "outline" ? (
+        {leftSidebarTab === "brief" ? (
+          <DesignBriefPanel
+            viewModel={viewModel}
+            onApplyHumanPatch={onApplyHumanPatch}
+          />
+        ) : leftSidebarTab === "outline" ? (
           <div className="outline-tree">
             <div className="outline-header">
               <strong>{properties.project_name}</strong>

@@ -52,6 +52,7 @@ interface AiChatPanelProps {
     expectedBaseRevision: number,
   ) => void;
   onRejectProposal: (runId: string) => void;
+  onRequestReview?: (sessionId: string) => void;
   onOpenSettings: () => void;
   thinkingEffort?: ThinkingEffort;
   onChangeThinkingEffort?: (effort: ThinkingEffort) => void;
@@ -138,6 +139,7 @@ export function AiChatPanel({
   onUnlockSecretVault,
   onApproveProposal,
   onRejectProposal,
+  onRequestReview,
   onOpenSettings,
   thinkingEffort = "medium",
   onChangeThinkingEffort,
@@ -578,9 +580,15 @@ export function AiChatPanel({
       {pending_ai_diff && (
         <AiDiffPreviewCard
           pending={pending_ai_diff}
+          currentDesignBrief={viewModel.design_brief ?? null}
           busy={proposalBusy}
+          reviewBusy={isActiveSessionRunning}
+          canRequestReview={Boolean(ai_settings.reviewer_profile_id)}
           onApprove={onApproveProposal}
           onReject={onRejectProposal}
+          onRequestReview={
+            onRequestReview ? () => onRequestReview(activeSessionId) : undefined
+          }
         />
       )}
 

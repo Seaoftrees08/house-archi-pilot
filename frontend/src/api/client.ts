@@ -24,6 +24,7 @@ export interface HapClient {
     sessionId?: string | null,
     profileId?: string | null,
   ): Promise<TauriDispatchResponse>;
+  requestAiReview?(sessionId: string): Promise<TauriDispatchResponse>;
   cancelAiPrompt(sessionId?: string | null): Promise<boolean>;
   createAiSession?(
     title?: string | null,
@@ -71,6 +72,10 @@ export function createTauriClient(): HapClient {
         prompt,
         profile_id: profileId,
         thinking_effort: thinkingEffort ?? "medium",
+      }),
+    requestAiReview: (sessionId) =>
+      invoke<TauriDispatchResponse>("request_ai_review", {
+        session_id: sessionId,
       }),
     cancelAiPrompt: (sessionId = null) =>
       invoke<boolean>("cancel_ai_prompt", { session_id: sessionId }),
@@ -217,6 +222,9 @@ export function createDefaultMockViewModel(
       profiles: [],
       registered_secret_keys: [],
       max_retries: 2,
+      reviewer_enabled: false,
+      reviewer_profile_id: null,
+      reviewer_max_rounds: 1,
     },
     configured_secret_keys: [],
     last_ai_trace: null,
@@ -224,6 +232,8 @@ export function createDefaultMockViewModel(
     active_session_id: "default",
     ai_sessions: [defaultSession],
     vault_status: "os_master_key",
+    design_brief: null,
+    quality_score: null,
   };
 }
 
@@ -316,6 +326,20 @@ export function createInMemoryMockClient(initial?: ViewModel): HapClient {
         case "update_ai_settings": {
           vm.ai_settings = structuredClone(command.settings);
           events.push({ event: "ai_settings_updated" });
+          break;
+        }
+        case "apply_human_patch": {
+          for (const op of command.batch.operations) {
+            if (op.op === "update_design_brief") {
+              vm.design_brief = op.brief ? structuredClone(op.brief) : null;
+            }
+          }
+          vm.properties.revision += 1;
+          vm.properties.is_dirty = true;
+          events.push({
+            event: "document_updated",
+            revision: vm.properties.revision,
+          });
           break;
         }
         case "trigger_heavy_calculation": {
@@ -435,6 +459,34 @@ export function createInMemoryMockClient(initial?: ViewModel): HapClient {
         event: "ai_state_changed",
         session_id: target.session_id,
         state_name: "escalated",
+      };
+      emit(ev);
+      return { events: [ev], view_model: structuredClone(vm) };
+    },
+    async requestAiReview(sessionId) {
+      const target = vm.ai_sessions.find((s) => s.session_id === sessionId);
+      if (!target || !target.pending_ai_diff) {
+        throw new Error("承認待ちの提案がないためレビューを開始できません");
+      }
+      if (!vm.ai_settings.reviewer_profile_id) {
+        throw new Error("レビュー AI プロファイルが設定されていません");
+      }
+      target.messages.push({
+        id: crypto.randomUUID(),
+        role: "assistant",
+        text: "モッククライアントでは実レビューLLM通信を行いません（元の提案を維持）。",
+        run_id: target.pending_ai_diff.run_id,
+        outcome: "review_kept",
+        timestamp: new Date().toISOString(),
+      });
+      target.message_count = target.messages.length;
+      if (target.session_id === vm.active_session_id) {
+        syncTopLevelFromActive();
+      }
+      const ev: DomainEvent = {
+        event: "ai_state_changed",
+        session_id: target.session_id,
+        state_name: target.state_name,
       };
       emit(ev);
       return { events: [ev], view_model: structuredClone(vm) };

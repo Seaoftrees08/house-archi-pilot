@@ -19,7 +19,7 @@ export type ActiveTool =
 
 export type MainTab = "floorplan" | "site";
 export type AreaUnit = "tatami" | "m2" | "tsubo";
-export type LeftSidebarTab = "outline" | "palette";
+export type LeftSidebarTab = "outline" | "palette" | "brief";
 export type RightSidebarTab = "ai_chat" | "properties";
 export type BottomPanelTab = "diagnostics" | "ai_trace";
 
