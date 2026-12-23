@@ -254,28 +254,25 @@ pub async fn submit_ai_prompt(
     let _ = app.emit(DOMAIN_EVENT_CHANNEL, &DomainEvent::AiSessionsUpdated);
 
     // Stage 2: ロックを一切保持せずに非同期 LLM 通信 + 検証リトライを実行
-    let (progress_tx, mut progress_rx) =
-        tokio::sync::mpsc::unbounded_channel::<hap_app_api::AiProgressEvent>();
-    let app_for_progress = app.clone();
-    let sid_for_progress = target_sid.clone();
-    let progress_task = tokio::spawn(async move {
-        while let Some(ev) = progress_rx.recv().await {
-            let _ = app_for_progress.emit(
+    let (activity_tx, mut activity_rx) =
+        tokio::sync::mpsc::unbounded_channel::<hap_app_api::AiActivityEvent>();
+    let app_for_activity = app.clone();
+    let sid_for_activity = target_sid.clone();
+    let activity_task = tokio::spawn(async move {
+        while let Some(ev) = activity_rx.recv().await {
+            let _ = app_for_activity.emit(
                 DOMAIN_EVENT_CHANNEL,
-                &DomainEvent::AiProgress {
-                    session_id: Some(sid_for_progress.clone()),
+                &DomainEvent::AiActivityUpdated {
+                    session_id: sid_for_activity.clone(),
                     run_id: ev.run_id,
-                    attempt: ev.attempt,
-                    max_attempts: ev.max_attempts,
-                    stage: ev.stage,
-                    detail: ev.detail,
+                    item: ev.item,
                 },
             );
         }
     });
     let outcome =
-        AppController::execute_ai_prompt_detached_with_progress(prepared, progress_tx).await;
-    let _ = progress_task.await;
+        AppController::execute_ai_prompt_detached_with_activities(prepared, activity_tx).await;
+    let _ = activity_task.await;
 
     // Stage 3: 短時間ロックで結果を反映（該当 session_id & run_id 一致時のみキャンセルハンドル解除）
     run_guard.completed = true;

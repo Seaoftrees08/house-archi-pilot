@@ -2,9 +2,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use hap_ai::{AiOrchestrator, execute_detached_ai, execute_detached_ai_with_progress};
 pub use hap_ai::{
-    AiProgressEvent, AiProviderError, AiRunTrace, AiSettings, AiSettingsError, AiWorkflowError,
+    AiActivityEvent, AiProviderError, AiRunTrace, AiSettings, AiSettingsError, AiWorkflowError,
     AiWorkflowState, ChatTurn, CredentialError, CredentialStore, DEFAULT_MAX_RETRIES,
     DEFAULT_PROVIDER_TIMEOUT_SECS, DetachedAiInput, DetachedAiOutcome,
     EncryptedVaultCredentialStore, InMemoryCredentialStore, InMemoryVaultBackend,
@@ -14,14 +13,16 @@ pub use hap_ai::{
     VaultStatusMode, fetch_provider_models, load_ai_settings, save_ai_settings,
     validate_cli_command, validate_local_endpoint,
 };
+use hap_ai::{AiOrchestrator, execute_detached_ai, execute_detached_ai_with_activities};
 use hap_engine::{ChangeSource, EngineError, PatchBatch, PatchEngine, PatchOp};
 use hap_estimator::{EstimateSummary, EstimatorError, estimate_project};
 use hap_model::fixtures::starter_project;
 pub use hap_model::{
-    AiChatMessageRecord, AiSessionRecord, Column, ColumnId, ColumnKind, ConstructionMethod, Floor,
-    FloorId, LockTarget, MaterialRefId, Mm, ModuleGrid, Opening, OpeningId, OpeningKind, PluginId,
-    Point2, ProjectDocument, RoadEdge, Roof, RoofKind, Room, RoomId, RoomKind, Site,
-    SiteRegulations, Stair, StairId, StairKind, SwingDirection, SwingSide, Wall, WallId, WallRole,
+    AiActivityItem, AiActivityKind, AiActivityStatus, AiChatMessageRecord, AiSessionRecord, Column,
+    ColumnId, ColumnKind, ConstructionMethod, Floor, FloorId, LockTarget, MaterialRefId, Mm,
+    ModuleGrid, Opening, OpeningId, OpeningKind, PluginId, Point2, ProjectDocument, RoadEdge, Roof,
+    RoofKind, Room, RoomId, RoomKind, Site, SiteRegulations, Stair, StairId, StairKind,
+    SwingDirection, SwingSide, Wall, WallId, WallRole,
 };
 use hap_plugin_api::{PluginError, PluginExtensionPatch, PluginHost};
 use hap_storage::{
@@ -405,14 +406,10 @@ pub enum DomainEvent {
         session_id: Option<String>,
         state_name: String,
     },
-    AiProgress {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        session_id: Option<String>,
+    AiActivityUpdated {
+        session_id: String,
         run_id: String,
-        attempt: u8,
-        max_attempts: u8,
-        stage: String,
-        detail: String,
+        item: AiActivityItem,
     },
     AiSessionsUpdated,
     VaultStatusChanged {
@@ -1378,6 +1375,7 @@ impl AppController {
             outcome: None,
             diagnostics: Vec::new(),
             questions: Vec::new(),
+            activities: Vec::new(),
             timestamp: now_timestamp_string(),
         });
         let (tx, cancel_rx) = watch::channel(false);
@@ -1402,16 +1400,16 @@ impl AppController {
         .await
     }
 
-    /// リアルタイム進捗通知付きで Stage 2 を実行する。
-    pub async fn execute_ai_prompt_detached_with_progress(
+    /// リアルタイム構造化アクティビティ通知付きで Stage 2 を実行する。
+    pub async fn execute_ai_prompt_detached_with_activities(
         prepared: PreparedAiExecution,
-        progress_tx: tokio::sync::mpsc::UnboundedSender<AiProgressEvent>,
+        activity_tx: tokio::sync::mpsc::UnboundedSender<AiActivityEvent>,
     ) -> DetachedAiOutcome {
-        execute_detached_ai_with_progress(
+        execute_detached_ai_with_activities(
             &prepared.input,
             prepared.provider.as_ref(),
             prepared.cancel_rx,
-            progress_tx,
+            activity_tx,
         )
         .await
     }
@@ -1734,6 +1732,8 @@ impl AppController {
         let Some(sess) = self.sessions.get_mut(session_id) else {
             return;
         };
+        let mut activities = outcome.activities.clone();
+        hap_model::clamp_ai_activities(&mut activities);
         sess.record.updated_at = now_timestamp_string();
         if outcome.cancelled {
             sess.record.messages.push(AiChatMessageRecord {
@@ -1744,6 +1744,7 @@ impl AppController {
                 outcome: Some("cancelled".to_string()),
                 diagnostics: Vec::new(),
                 questions: Vec::new(),
+                activities,
                 timestamp: now_timestamp_string(),
             });
             return;
@@ -1757,6 +1758,7 @@ impl AppController {
                 outcome: None,
                 diagnostics: Vec::new(),
                 questions: outcome.questions.clone(),
+                activities,
                 timestamp: now_timestamp_string(),
             });
             return;
@@ -1771,6 +1773,7 @@ impl AppController {
                     outcome: Some("waiting_for_approval".to_string()),
                     diagnostics: Vec::new(),
                     questions: Vec::new(),
+                    activities,
                     timestamp: now_timestamp_string(),
                 });
             }
@@ -1787,6 +1790,7 @@ impl AppController {
                     outcome: Some("escalated".to_string()),
                     diagnostics: diagnostics.clone(),
                     questions: Vec::new(),
+                    activities,
                     timestamp: now_timestamp_string(),
                 });
             }
@@ -1825,6 +1829,7 @@ impl AppController {
                 outcome: Some(new_outcome.to_string()),
                 diagnostics: Vec::new(),
                 questions: Vec::new(),
+                activities: Vec::new(),
                 timestamp: now_timestamp_string(),
             });
         }
