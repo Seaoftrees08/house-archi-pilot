@@ -368,15 +368,20 @@ pub fn load_project(path: &Path) -> Result<LoadedSavefile, StorageError> {
             actual: actual_project_sha,
         });
     }
-    let migrated_bytes = migrate_project_json(manifest.schema_version, &project_bytes)?;
-    let document: ProjectDocument = serde_json::from_slice(&migrated_bytes)?;
-    if document.schema_version != manifest.schema_version {
+    #[derive(Deserialize)]
+    struct RawProjectSchemaVersion {
+        schema_version: u32,
+    }
+    let raw_header: RawProjectSchemaVersion = serde_json::from_slice(&project_bytes)?;
+    if raw_header.schema_version != manifest.schema_version {
         return Err(StorageError::SchemaVersionMismatch {
             manifest: manifest.schema_version,
-            document: document.schema_version,
+            document: raw_header.schema_version,
         });
     }
-    if document.schema_version > SCHEMA_VERSION {
+    let migrated_bytes = migrate_project_json(manifest.schema_version, &project_bytes)?;
+    let document: ProjectDocument = serde_json::from_slice(&migrated_bytes)?;
+    if document.schema_version != SCHEMA_VERSION {
         return Err(StorageError::UnsupportedSchemaVersion(
             document.schema_version,
         ));
@@ -474,6 +479,20 @@ fn read_zip_entry(
 fn migrate_project_json(schema_version: u32, raw_bytes: &[u8]) -> Result<Vec<u8>, StorageError> {
     match schema_version {
         SCHEMA_VERSION => Ok(raw_bytes.to_vec()),
+        1 => {
+            let mut val: serde_json::Value = serde_json::from_slice(raw_bytes)?;
+            let obj = val.as_object_mut().ok_or_else(|| {
+                StorageError::Json(serde_json::Error::io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "project.json root must be a JSON object",
+                )))
+            })?;
+            obj.insert(
+                "schema_version".to_string(),
+                serde_json::json!(SCHEMA_VERSION),
+            );
+            Ok(serde_json::to_vec(&val)?)
+        }
         other => Err(StorageError::UnsupportedSchemaVersion(other)),
     }
 }

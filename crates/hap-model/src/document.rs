@@ -8,7 +8,107 @@ use crate::{
 };
 
 /// 現行プロジェクトスキーマバージョン。
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
+
+/// `AiActivityItem.summary` の最大文字数（UTF-8 文字境界基準）。
+pub const MAX_AI_ACTIVITY_SUMMARY_CHARS: usize = 200;
+/// `AiActivityItem.badge` の最大文字数（UTF-8 文字境界基準）。
+pub const MAX_AI_ACTIVITY_BADGE_CHARS: usize = 48;
+/// `AiActivityItem.detail` の最大文字数（UTF-8 文字境界基準）。
+pub const MAX_AI_ACTIVITY_DETAIL_CHARS: usize = 2_000;
+/// 1 メッセージあたり永続化可能な `AiActivityItem` の最大件数。
+pub const MAX_AI_ACTIVITIES_PER_MESSAGE: usize = 32;
+
+/// AI 実行アクティビティの種別。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum AiActivityKind {
+    Thinking,
+    ToolCall,
+    Validation,
+    Retry,
+    Compile,
+    Review,
+}
+
+/// AI 実行アクティビティの状態。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum AiActivityStatus {
+    Running,
+    Completed,
+    Failed,
+}
+
+/// VS Code / Antigravity 風の折りたたみ可能な AI 実行アクティビティ項目。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AiActivityItem {
+    pub id: String,
+    pub kind: AiActivityKind,
+    pub status: AiActivityStatus,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge: Option<String>,
+}
+
+fn truncate_chars_with_ellipsis(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    let keep = max_chars.saturating_sub(3);
+    let prefix: String = s.chars().take(keep).collect();
+    format!("{prefix}...")
+}
+
+/// 単一 `AiActivityItem` の文字数上限を UTF-8 文字境界を壊さず適用する。
+pub fn clamp_ai_activity_item(item: &mut AiActivityItem) {
+    item.summary = truncate_chars_with_ellipsis(&item.summary, MAX_AI_ACTIVITY_SUMMARY_CHARS);
+    if let Some(badge) = item.badge.as_deref() {
+        item.badge = Some(truncate_chars_with_ellipsis(
+            badge,
+            MAX_AI_ACTIVITY_BADGE_CHARS,
+        ));
+    }
+    if let Some(detail) = item.detail.as_deref() {
+        item.detail = Some(truncate_chars_with_ellipsis(
+            detail,
+            MAX_AI_ACTIVITY_DETAIL_CHARS,
+        ));
+    }
+}
+
+/// `AiActivityItem` 一覧の各要素サイズ上限と最大件数（先頭4＋省略マーカー1＋末尾27）を強制する。
+pub fn clamp_ai_activities(items: &mut Vec<AiActivityItem>) {
+    for item in items.iter_mut() {
+        clamp_ai_activity_item(item);
+    }
+    if items.len() > MAX_AI_ACTIVITIES_PER_MESSAGE {
+        let head_keep = 4usize;
+        let tail_keep = 27usize;
+        let total = items.len();
+        let omitted = total - (head_keep + tail_keep);
+        let mut head = items.drain(..head_keep).collect::<Vec<_>>();
+        let tail_start = items.len() - tail_keep;
+        let tail = items.drain(tail_start..).collect::<Vec<_>>();
+        items.clear();
+        items.append(&mut head);
+        items.push(AiActivityItem {
+            id: "omitted".to_string(),
+            kind: AiActivityKind::ToolCall,
+            status: AiActivityStatus::Completed,
+            summary: format!("... {omitted}件を省略"),
+            detail: None,
+            duration_ms: None,
+            badge: None,
+        });
+        items.extend(tail);
+    }
+}
 
 /// 質問カードの選択肢。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +146,8 @@ pub struct AiChatMessageRecord {
     pub diagnostics: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<QuestionCard>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub activities: Vec<AiActivityItem>,
     pub timestamp: String,
 }
 
