@@ -25,6 +25,8 @@ pub struct FloorPlanMetrics {
     pub hard_equipment_violations: BTreeSet<RoomId>,
     pub hard_stair_violations: BTreeSet<StairId>,
     pub narrow_habitable_violations: BTreeSet<RoomId>,
+    pub stair_spec_violations: usize,
+    pub circulation_rule_violations: usize,
 }
 
 impl FloorPlanMetrics {
@@ -40,6 +42,8 @@ impl FloorPlanMetrics {
             hard_equipment_violations: BTreeSet::new(),
             hard_stair_violations: BTreeSet::new(),
             narrow_habitable_violations: BTreeSet::new(),
+            stair_spec_violations: 0,
+            circulation_rule_violations: 0,
         }
     }
 }
@@ -48,6 +52,7 @@ impl FloorPlanMetrics {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PlanMetrics {
     pub floors: BTreeMap<FloorId, FloorPlanMetrics>,
+    pub missing_floor_stair_links: usize,
 }
 
 /// 決定論的品質スコアの減点内訳。
@@ -1372,7 +1377,26 @@ pub fn analyze_plan_metrics(doc: &ProjectDocument, config: &ValidationConfig) ->
         let m = evaluate_floor_internal(floor, &doc.building.floors, pitch_mm, &effective, None);
         floors.insert(floor.id, m);
     }
-    PlanMetrics { floors }
+    let mut sorted: Vec<_> = doc.building.floors.iter().collect();
+    sorted.sort_by_key(|f| f.floor_index);
+    let mut missing_floor_stair_links = 0usize;
+    if sorted.len() >= 2 {
+        for pair in sorted.windows(2) {
+            let linked = sorted.iter().any(|f| {
+                f.stairs.iter().any(|s| {
+                    (s.from_floor == pair[0].id && s.to_floor == pair[1].id)
+                        || (s.from_floor == pair[1].id && s.to_floor == pair[0].id)
+                })
+            });
+            if !linked {
+                missing_floor_stair_links += 1;
+            }
+        }
+    }
+    PlanMetrics {
+        floors,
+        missing_floor_stair_links,
+    }
 }
 
 /// `PLAN-001` 〜 `PLAN-005C` の検証を実行して `report` へ診断を追記する。
@@ -1709,10 +1733,16 @@ fn count_exterior_corners(floor: &Floor) -> usize {
 
 fn rule_to_axis(rule_id: &str, message: &str) -> Option<DesignPrincipleAxis> {
     match rule_id {
-        "PLAN-002" | "STRUCT-001" | "STRUCT-002" | "WALL-001" | "WALL-002" | "WALL-003" => {
+        "PLAN-002" | "PLAN-007" | "LAW-001" | "STRUCT-001" | "STRUCT-002" | "WALL-001"
+        | "WALL-002" | "WALL-003" | "STAIR-001" | "STAIR-002" | "STAIR-003" => {
             Some(DesignPrincipleAxis::StructureCost)
         }
-        "PLAN-003" | "STRUCT-003" => Some(DesignPrincipleAxis::DailyCirculation),
+        "PLAN-003" | "STRUCT-003" | "CIRC-001" | "CIRC-002" | "CIRC-003" | "CIRC-004" => {
+            Some(DesignPrincipleAxis::DailyCirculation)
+        }
+        "LAW-002" => Some(DesignPrincipleAxis::PassiveSite),
+        "PLAN-006" | "PLAN-009" => Some(DesignPrincipleAxis::SpatialComfort),
+        "PLAN-008" => Some(DesignPrincipleAxis::ZoningAcoustics),
         "PLAN-005C" => {
             if message.contains("騒音懸念") {
                 Some(DesignPrincipleAxis::ZoningAcoustics)
@@ -1821,7 +1851,11 @@ pub fn score_floorplan_quality(
                 }
             }
             "STRUCT-001" => 15,
-            "STRUCT-002" | "STRUCT-003" | "WALL-001" | "WALL-002" | "WALL-003" => 15,
+            "STRUCT-002" | "STRUCT-003" | "WALL-001" | "WALL-002" | "WALL-003"
+            | "STAIR-001" | "STAIR-002" | "CIRC-001" => 15,
+            "STAIR-003" | "CIRC-003" | "CIRC-004" if d.severity == Severity::Error => 15,
+            "STAIR-003" | "CIRC-002" | "CIRC-003" | "CIRC-004" => 3,
+            "LAW-001" | "LAW-002" | "PLAN-006" | "PLAN-007" | "PLAN-008" | "PLAN-009" => 4,
             _ if d.severity == Severity::Error => 10,
             _ => 0,
         };
@@ -2122,6 +2156,29 @@ pub fn score_floorplan_quality(
                     format!("LDK '{}' の2面窓がありません", r.name),
                 );
             }
+        }
+    }
+
+    // 8. Lifestyle circulation goals (Slice B-2: NotApplicable/Passed = 0 deduction)
+    let circ = crate::circulation::analyze_building_circulation(doc);
+    for gr in &circ.lifestyle_goal_results {
+        if gr.status == crate::circulation::LifestyleGoalStatus::Failed {
+            let pts: i32 = match gr.priority {
+                hap_model::CirculationGoalPriority::Must => 8,
+                hap_model::CirculationGoalPriority::Prefer => 4,
+            };
+            score -= pts;
+            deduct_axis(
+                &mut axis_scores,
+                DesignPrincipleAxis::DailyCirculation,
+                pts,
+            );
+            deductions.push(PlanQualityDeduction {
+                rule_id: "SCORE-LIFESTYLE-CIRC".to_string(),
+                axis: Some(DesignPrincipleAxis::DailyCirculation),
+                points: pts as u8,
+                reason: format!("生活動線「{}」未達: {}", gr.name, gr.detail),
+            });
         }
     }
 

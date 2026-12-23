@@ -1,10 +1,18 @@
+pub mod circulation;
 pub mod diagnostic;
 pub mod document;
+pub mod laws;
 pub mod plan_quality;
 pub mod site;
 
-pub use diagnostic::{Diagnostic, Severity, ValidationReport};
+pub use circulation::{
+    BuildingCirculationAnalysis, BuildingCirculationGraph, CirculationEdge, CirculationEdgeKind,
+    CirculationNode, CirculationOverlayEdge, LifestyleGoalResult, LifestyleGoalStatus,
+    analyze_building_circulation, validate_building_circulation,
+};
+pub use diagnostic::{Diagnostic, Severity, ValidationReport, plain_explanation_for_rule};
 pub use document::{ValidationConfig, ValidationProfile, validate_document};
+pub use laws::{room_largest_inscribed_rect_mm, validate_laws_and_balance};
 pub use plan_quality::{
     CirculationHopsSummary, FloorPlanMetrics, PlanMetrics, PlanQualityDeduction, PlanQualityScore,
     analyze_plan_metrics, compute_circulation_hops, compute_exterior_wall_support_ratio_percent,

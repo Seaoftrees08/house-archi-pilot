@@ -310,6 +310,8 @@ fn sample_two_story_blueprint() -> CompileFloorplanBlueprintArgs {
             to_floor_index: 2,
             entry_side_1f: CardinalSide::South,
             exit_side_2f: CardinalSide::South,
+            turn_direction: Default::default(),
+            corner_style: Default::default(),
         }],
         roof_kind: Some(RoofKind::Gable),
         idempotency_key: "bp-sample-2f".to_string(),
@@ -1269,6 +1271,8 @@ fn t_19b_16_partial_two_story_zoning_volume_uses_per_floor_occupied_span() {
             to_floor_index: 2,
             entry_side_1f: CardinalSide::West,
             exit_side_2f: CardinalSide::West,
+            turn_direction: Default::default(),
+            corner_style: Default::default(),
         }],
         roof_kind: Some(RoofKind::Gable),
         idempotency_key: "partial-2f-span".to_string(),
@@ -1670,7 +1674,7 @@ fn t_19b_20_living_void_coexists_with_stair_void_and_stair_open_edge_keeps_exter
                     x: 2,
                     y: 2,
                     w: 2,
-                    h: 3,
+                    h: 4,
                 }],
                 ceiling_height_override: None,
             },
@@ -1682,7 +1686,7 @@ fn t_19b_20_living_void_coexists_with_stair_void_and_stair_open_edge_keeps_exter
                     x: 4,
                     y: 0,
                     w: 4,
-                    h: 5,
+                    h: 6,
                 }],
                 ceiling_height_override: None,
             },
@@ -1821,11 +1825,13 @@ fn t_19b_20_living_void_coexists_with_stair_void_and_stair_open_edge_keeps_exter
                 w: 2,
                 h: 2,
             },
-            kind: StairKind::LShaped,
+            kind: StairKind::UShaped,
             from_floor_index: 1,
             to_floor_index: 2,
             entry_side_1f: CardinalSide::East,
             exit_side_2f: CardinalSide::East,
+            turn_direction: hap_model::StairTurnDirection::CounterClockwise,
+            corner_style: Default::default(),
         }],
         roof_kind: Some(RoofKind::Gable),
         idempotency_key: "void-coexist-and-stair-ext".to_string(),
@@ -1911,20 +1917,29 @@ fn t_19b_20_living_void_coexists_with_stair_void_and_stair_open_edge_keeps_exter
             })
             .collect();
 
-        assert!(
-            east_edge_walls
-                .iter()
-                .any(|(w, wy0, wy1)| w.role == WallRole::Exterior
-                    && *wy0 <= mid_y
-                    && *wy1 >= st_y1),
-            "{label} stair non-passable east half [{mid_y}, {st_y1}] at x={st_x1} must retain Exterior wall, got {east_edge_walls:?}"
-        );
-        assert!(
-            !east_edge_walls
-                .iter()
-                .any(|(_, wy0, wy1)| *wy0 < mid_y && *wy1 > st_y0),
-            "{label} stair passable east half ({st_y0}, {mid_y}) at x={st_x1} must stay open without wall, got {east_edge_walls:?}"
-        );
+        if fid == floor2_id {
+            assert!(
+                east_edge_walls
+                    .iter()
+                    .any(|(w, wy0, wy1)| w.role == WallRole::Exterior
+                        && *wy0 <= mid_y
+                        && *wy1 >= st_y1),
+                "{label} stair non-passable east half [{mid_y}, {st_y1}] at x={st_x1} must retain Exterior wall, got {east_edge_walls:?}"
+            );
+            assert!(
+                !east_edge_walls
+                    .iter()
+                    .any(|(_, wy0, wy1)| *wy0 < mid_y && *wy1 > st_y0),
+                "{label} stair passable east half ({st_y0}, {mid_y}) at x={st_x1} must stay open without wall, got {east_edge_walls:?}"
+            );
+        } else {
+            assert!(
+                !east_edge_walls
+                    .iter()
+                    .any(|(_, wy0, wy1)| *wy0 < st_y1 && *wy1 > mid_y),
+                "{label} stair entry east half ({mid_y}, {st_y1}) at x={st_x1} must stay open without wall, got {east_edge_walls:?}"
+            );
+        }
     }
 }
 

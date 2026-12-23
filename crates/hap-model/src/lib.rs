@@ -9,15 +9,17 @@ pub mod units;
 
 pub use document::{
     ALL_DESIGN_PRINCIPLE_AXES, AiActivityItem, AiActivityKind, AiActivityStatus,
-    AiChatMessageRecord, AiSessionRecord, Building, CardinalSide, Column, ColumnKind,
-    ConstructionMethod, DesignBrief, DesignPrincipleAxis, EstimateGrade, EstimateProfile, Floor,
-    MAX_AI_ACTIVITIES_PER_MESSAGE, MAX_AI_ACTIVITY_BADGE_CHARS, MAX_AI_ACTIVITY_DETAIL_CHARS,
-    MAX_AI_ACTIVITY_SUMMARY_CHARS, MAX_DESIGN_BRIEF_AVOIDS, MAX_DESIGN_BRIEF_ITEM_CHARS,
-    MAX_DESIGN_BRIEF_ITEMS, MAX_DESIGN_BRIEF_MUST_HAVES, MAX_DESIGN_BRIEF_TRADEOFF_CHARS, Opening,
-    OpeningKind, OpeningSemanticRole, ProjectDocument, ProjectMetadata, QuestionCard,
-    QuestionOption, Roof, RoofKind, Room, RoomKind, SCHEMA_VERSION, Stair, StairCornerStyle,
-    StairKind, StairTurnDirection, SwingDirection, SwingSide, ThinkingEffort, Wall, WallRole,
-    clamp_ai_activities, clamp_ai_activity_item,
+    AiChatMessageRecord, AiSessionRecord, Building, CardinalSide, CirculationGoalPriority,
+    CirculationPreferences, CirculationTemplateId, Column, ColumnKind, ConstructionMethod,
+    DesignBrief, DesignPrincipleAxis, EstimateGrade, EstimateProfile, Floor,
+    LifestyleCirculationGoal, MAX_AI_ACTIVITIES_PER_MESSAGE, MAX_AI_ACTIVITY_BADGE_CHARS,
+    MAX_AI_ACTIVITY_DETAIL_CHARS, MAX_AI_ACTIVITY_SUMMARY_CHARS, MAX_DESIGN_BRIEF_AVOIDS,
+    MAX_DESIGN_BRIEF_ITEM_CHARS, MAX_DESIGN_BRIEF_ITEMS, MAX_DESIGN_BRIEF_MUST_HAVES,
+    MAX_DESIGN_BRIEF_TRADEOFF_CHARS, Opening, OpeningKind, OpeningSemanticRole, ProjectDocument,
+    ProjectMetadata, QuestionCard, QuestionOption, Roof, RoofKind, Room, RoomKind, SCHEMA_VERSION,
+    Stair, StairCornerStyle, StairKind, StairTurnDirection, StoredBlueprintSnapshot,
+    SwingDirection, SwingSide, ThinkingEffort, Wall, WallRole, clamp_ai_activities,
+    clamp_ai_activity_item,
 };
 pub use error::CoreError;
 pub use id::{

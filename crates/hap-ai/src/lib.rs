@@ -1865,6 +1865,140 @@ async fn execute_ai_attempts(
             };
         }
 
+        // 動線方針・生活動線目標の承認制更新提案分岐（propose_circulation_preferences 選択時）
+        if let Some(circ_call) = resp
+            .tool_calls
+            .iter()
+            .find(|c| c.name == "propose_circulation_preferences")
+        {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct ProposeCirculationPreferencesArgs {
+                #[serde(default)]
+                allow_separate_bath_and_washroom: bool,
+                #[serde(default)]
+                strict_toilet_isolation: bool,
+                #[serde(default)]
+                lifestyle_goals: Vec<hap_model::LifestyleCirculationGoal>,
+                #[serde(default)]
+                rationale: String,
+            }
+
+            tool_calls.push("propose_circulation_preferences".to_string());
+            let clean_circ = strip_markdown_json_fence(&circ_call.arguments_json);
+            let mut circ_args: ProposeCirculationPreferencesArgs =
+                match serde_json::from_str(clean_circ) {
+                    Ok(parsed) => parsed,
+                    Err(err) => {
+                        let msg = sanitize_secrets(&err.to_string(), &input.secrets);
+                        if retries_used < input.max_retries {
+                            retries_used += 1;
+                            feedback = Some(format!(
+                                "propose_circulation_preferences JSON schema error: {msg}."
+                            ));
+                            continue;
+                        }
+                        return make_escalated(
+                            input,
+                            provider,
+                            start,
+                            format!("invalid propose_circulation_preferences JSON schema: {msg}"),
+                            vec![msg],
+                            "invalid_schema",
+                            tool_calls,
+                            retries_used,
+                            validation_reports,
+                            total_usage,
+                            recorder.finish(),
+                        );
+                    }
+                };
+            // 過度な厳格化・空項目をクランプして安定化
+            circ_args.lifestyle_goals.retain(|g| !g.id.trim().is_empty() && !g.name.trim().is_empty());
+            circ_args.lifestyle_goals.truncate(12);
+            for g in &mut circ_args.lifestyle_goals {
+                g.max_intermediate_rooms = g.max_intermediate_rooms.min(4);
+            }
+            let preferences = hap_model::CirculationPreferences {
+                allow_separate_bath_and_washroom: circ_args.allow_separate_bath_and_washroom,
+                strict_toilet_isolation: circ_args.strict_toilet_isolation,
+                lifestyle_goals: circ_args.lifestyle_goals,
+            };
+            let safe_rat = sanitize_secrets(&circ_args.rationale, &input.secrets);
+            let batch = PatchBatch {
+                idempotency_key: Uuid::new_v4().to_string(),
+                source: ChangeSource::AiProposal,
+                description: if safe_rat.trim().is_empty() {
+                    "動線方針の更新提案".to_string()
+                } else {
+                    safe_rat.clone()
+                },
+                operations: vec![PatchOp::UpdateCirculationPreferences { preferences }],
+            };
+            let dry_rep = match input.engine_snapshot.dry_run(&batch) {
+                Ok(r) => r,
+                Err(err) => {
+                    let msg = sanitize_secrets(&err.to_string(), &input.secrets);
+                    return make_escalated(
+                        input,
+                        provider,
+                        start,
+                        format!("circulation preferences dry_run failed: {msg}"),
+                        vec![msg],
+                        "dry_run_failed",
+                        tool_calls,
+                        retries_used,
+                        validation_reports,
+                        total_usage,
+                        recorder.finish(),
+                    );
+                }
+            };
+            let tid = recorder.next_id("circulation");
+            recorder.emit(AiActivityItem {
+                id: tid,
+                kind: AiActivityKind::ToolCall,
+                status: AiActivityStatus::Completed,
+                summary: "動線方針（CirculationPreferences）の更新を提案".to_string(),
+                detail: Some(safe_rat.clone()),
+                duration_ms: None,
+                badge: Some("承認待ち".to_string()),
+            });
+            validation_reports.push(dry_rep.clone());
+            return DetachedAiOutcome {
+                run_id: input.run_id.clone(),
+                base_revision: input.base_revision,
+                next_state: AiWorkflowState::WaitingForApproval(PendingProposal {
+                    run_id: input.run_id.clone(),
+                    base_revision: input.base_revision,
+                    batch,
+                    rationale: safe_rat,
+                    report: dry_rep,
+                    designer_profile_id: input.designer_profile_id.clone(),
+                    baseline_score_total: None,
+                    source_blueprint: None,
+                    source_budget: None,
+                    source_zoning: None,
+                }),
+                trace: AiRunTrace {
+                    run_id: input.run_id.clone(),
+                    provider_id: provider.provider_id().to_string(),
+                    model_name: input.model_name.clone(),
+                    prompt_version: PROMPT_VERSION.to_string(),
+                    tool_calls,
+                    retry_count: retries_used,
+                    validation_reports,
+                    token_usage: total_usage,
+                    stop_reason: "waiting_for_approval".to_string(),
+                    latency_ms: start.elapsed().as_millis() as u64,
+                },
+                cancelled: false,
+                assistant_message: None,
+                questions: Vec::new(),
+                activities: recorder.finish(),
+            };
+        }
+
         // 新 3 ステージパイプライン分岐（calculate_area_budget 選択時）
         if let Some(budget_call) = resp
             .tool_calls
@@ -2851,7 +2985,8 @@ pub(crate) fn op_priority_bucket(op: &PatchOp) -> u8 {
         | PatchOp::UpdateBuildingMeta { .. }
         | PatchOp::UpdateRoof { .. }
         | PatchOp::SetLock { .. }
-        | PatchOp::UpdateDesignBrief { .. } => 0,
+        | PatchOp::UpdateDesignBrief { .. }
+        | PatchOp::UpdateCirculationPreferences { .. } => 0,
         PatchOp::AddFloor { .. } | PatchOp::UpdateFloor { .. } | PatchOp::RemoveFloor { .. } => 1,
         PatchOp::AddRoom { room, .. } if !room.is_void => 2,
         PatchOp::UpdateRoom { room, .. } if !room.is_void => 2,
@@ -2870,6 +3005,40 @@ pub(crate) fn op_priority_bucket(op: &PatchOp) -> u8 {
         PatchOp::AddOpening { .. }
         | PatchOp::UpdateOpening { .. }
         | PatchOp::RemoveOpening { .. } => 5,
+    }
+}
+
+/// Stage 1 の条件（階数・接道方位・部分2F判定）に応じて代表 5 パターンから 1 件の骨格 Few-shot を選択する。
+pub fn select_skeletal_few_shot(budget: &AreaBudgetReport) -> &'static str {
+    if budget.target_floors <= 1 {
+        return "[Pattern: SingleStory] 平屋: 南側にLDK+主寝室+洋室を横並び配置し、北側に水回り(浴室/洗面/トイレ)+収納を集約。廊下を最小限にし玄関からホール経由で全室接続。";
+    }
+    let is_partial_2f = budget.floor_budgets.iter().any(|fb| {
+        fb.floor_index >= 2
+            && fb
+                .recommended_grids
+                .iter()
+                .any(|g| g.label.contains("部分二階"))
+    });
+    if is_partial_2f {
+        return "[Pattern: Partial-2F] 部分二階: 1F外形(例 8x8)の上で 2Fを北側または中央寄り(例 6x6)へ縮め、南側下屋を確保して採光と構造直下率を両立。階段吹抜は 1F/2F 同一矩形。";
+    }
+    let primary_side = budget
+        .derived_site
+        .approach_sides
+        .first()
+        .map(|s| s.side)
+        .unwrap_or(hap_model::CardinalSide::South);
+    match primary_side {
+        hap_model::CardinalSide::North => {
+            "[Pattern: North-2F] 北接道総二階: 北側に玄関+階段+水回り(北側採光少)をまとめ、南側全体にLDKと居室をフル開口配置。2Fは南面に主寝室/子ども室。"
+        }
+        hap_model::CardinalSide::East | hap_model::CardinalSide::West => {
+            "[Pattern: EastWest-2F] 東西接道総二階: 接道側に玄関+ホール、南面をLDKと居室で確保し、反対の隅へ水回り集約。階段は中央配置で廊下比率を15%以下に抑える。"
+        }
+        hap_model::CardinalSide::South => {
+            "[Pattern: South-2F] 南接道総二階: 南面西側に玄関、南面東側にワイドLDK(掃き出し窓2面可)を配置。北側に浴室/洗面/トイレ/階段を一直線集約。"
+        }
     }
 }
 
@@ -3310,12 +3479,29 @@ async fn execute_three_stage_pipeline(
     };
 
     // Stage 3: 非対称 Blueprint コンパイル (compile_floorplan_blueprint)
+    let prev_bp_json = input
+        .engine_snapshot
+        .document()
+        .last_compiled_blueprint
+        .as_ref()
+        .and_then(|snap| {
+            if snap.applied_revision == input.engine_snapshot.document().revision
+                && !has_locked_floor
+            {
+                Some(snap.blueprint_json.clone())
+            } else {
+                None
+            }
+        });
+    let skeletal_few_shot = select_skeletal_few_shot(&budget);
     let stage3_ctx_raw = sanitize_secrets(
         &serde_json::json!({
             "area_budget": budget,
             "zoning_plan": zoning,
             "base_revision": input.base_revision,
             "existing_floors": existing_floors,
+            "previous_blueprint_json": prev_bp_json,
+            "skeletal_few_shot": skeletal_few_shot,
         })
         .to_string(),
         &input.secrets,

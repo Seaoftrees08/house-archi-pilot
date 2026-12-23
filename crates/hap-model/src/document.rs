@@ -237,6 +237,80 @@ pub struct DesignBrief {
     pub tradeoff_summary: String,
 }
 
+/// 生活動線定番 6 テンプレート識別子。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum CirculationTemplateId {
+    /// 帰宅ただいま手洗い（玄関 -> 洗面所）
+    ReturnHandwash,
+    /// トイレ手洗い（トイレ -> 洗面所）
+    ToiletToWashroom,
+    /// 買物搬入（玄関 または 接道側勝手口/掃き出し窓 -> パントリー/キッチン）
+    GroceryToPantry,
+    /// 洗濯完結（洗面脱衣/ランドリー -> バルコニー/室内干し/ファミクロ）
+    LaundryFlow,
+    /// 来客分離（玄関 -> LDK・トイレがプライベート寝室・脱衣室を経由しない）
+    GuestSeparation,
+    /// 老後 1F 完結（1F 主寝室 -> トイレ・浴室・LDK が 1F 内で近接完結）
+    OneFloorAging,
+}
+
+/// 生活動線目標の優先度。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum CirculationGoalPriority {
+    Must,
+    #[default]
+    Prefer,
+}
+
+/// AI が生活スタイルから提案・承認された生活動線シナリオ。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LifestyleCirculationGoal {
+    pub id: String,
+    pub template_id: CirculationTemplateId,
+    pub name: String,
+    /// テンプレート既定値を基準とする許容経由部屋数上限。
+    pub max_intermediate_rooms: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_distance_mm: Option<i64>,
+    #[serde(default)]
+    pub priority: CirculationGoalPriority,
+    pub rationale: String,
+}
+
+/// プロジェクトの動線方針・生活動線目標セット。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CirculationPreferences {
+    /// ユーザーから明確な「浴室と洗面の分離」指示がある場合に true（CIRC-002 を許容）。
+    #[serde(default)]
+    pub allow_separate_bath_and_washroom: bool,
+    /// トイレの LDK 直結・寝室経由を Error 扱いとする厳格モード（CIRC-004）。
+    #[serde(default)]
+    pub strict_toilet_isolation: bool,
+    /// AI が生活スタイルから提案し、承認された生活動線シナリオ群。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lifestyle_goals: Vec<LifestyleCirculationGoal>,
+}
+
+impl CirculationPreferences {
+    pub fn is_default(&self) -> bool {
+        !self.allow_separate_bath_and_washroom
+            && !self.strict_toilet_isolation
+            && self.lifestyle_goals.is_empty()
+    }
+}
+
+/// 承認済み Blueprint のスナップショット（チャット反復ブラッシュアップ用）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoredBlueprintSnapshot {
+    pub applied_revision: u64,
+    pub blueprint_json: serde_json::Value,
+}
+
 /// プロジェクト全体の単一データモデル（Core 正本）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -259,6 +333,12 @@ pub struct ProjectDocument {
     /// 設計方針（7 軸優先順位・必須/回避タグ・トレードオフ要約）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub design_brief: Option<DesignBrief>,
+    /// 動線方針・生活動線目標セット（Slice B-2）。
+    #[serde(default, skip_serializing_if = "CirculationPreferences::is_default")]
+    pub circulation_preferences: CirculationPreferences,
+    /// 直近適用済み Blueprint スナップショット（Slice B-2）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_compiled_blueprint: Option<StoredBlueprintSnapshot>,
 }
 
 /// プロジェクトメタデータ。

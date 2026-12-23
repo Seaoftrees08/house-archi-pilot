@@ -170,6 +170,7 @@ async fn t21_review_preconditions_cancel_and_replace() {
 
     // 有効な間取り提案を WaitingForApproval にする
     let w_south = WallId::new_v4();
+    let w_west = WallId::new_v4();
     let w_mid = WallId::new_v4();
     let patch_args = serde_json::json!({
         "patches": [
@@ -247,7 +248,7 @@ async fn t21_review_preconditions_cancel_and_replace() {
                 "op": "add_wall",
                 "floor_id": f1_id,
                 "wall": {
-                    "id": WallId::new_v4(),
+                    "id": w_west,
                     "start": {"x": 0, "y": 4 * P},
                     "end": {"x": 0, "y": 0},
                     "thickness": 150,
@@ -269,6 +270,21 @@ async fn t21_review_preconditions_cancel_and_replace() {
                     "role": "interior_partition",
                     "is_load_bearing": false,
                     "material_ref_id": null
+                }
+            },
+            {
+                "op": "add_opening",
+                "floor_id": f1_id,
+                "opening": {
+                    "id": OpeningId::new_v4(),
+                    "wall_id": w_west,
+                    "kind": "hinged_door",
+                    "offset_from_start": 1300,
+                    "width": 850,
+                    "height": 2100,
+                    "sill_height": 0,
+                    "swing_side": "left",
+                    "swing_direction": "push"
                 }
             },
             {

@@ -1,4 +1,4 @@
-use hap_model::{FloorId, Mm, RoofKind, RoomKind, StairKind};
+use hap_model::{FloorId, Mm, RoofKind, RoomKind, StairCornerStyle, StairKind, StairTurnDirection};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -56,6 +56,10 @@ pub struct BlueprintStair {
     pub to_floor_index: i32,
     pub entry_side_1f: CardinalSide,
     pub exit_side_2f: CardinalSide,
+    #[serde(default)]
+    pub turn_direction: StairTurnDirection,
+    #[serde(default)]
+    pub corner_style: StairCornerStyle,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

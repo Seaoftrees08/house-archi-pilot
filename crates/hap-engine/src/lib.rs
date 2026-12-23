@@ -1,9 +1,10 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use hap_model::{
-    Column, ColumnId, ConstructionMethod, CoreError, DesignBrief, Floor, FloorId, LockTarget, Mm,
-    ModuleGrid, Opening, OpeningId, PluginId, Point2, ProjectDocument, Roof, Room, RoomId, Site,
-    Stair, StairId, Wall, WallId, point_on_polygon_boundary, wall_touches_room_boundary,
+    CirculationPreferences, Column, ColumnId, ConstructionMethod, CoreError, DesignBrief, Floor,
+    FloorId, LockTarget, Mm, ModuleGrid, Opening, OpeningId, PluginId, Point2, ProjectDocument,
+    Roof, Room, RoomId, Site, Stair, StairId, Wall, WallId, point_on_polygon_boundary,
+    wall_touches_room_boundary,
 };
 use hap_validator::{
     FloorPlanMetrics, Severity, ValidationConfig, ValidationProfile, ValidationReport,
@@ -138,6 +139,9 @@ pub enum PatchOp {
     UpdateDesignBrief {
         brief: Option<DesignBrief>,
     },
+    UpdateCirculationPreferences {
+        preferences: CirculationPreferences,
+    },
 }
 
 /// パッチ適用結果。
@@ -271,6 +275,14 @@ impl PatchEngine {
         self.document.plugin_extensions.insert(plugin_id, payload);
     }
 
+    /// 承認済み Blueprint スナップショットを Undo/Redo 履歴を壊さず保存する（Slice B-2）。
+    pub fn set_last_compiled_blueprint(
+        &mut self,
+        snapshot: Option<hap_model::StoredBlueprintSnapshot>,
+    ) {
+        self.document.last_compiled_blueprint = snapshot;
+    }
+
     /// パッチを事前にステージング検証する（モデル状態は一切変更しない）。
     pub fn dry_run(&self, batch: &PatchBatch) -> Result<ValidationReport, EngineError> {
         self.dry_run_with_profile(batch, self.validation_config.profile)
@@ -305,15 +317,17 @@ impl PatchEngine {
         check_reference_integrity(&staged)?;
 
         let report = self.validate_with_profile(&staged, batch.source, profile);
-        let is_brief_only = batch
-            .operations
-            .iter()
-            .all(|op| matches!(op, PatchOp::UpdateDesignBrief { .. }));
+        let is_meta_only = batch.operations.iter().all(|op| {
+            matches!(
+                op,
+                PatchOp::UpdateDesignBrief { .. } | PatchOp::UpdateCirculationPreferences { .. }
+            )
+        });
         let mode = match batch.source {
             ChangeSource::AiProposal => ValidationMode::Strict,
             ChangeSource::Human => self.human_validation_mode,
         };
-        if !is_brief_only && mode == ValidationMode::Strict && report.has_errors() {
+        if !is_meta_only && mode == ValidationMode::Strict && report.has_errors() {
             return Err(EngineError::ValidationFailed(report));
         }
 
@@ -357,15 +371,17 @@ impl PatchEngine {
         check_reference_integrity(&staged)?;
 
         let report = self.validate_with_profile(&staged, batch.source, profile);
-        let is_brief_only = batch
-            .operations
-            .iter()
-            .all(|op| matches!(op, PatchOp::UpdateDesignBrief { .. }));
+        let is_meta_only = batch.operations.iter().all(|op| {
+            matches!(
+                op,
+                PatchOp::UpdateDesignBrief { .. } | PatchOp::UpdateCirculationPreferences { .. }
+            )
+        });
         let mode = match batch.source {
             ChangeSource::AiProposal => ValidationMode::Strict,
             ChangeSource::Human => self.human_validation_mode,
         };
-        if !is_brief_only && mode == ValidationMode::Strict && report.has_errors() {
+        if !is_meta_only && mode == ValidationMode::Strict && report.has_errors() {
             return Err(EngineError::ValidationFailed(report));
         }
 
@@ -409,12 +425,47 @@ impl PatchEngine {
             };
             let before = analyze_plan_metrics(&self.document, &full_cfg);
             let after = analyze_plan_metrics(staged, &full_cfg);
+            let before_report = validate_document(&self.document, &full_cfg);
             let mut report = validate_document(staged, &full_cfg);
+            let mut before_rule_counts: std::collections::BTreeMap<(String, Option<FloorId>), usize> =
+                std::collections::BTreeMap::new();
+            for d in &before_report.diagnostics {
+                if d.severity == Severity::Error
+                    && (d.rule_id.starts_with("STAIR-") || d.rule_id.starts_with("CIRC-"))
+                {
+                    *before_rule_counts
+                        .entry((d.rule_id.clone(), d.floor_id))
+                        .or_insert(0) += 1;
+                }
+            }
+            let mut after_rule_counts: std::collections::BTreeMap<(String, Option<FloorId>), usize> =
+                std::collections::BTreeMap::new();
+            for d in &report.diagnostics {
+                if d.severity == Severity::Error
+                    && (d.rule_id.starts_with("STAIR-") || d.rule_id.starts_with("CIRC-"))
+                {
+                    *after_rule_counts
+                        .entry((d.rule_id.clone(), d.floor_id))
+                        .or_insert(0) += 1;
+                }
+            }
             let eff_cfg = effective_config_for_brief(staged, &full_cfg);
             let max_hallway_x100 = eff_cfg.max_hallway_ratio_percent as u32 * 100;
 
             for diag in &mut report.diagnostics {
-                if diag.severity != Severity::Error || !diag.rule_id.starts_with("PLAN-") {
+                if diag.severity != Severity::Error {
+                    continue;
+                }
+                if diag.rule_id.starts_with("STAIR-") || diag.rule_id.starts_with("CIRC-") {
+                    let key = (diag.rule_id.clone(), diag.floor_id);
+                    let b_cnt = before_rule_counts.get(&key).copied().unwrap_or(0);
+                    let a_cnt = after_rule_counts.get(&key).copied().unwrap_or(0);
+                    if a_cnt <= b_cnt {
+                        diag.severity = Severity::Warning;
+                    }
+                    continue;
+                }
+                if !diag.rule_id.starts_with("PLAN-") {
                     continue;
                 }
                 let Some(fid) = diag.floor_id else {
@@ -752,8 +803,9 @@ impl PatchEngine {
                         violations.push(stair_id.to_string());
                     }
                 }
-                PatchOp::UpdateDesignBrief { .. } => {
-                    // DesignBrief は部材ロック（LockSet）対象外（AI変更は承認制のみで保護）。
+                PatchOp::UpdateDesignBrief { .. }
+                | PatchOp::UpdateCirculationPreferences { .. } => {
+                    // DesignBrief / CirculationPreferences は部材ロック（LockSet）対象外（AI変更は承認制のみで保護）。
                 }
             }
         }
@@ -1019,6 +1071,9 @@ fn apply_single_op(doc: &mut ProjectDocument, op: &PatchOp) -> Result<(), Engine
         }
         PatchOp::UpdateDesignBrief { brief } => {
             doc.design_brief = brief.clone();
+        }
+        PatchOp::UpdateCirculationPreferences { preferences } => {
+            doc.circulation_preferences = preferences.clone();
         }
     }
     Ok(())

@@ -138,9 +138,11 @@ pub fn validate_document(doc: &ProjectDocument, config: &ValidationConfig) -> Va
     // 3. 上下階 STRUCT-*
     validate_structure(doc, config, &mut report);
 
-    // 4. 拡張プロファイル: PLAN-*
+    // 4. 拡張プロファイル: PLAN-* / CIRC-* / LAW-*
     if extended {
         validate_plan_quality(doc, config, &mut report);
+        crate::circulation::validate_building_circulation(doc, &mut report);
+        crate::laws::validate_laws_and_balance(doc, &mut report);
     }
 
     report

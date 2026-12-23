@@ -162,6 +162,21 @@ fn make_base_doc_and_valid_proposal(secret_token: &str) -> (PatchEngine, Pending
                     material_ref_id: None,
                 },
             },
+            // 外壁玄関ドア（CIRC-001）
+            PatchOp::AddOpening {
+                floor_id: f1_id,
+                opening: Opening {
+                    id: OpeningId::new_v4(),
+                    wall_id: w_west,
+                    kind: OpeningKind::HingedDoor,
+                    offset_from_start: Mm(1_300),
+                    width: Mm(850),
+                    height: Mm(2_100),
+                    sill_height: Mm(0),
+                    swing_side: SwingSide::Left,
+                    swing_direction: SwingDirection::Push,
+                },
+            },
             // 接続ドア（LDK <-> 主寝室）
             PatchOp::AddOpening {
                 floor_id: f1_id,
@@ -581,6 +596,33 @@ async fn t21_04_manual_review_discards_valid_but_regressed_revision() {
             swing_direction: SwingDirection::None,
         },
     });
+    let w_east = proposal
+        .batch
+        .operations
+        .iter()
+        .find_map(|op| match op {
+            PatchOp::AddWall { wall, .. }
+                if wall.start.x == Mm(8 * P) && wall.end.x == Mm(8 * P) =>
+            {
+                Some(wall.id)
+            }
+            _ => None,
+        })
+        .expect("east wall");
+    proposal.batch.operations.push(PatchOp::AddOpening {
+        floor_id: f1_id,
+        opening: Opening {
+            id: OpeningId::new_v4(),
+            wall_id: w_east,
+            kind: OpeningKind::Window,
+            offset_from_start: Mm(910),
+            width: Mm(1_650),
+            height: Mm(1_100),
+            sill_height: Mm(900),
+            swing_side: SwingSide::Left,
+            swing_direction: SwingDirection::None,
+        },
+    });
     proposal.report = engine
         .dry_run_with_profile(&proposal.batch, ValidationProfile::BlueprintFull)
         .unwrap();
@@ -889,7 +931,10 @@ async fn t_st_05_manual_review_uses_stage3_blueprint_retries_once_and_updates_so
                         "rects": [{ "x": living_w, "y": 0, "w": bed_w, "h": 4 }]
                     }
                 ],
-                "doors": [{ "from": "ldk", "to": "bed" }],
+                "doors": [
+                    { "from": "EXTERIOR", "to": "ldk" },
+                    { "from": "ldk", "to": "bed" }
+                ],
                 "windows": [{ "room": "ldk", "side": "south", "style": "standard_window" }]
             }]
         }))

@@ -100,6 +100,12 @@ pub struct AreaBudgetReport {
     pub subdivision: u8,
     pub max_hallway_ratio_percent: u8,
     pub notes: Vec<String>,
+    /// 目標延床坪数と希望所要室合計セル数が 15% 超乖離している場合の事前警告（Stage 3 リトライ枯渇防止）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub over_budget_warning: Option<String>,
+    /// 目標延床坪数に整合するよう調整した総セル数目安。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adjusted_target_cells: Option<usize>,
 }
 
 fn nearest_cardinal(vx: f64, vy: f64) -> CardinalSide {
@@ -458,6 +464,28 @@ pub fn calculate_area_budget(
         });
     }
 
+    let total_estimated_cells: usize = floor_budgets.iter().map(|fb| fb.estimated_total_cells).sum();
+    let (over_budget_warning, adjusted_target_cells) = if let Some(tsubo) = args.target_total_tsubo {
+        let target_m2 = tsubo * 3.305785;
+        let target_cells = (target_m2 / cell_area_m2).round().max(1.0) as usize;
+        let diff = (total_estimated_cells as f64 - target_cells as f64).abs();
+        if diff / (target_cells as f64) > 0.15 {
+            notes.push(format!(
+                "目標延床 ({tsubo:.1}坪 ≈ {target_cells}マス) と希望所要室合計 (約 {total_estimated_cells}マス) が 15% 超乖離しています。各室の畳数調整またはトレードオフ確認を推奨します。"
+            ));
+            (
+                Some(format!(
+                    "目標 {tsubo:.1}坪 ({target_cells}マス) vs 希望合計 {total_estimated_cells}マス"
+                )),
+                Some(target_cells),
+            )
+        } else {
+            (None, Some(target_cells))
+        }
+    } else {
+        (None, None)
+    };
+
     Ok(AreaBudgetReport {
         derived_site: DerivedSiteInfo {
             approach_sides,
@@ -474,5 +502,7 @@ pub fn calculate_area_budget(
         subdivision: args.subdivision,
         max_hallway_ratio_percent: config.max_hallway_ratio_percent,
         notes,
+        over_budget_warning,
+        adjusted_target_cells,
     })
 }

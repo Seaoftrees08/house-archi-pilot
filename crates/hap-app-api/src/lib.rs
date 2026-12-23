@@ -25,21 +25,24 @@ use hap_estimator::{EstimateSummary, EstimatorError, estimate_project};
 use hap_model::fixtures::starter_project;
 pub use hap_model::{
     ALL_DESIGN_PRINCIPLE_AXES, AiActivityItem, AiActivityKind, AiActivityStatus,
-    AiChatMessageRecord, AiSessionRecord, CardinalSide, Column, ColumnId, ColumnKind,
-    ConstructionMethod, DesignBrief, DesignPrincipleAxis, Floor, FloorId, LockTarget,
-    MaterialRefId, Mm, ModuleGrid, Opening, OpeningId, OpeningKind, OpeningSemanticRole, PluginId,
-    Point2, ProjectDocument, RoadEdge, Roof, RoofKind, Room, RoomId, RoomKind, Site,
-    SiteRegulations, Stair, StairCornerStyle, StairId, StairKind, StairTurnDirection,
-    SwingDirection, SwingSide, Wall, WallId, WallRole,
+    AiChatMessageRecord, AiSessionRecord, CardinalSide, CirculationGoalPriority,
+    CirculationPreferences, CirculationTemplateId, Column, ColumnId, ColumnKind,
+    ConstructionMethod, DesignBrief, DesignPrincipleAxis, Floor, FloorId,
+    LifestyleCirculationGoal, LockTarget, MaterialRefId, Mm, ModuleGrid, Opening, OpeningId,
+    OpeningKind, OpeningSemanticRole, PluginId, Point2, ProjectDocument, RoadEdge, Roof, RoofKind,
+    Room, RoomId, RoomKind, Site, SiteRegulations, Stair, StairCornerStyle, StairId, StairKind,
+    StairTurnDirection, StoredBlueprintSnapshot, SwingDirection, SwingSide, Wall, WallId, WallRole,
 };
 use hap_plugin_api::{PluginError, PluginExtensionPatch, PluginHost};
 use hap_storage::{
     AssetPayload, StorageError, load_project, save_project, write_live_scene_snapshot,
 };
 pub use hap_validator::{
-    FloorTsuboEntry, PlanQualityDeduction, PlanQualityScore, SiteRatioSummary, ValidationConfig,
-    ValidationProfile, ValidationReport, compute_site_ratio_summary, geometry,
-    score_floorplan_quality, validate_document,
+    BuildingCirculationAnalysis, CirculationEdgeKind, CirculationOverlayEdge, FloorTsuboEntry,
+    LifestyleGoalResult, LifestyleGoalStatus, PlanQualityDeduction, PlanQualityScore,
+    SiteRatioSummary, ValidationConfig, ValidationProfile, ValidationReport,
+    analyze_building_circulation, compute_site_ratio_summary, geometry,
+    plain_explanation_for_rule, score_floorplan_quality, validate_document,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -419,6 +422,8 @@ pub struct FloorplanViewModel {
     pub site: SiteViewDto,
     pub roof: RoofViewDto,
     pub building_footprint_offset: Point2,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub circulation: Option<BuildingCirculationAnalysis>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -437,12 +442,16 @@ pub struct PropertiesViewModel {
     pub active_floor_id: Option<FloorId>,
     pub selection: SelectionTarget,
     pub selected_properties: Option<SelectedElementProperties>,
+    #[serde(default)]
+    pub circulation_preferences: CirculationPreferences,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DiagnosticsViewModel {
     pub report: ValidationReport,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub explanations: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1363,7 +1372,7 @@ impl AppController {
                 let target_sid = self
                     .find_session_id_by_run_id(&run_id)
                     .unwrap_or_else(|| self.active_session_id.clone());
-                let res = {
+                let (res, approved_bp_json) = {
                     let sess = self
                         .sessions
                         .get_mut(&target_sid)
@@ -1371,13 +1380,29 @@ impl AppController {
                     if sess.review_in_flight {
                         return Err(AppError::AiBusy);
                     }
-                    sess.ai.approve_proposal(
+                    let bp_json = match sess.ai.state() {
+                        AiWorkflowState::WaitingForApproval(p) if p.run_id == run_id => p
+                            .source_blueprint
+                            .as_ref()
+                            .and_then(|bp| serde_json::to_value(bp).ok()),
+                        _ => None,
+                    };
+                    let res = sess.ai.approve_proposal(
                         &mut self.engine,
                         &run_id,
                         &idempotency_key,
                         expected_base_revision,
-                    )?
+                    )?;
+                    (res, bp_json)
                 };
+                if let Some(blueprint_json) = approved_bp_json {
+                    self.engine.set_last_compiled_blueprint(Some(
+                        StoredBlueprintSnapshot {
+                            applied_revision: res.revision,
+                            blueprint_json,
+                        },
+                    ));
+                }
                 self.last_report = res.report;
                 self.last_estimate = estimate_project(self.engine.document()).ok();
                 self.recompute_quality_score();
@@ -2304,12 +2329,21 @@ impl AppController {
         let is_dirty = self.plugin_dirty || self.saved_revision != Some(doc.revision);
         let selected_properties = self.resolve_selected_properties(doc);
 
+        let mut explanations: BTreeMap<String, String> = BTreeMap::new();
+        for d in &self.last_report.diagnostics {
+            explanations
+                .entry(d.rule_id.clone())
+                .or_insert_with(|| plain_explanation_for_rule(&d.rule_id).to_string());
+        }
+        let circulation = analyze_building_circulation(doc);
+
         ViewModel {
             floorplan: FloorplanViewModel {
                 floors,
                 site,
                 roof,
                 building_footprint_offset: doc.building.building_footprint_offset,
+                circulation: Some(circulation),
             },
             properties: PropertiesViewModel {
                 project_name: doc.metadata.name.clone(),
@@ -2325,9 +2359,11 @@ impl AppController {
                 active_floor_id: self.active_floor_id,
                 selection: self.selection.clone(),
                 selected_properties,
+                circulation_preferences: doc.circulation_preferences.clone(),
             },
             diagnostics: DiagnosticsViewModel {
                 report: self.last_report.clone(),
+                explanations,
             },
             estimate: EstimateViewModel {
                 summary: self.last_estimate.clone(),
