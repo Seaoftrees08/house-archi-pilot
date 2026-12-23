@@ -225,3 +225,102 @@ fn t21_02_zoning_acoustics_priority_doubles_noise_penalty() {
 
     assert_eq!(z_noise_pts, base_noise_pts * 2);
 }
+
+#[test]
+fn review_fix_support_tolerance_kitchen_storage_and_weighted_total() {
+    use hap_model::Wall;
+    use hap_validator::compute_exterior_wall_support_ratio_percent_with_tolerance;
+
+    let mut doc = empty_project("review-fix-val", ModuleGrid::Shaku910 {});
+    doc.site.boundary = vec![
+        Point2::new(-5_000, -5_000),
+        Point2::new(20_000, -5_000),
+        Point2::new(20_000, 20_000),
+        Point2::new(-5_000, 20_000),
+    ];
+    doc.building.building_footprint_offset = Point2::new(0, 0);
+    doc.building.floors.push(Floor {
+        id: FloorId::new_v4(),
+        floor_index: 1,
+        name: "1F".to_string(),
+        fl_elevation: Mm(0),
+        floor_height: Mm(2_900),
+        default_ceiling_height: Mm(2_400),
+        rooms: vec![
+            make_room("LDK", RoomKind::Living, rect(0, 0, 4, 4)),
+            make_room("キッチン", RoomKind::Kitchen, rect(4, 0, 6, 2)),
+            make_room("寝室", RoomKind::Bedroom, rect(4, 2, 6, 4)),
+        ],
+        walls: vec![
+            make_wall(0, 0, 6, 0, WallRole::Exterior),
+            make_wall(6, 0, 6, 4, WallRole::Exterior),
+            make_wall(6, 4, 0, 4, WallRole::Exterior),
+            make_wall(0, 4, 0, 0, WallRole::Exterior),
+        ],
+        columns: vec![],
+        openings: vec![],
+        stairs: vec![],
+    });
+    // 2F外壁を 1F から 10mm ずらす
+    doc.building.floors.push(Floor {
+        id: FloorId::new_v4(),
+        floor_index: 2,
+        name: "2F".to_string(),
+        fl_elevation: Mm(2_900),
+        floor_height: Mm(2_900),
+        default_ceiling_height: Mm(2_400),
+        rooms: vec![make_room("洋室", RoomKind::Bedroom, rect(0, 0, 6, 4))],
+        walls: vec![Wall {
+            id: WallId::new_v4(),
+            start: Point2::new(0, 10),
+            end: Point2::new(6 * P, 10),
+            thickness: Mm(150),
+            height: Mm(2_900),
+            role: WallRole::Exterior,
+            is_load_bearing: true,
+            material_ref_id: None,
+        }],
+        columns: vec![],
+        openings: vec![],
+        stairs: vec![],
+    });
+
+    // 許容誤差 0mm -> 0%, 許容誤差 20mm -> 100%
+    let r0 = compute_exterior_wall_support_ratio_percent_with_tolerance(&doc, Mm(0)).unwrap();
+    let r20 = compute_exterior_wall_support_ratio_percent_with_tolerance(&doc, Mm(20)).unwrap();
+    assert_eq!(r0, 0.0);
+    assert_eq!(r20, 100.0);
+
+    // DesignBrief あり -> Kitchen 隣接収納なし / LDK-寝室直接隣接 / 直下率不足が total / deductions に反映
+    doc.design_brief = Some(brief_with_first(DesignPrincipleAxis::StorageFirst));
+    let cfg = ValidationConfig {
+        profile: ValidationProfile::BlueprintFull,
+        ..ValidationConfig::default()
+    };
+    let rep = validate_document(&doc, &cfg);
+    let score = score_floorplan_quality(&doc, &rep);
+    assert!(
+        score
+            .deductions
+            .iter()
+            .any(|d| d.rule_id == "SCORE-STORAGE-ADJ" && d.reason.contains("Kitchen")),
+        "expected Kitchen adjacent storage deduction, got {:?}",
+        score.deductions
+    );
+    assert!(
+        score
+            .deductions
+            .iter()
+            .any(|d| d.rule_id == "SCORE-LDK-BEDROOM"),
+        "expected LDK-Bedroom deduction in total, got {:?}",
+        score.deductions
+    );
+    assert!(
+        score
+            .deductions
+            .iter()
+            .any(|d| d.rule_id == "SCORE-SUPPORT-RATIO"),
+        "expected support ratio deduction in total, got {:?}",
+        score.deductions
+    );
+}

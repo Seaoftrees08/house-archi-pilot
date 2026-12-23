@@ -181,10 +181,51 @@ describe("Phase 1.5b: DesignBrief & Reviewer AI UI", () => {
     );
 
     expect(screen.getByText(/設計方針の更新提案/)).toBeInTheDocument();
-    expect(screen.getByText(/パントリー/)).toBeInTheDocument();
+    expect(screen.getAllByText(/パントリー/).length).toBeGreaterThanOrEqual(1);
+    // 7軸すべて表示される（4〜7位入替も識別可能）
+    expect(screen.getAllByText(/7\./).length).toBe(2);
     expect(
       screen.queryByRole("button", { name: "別 AI にレビューさせる" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("DesignBrief 単独更新提案カードは reviewBusy 中ボタンを無効化する", () => {
+    const briefPending: PendingAiDiffViewModel = {
+      run_id: "run-brief-busy",
+      base_revision: 1,
+      idempotency_key: "idem-brief-busy",
+      rationale: "方針案",
+      operations: [
+        {
+          op: "update_design_brief",
+          brief: {
+            priority_ranking: [...ALL_DESIGN_PRINCIPLE_AXES],
+            must_haves: ["新タグ"],
+            avoid_list: [],
+            tradeoff_summary: "新要約",
+          },
+        },
+      ],
+    };
+    render(
+      <AiDiffPreviewCard
+        pending={briefPending}
+        currentDesignBrief={{
+          priority_ranking: [...ALL_DESIGN_PRINCIPLE_AXES],
+          must_haves: ["旧タグ"],
+          avoid_list: [],
+          tradeoff_summary: "旧要約",
+        }}
+        reviewBusy={true}
+        onApprove={vi.fn()}
+        onReject={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("変更前: 旧タグ")).toBeInTheDocument();
+    expect(screen.getByText(/\+新タグ/)).toBeInTheDocument();
+    expect(screen.getByText(/-旧タグ/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "承認して適用" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "却下" })).toBeDisabled();
   });
 
   it("AiSettingsModal でレビューAI設定（プロファイル・自動ON/OFF・最大ラウンド数）を保存できる", async () => {
@@ -254,5 +295,37 @@ describe("Phase 1.5b: DesignBrief & Reviewer AI UI", () => {
         }),
       );
     });
+
+    // プロファイルを「なし」に戻すと自動壁打ちレビューは false ＆ disabled になる
+    fireEvent.change(screen.getByLabelText("レビュー用プロファイル"), {
+      target: { value: "" },
+    });
+    const autoCheckbox = screen.getByLabelText("自動壁打ちレビューを有効化");
+    expect(autoCheckbox).toBeDisabled();
+    expect(autoCheckbox).not.toBeChecked();
+  });
+
+  it("DesignBriefPanel は外部からの tradeoff_summary 更新でドラフトをリセットする", () => {
+    const vm1 = createDefaultMockViewModel("Brief Reset");
+    vm1.design_brief = {
+      priority_ranking: [...ALL_DESIGN_PRINCIPLE_AXES],
+      must_haves: [],
+      avoid_list: [],
+      tradeoff_summary: "初期要約",
+    };
+    const { rerender } = render(
+      <DesignBriefPanel viewModel={vm1} onApplyHumanPatch={vi.fn()} />,
+    );
+    const ta = screen.getByLabelText("競合時の判断基準要約") as HTMLTextAreaElement;
+    fireEvent.change(ta, { target: { value: "未反映のドラフト" } });
+    expect(ta.value).toBe("未反映のドラフト");
+
+    const vm2 = createDefaultMockViewModel("Brief Reset");
+    vm2.design_brief = {
+      ...vm1.design_brief,
+      tradeoff_summary: "外部更新された要約",
+    };
+    rerender(<DesignBriefPanel viewModel={vm2} onApplyHumanPatch={vi.fn()} />);
+    expect(ta.value).toBe("外部更新された要約");
   });
 });

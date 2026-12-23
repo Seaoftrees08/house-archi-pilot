@@ -1571,8 +1571,20 @@ pub fn compute_circulation_hops(doc: &ProjectDocument) -> CirculationHopsSummary
     }
 }
 
-/// 上下階外壁の直下率（%）を算出する。単階建物の場合は `None`。
+/// 上下階外壁の直下率（%）を既定許容誤差（`ValidationConfig::default().upper_wall_alignment_tolerance`）で算出する。
+/// 単階建物の場合は `None`。
 pub fn compute_exterior_wall_support_ratio_percent(doc: &ProjectDocument) -> Option<f64> {
+    compute_exterior_wall_support_ratio_percent_with_tolerance(
+        doc,
+        ValidationConfig::default().upper_wall_alignment_tolerance,
+    )
+}
+
+/// 上下階外壁の直下率（%）を指定許容誤差で算出する。単階建物の場合は `None`。
+pub fn compute_exterior_wall_support_ratio_percent_with_tolerance(
+    doc: &ProjectDocument,
+    tolerance: Mm,
+) -> Option<f64> {
     let mut floors: Vec<&Floor> = doc.building.floors.iter().collect();
     floors.sort_by_key(|f| f.floor_index);
     if floors.len() < 2 {
@@ -1591,7 +1603,7 @@ pub fn compute_exterior_wall_support_ratio_percent(doc: &ProjectDocument) -> Opt
             let dy = (uw.end.y.0 - uw.start.y.0) as f64;
             let len = (dx * dx + dy * dy).sqrt();
             total_ext += len;
-            if wall_segments_covered_within_tolerance(uw.start, uw.end, &lower_segs, Mm(0)) {
+            if wall_segments_covered_within_tolerance(uw.start, uw.end, &lower_segs, tolerance) {
                 supported_ext += len;
             }
         }
@@ -1716,11 +1728,25 @@ fn rule_to_axis(rule_id: &str, message: &str) -> Option<DesignPrincipleAxis> {
     }
 }
 
+fn brief_rank_weight(doc: &ProjectDocument, axis: DesignPrincipleAxis) -> f64 {
+    let Some(brief) = &doc.design_brief else {
+        return 0.0;
+    };
+    match brief.priority_ranking.iter().position(|a| *a == axis) {
+        Some(0) => 1.0,
+        Some(1) => 0.75,
+        Some(2) => 0.5,
+        Some(_) => 0.25,
+        None => 0.0,
+    }
+}
+
 /// 検証済みドキュメントに対する決定論的品質スコア（0..=100）および 7 軸別スコアを算出する。
 pub fn score_floorplan_quality(
     doc: &ProjectDocument,
     report: &ValidationReport,
 ) -> PlanQualityScore {
+    let has_brief = doc.design_brief.is_some();
     let struct_priority = brief_top2_contains(doc, DesignPrincipleAxis::StructureCost);
     let storage_priority = brief_top2_contains(doc, DesignPrincipleAxis::StorageFirst);
     let zoning_priority = brief_top2_contains(doc, DesignPrincipleAxis::ZoningAcoustics);
@@ -1740,6 +1766,34 @@ pub fn score_floorplan_quality(
             }
         };
 
+    // DesignBrief 設定時は 7 軸補助減点も順位重み付きで total / deductions に反映する
+    let apply_brief_weighted_deduction = |score: &mut i32,
+                                          axis_scores: &mut BTreeMap<DesignPrincipleAxis, i32>,
+                                          deductions: &mut Vec<PlanQualityDeduction>,
+                                          axis: DesignPrincipleAxis,
+                                          rule_id: &str,
+                                          raw_pts: i32,
+                                          reason: String| {
+        if raw_pts <= 0 {
+            return;
+        }
+        deduct_axis(axis_scores, axis, raw_pts);
+        if has_brief {
+            let weighted = ((raw_pts as f64) * brief_rank_weight(doc, axis))
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            if weighted > 0 {
+                *score -= weighted as i32;
+                deductions.push(PlanQualityDeduction {
+                    rule_id: rule_id.to_string(),
+                    axis: Some(axis),
+                    points: weighted,
+                    reason,
+                });
+            }
+        }
+    };
+
     for d in &report.diagnostics {
         let axis = rule_to_axis(&d.rule_id, &d.message);
         let base_pts: u8 = match d.rule_id.as_str() {
@@ -1753,7 +1807,7 @@ pub fn score_floorplan_quality(
                     if zoning_priority { 12 } else { 6 }
                 } else if d.message.contains("外壁窓が1つもありません") {
                     5
-                } else if storage_priority {
+                } else if d.message.contains("収納比率") && storage_priority {
                     8
                 } else {
                     4
@@ -1838,19 +1892,47 @@ pub fn score_floorplan_quality(
             } else {
                 extra * 2
             };
-            deduct_axis(&mut axis_scores, DesignPrincipleAxis::StructureCost, pen);
+            apply_brief_weighted_deduction(
+                &mut score,
+                &mut axis_scores,
+                &mut deductions,
+                DesignPrincipleAxis::StructureCost,
+                "SCORE-CORNERS",
+                pen,
+                format!("階 '{}' の外周角数が {corners}（箱形4角超過）", floor.name),
+            );
         }
     }
     if let Some(support_pct) = compute_exterior_wall_support_ratio_percent(doc)
         && support_pct < 100.0
     {
         let deficit = (100.0 - support_pct) * 0.4;
-        let pen = if struct_priority {
+        let axis_pen = if struct_priority {
             (deficit * 2.0).round() as i32
         } else {
             deficit.round() as i32
         };
-        deduct_axis(&mut axis_scores, DesignPrincipleAxis::StructureCost, pen);
+        deduct_axis(
+            &mut axis_scores,
+            DesignPrincipleAxis::StructureCost,
+            axis_pen,
+        );
+        let total_pen = if has_brief {
+            ((axis_pen as f64) * brief_rank_weight(doc, DesignPrincipleAxis::StructureCost))
+                .round()
+                .clamp(0.0, 255.0) as u8
+        } else {
+            (((100.0 - support_pct) * 0.25).round() as u8).max(1)
+        };
+        if total_pen > 0 {
+            score -= total_pen as i32;
+            deductions.push(PlanQualityDeduction {
+                rule_id: "SCORE-SUPPORT-RATIO".to_string(),
+                axis: Some(DesignPrincipleAxis::StructureCost),
+                points: total_pen,
+                reason: format!("上階外壁の直下率が {support_pct:.1}%（理想100%）"),
+            });
+        }
     }
 
     // 2. StorageFirst: 収納率 & 玄関/キッチン/寝室隣接収納
@@ -1871,28 +1953,44 @@ pub fn score_floorplan_quality(
                 })
             })
         };
-        for target_kind in [RoomKind::Entrance, RoomKind::Bedroom] {
+        for target_kind in [RoomKind::Entrance, RoomKind::Kitchen, RoomKind::Bedroom] {
             let exists = doc
                 .building
                 .floors
                 .iter()
                 .any(|f| f.rooms.iter().any(|r| r.kind == target_kind));
             if exists && !has_adj_storage(target_kind) {
-                deduct_axis(&mut axis_scores, DesignPrincipleAxis::StorageFirst, 10);
+                apply_brief_weighted_deduction(
+                    &mut score,
+                    &mut axis_scores,
+                    &mut deductions,
+                    DesignPrincipleAxis::StorageFirst,
+                    "SCORE-STORAGE-ADJ",
+                    10,
+                    format!("{target_kind:?} に隣接する収納がありません"),
+                );
             }
         }
     }
 
     // 3. DailyCirculation: 最短ホップ数評価
     let hops = compute_circulation_hops(doc);
-    for h_opt in [hops.entrance_to_washroom, hops.washroom_to_living] {
+    for (label, h_opt) in [
+        ("玄関→洗面", hops.entrance_to_washroom),
+        ("洗面→リビング", hops.washroom_to_living),
+        ("キッチン→洗面", hops.kitchen_to_washroom),
+    ] {
         if let Some(h) = h_opt
             && h > 2
         {
-            deduct_axis(
+            apply_brief_weighted_deduction(
+                &mut score,
                 &mut axis_scores,
+                &mut deductions,
                 DesignPrincipleAxis::DailyCirculation,
+                "SCORE-CIRCULATION",
                 ((h - 2) * 8) as i32,
+                format!("動線 {label} が {h} ホップ（理想2ホップ以内）"),
             );
         }
     }
@@ -1910,10 +2008,26 @@ pub fn score_floorplan_quality(
                     && wall_direction_matches_side(w, floor, r, daylight_vec)
             });
             if !touches_daylight {
-                deduct_axis(&mut axis_scores, DesignPrincipleAxis::PassiveSite, 10);
+                apply_brief_weighted_deduction(
+                    &mut score,
+                    &mut axis_scores,
+                    &mut deductions,
+                    DesignPrincipleAxis::PassiveSite,
+                    "SCORE-DAYLIGHT",
+                    10,
+                    format!("居室 '{}' が主採光面外壁に接していません", r.name),
+                );
             }
             if r.kind == RoomKind::Living && count_distinct_window_walls(floor, r) < 2 {
-                deduct_axis(&mut axis_scores, DesignPrincipleAxis::PassiveSite, 10);
+                apply_brief_weighted_deduction(
+                    &mut score,
+                    &mut axis_scores,
+                    &mut deductions,
+                    DesignPrincipleAxis::PassiveSite,
+                    "SCORE-DAYLIGHT",
+                    10,
+                    format!("LDK '{}' の採光窓が2面未満です", r.name),
+                );
             }
         }
     }
@@ -1926,7 +2040,15 @@ pub fn score_floorplan_quality(
                     || (ra.kind == RoomKind::Bedroom && rb.kind == RoomKind::Living);
                 if ldk_bed && rooms_share_wall(ra, rb, 600.0) {
                     let pen = if zoning_priority { 16 } else { 8 };
-                    deduct_axis(&mut axis_scores, DesignPrincipleAxis::ZoningAcoustics, pen);
+                    apply_brief_weighted_deduction(
+                        &mut score,
+                        &mut axis_scores,
+                        &mut deductions,
+                        DesignPrincipleAxis::ZoningAcoustics,
+                        "SCORE-LDK-BEDROOM",
+                        pen,
+                        format!("'{}' と '{}' が直接壁を共有しています", ra.name, rb.name),
+                    );
                 }
             }
         }
@@ -1939,10 +2061,14 @@ pub fn score_floorplan_quality(
         .iter()
         .any(|f| f.floor_index == 1 && f.rooms.iter().any(|r| r.kind == RoomKind::Bedroom));
     if !doc.building.floors.is_empty() && !has_1f_bedroom {
-        deduct_axis(
+        apply_brief_weighted_deduction(
+            &mut score,
             &mut axis_scores,
+            &mut deductions,
             DesignPrincipleAxis::FutureFlexibility,
+            "SCORE-FLEXIBILITY",
             if flex_priority { 30 } else { 15 },
+            "1F に寝室候補の居室がありません".to_string(),
         );
     }
     let door_target = if flex_priority { 850 } else { 780 };
@@ -1955,10 +2081,14 @@ pub fn score_floorplan_quality(
         }
     }
     if narrow_doors > 0 {
-        deduct_axis(
+        apply_brief_weighted_deduction(
+            &mut score,
             &mut axis_scores,
+            &mut deductions,
             DesignPrincipleAxis::FutureFlexibility,
+            "SCORE-FLEXIBILITY",
             (narrow_doors * 5).min(30),
+            format!("有効幅 {door_target}mm 未満のドアが {narrow_doors} 箇所あります"),
         );
     }
 
@@ -1969,12 +2099,28 @@ pub fn score_floorplan_quality(
             .any(|r| r.is_void || r.kind == RoomKind::Void || r.ceiling_height_override.is_some())
     });
     if !doc.building.floors.is_empty() && !has_void_or_high_ceiling {
-        deduct_axis(&mut axis_scores, DesignPrincipleAxis::SpatialComfort, 10);
+        apply_brief_weighted_deduction(
+            &mut score,
+            &mut axis_scores,
+            &mut deductions,
+            DesignPrincipleAxis::SpatialComfort,
+            "SCORE-COMFORT",
+            10,
+            "吹抜または天井高の変化がありません".to_string(),
+        );
     }
     for floor in &doc.building.floors {
         for r in &floor.rooms {
             if r.kind == RoomKind::Living && count_distinct_window_walls(floor, r) < 2 {
-                deduct_axis(&mut axis_scores, DesignPrincipleAxis::SpatialComfort, 10);
+                apply_brief_weighted_deduction(
+                    &mut score,
+                    &mut axis_scores,
+                    &mut deductions,
+                    DesignPrincipleAxis::SpatialComfort,
+                    "SCORE-COMFORT",
+                    10,
+                    format!("LDK '{}' の2面窓がありません", r.name),
+                );
             }
         }
     }

@@ -7,7 +7,7 @@ use hap_model::{
 };
 use hap_validator::{
     FloorPlanMetrics, Severity, ValidationConfig, ValidationProfile, ValidationReport,
-    analyze_plan_metrics, validate_document,
+    analyze_plan_metrics, effective_config_for_brief, validate_document,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -305,11 +305,15 @@ impl PatchEngine {
         check_reference_integrity(&staged)?;
 
         let report = self.validate_with_profile(&staged, batch.source, profile);
+        let is_brief_only = batch
+            .operations
+            .iter()
+            .all(|op| matches!(op, PatchOp::UpdateDesignBrief { .. }));
         let mode = match batch.source {
             ChangeSource::AiProposal => ValidationMode::Strict,
             ChangeSource::Human => self.human_validation_mode,
         };
-        if mode == ValidationMode::Strict && report.has_errors() {
+        if !is_brief_only && mode == ValidationMode::Strict && report.has_errors() {
             return Err(EngineError::ValidationFailed(report));
         }
 
@@ -353,11 +357,15 @@ impl PatchEngine {
         check_reference_integrity(&staged)?;
 
         let report = self.validate_with_profile(&staged, batch.source, profile);
+        let is_brief_only = batch
+            .operations
+            .iter()
+            .all(|op| matches!(op, PatchOp::UpdateDesignBrief { .. }));
         let mode = match batch.source {
             ChangeSource::AiProposal => ValidationMode::Strict,
             ChangeSource::Human => self.human_validation_mode,
         };
-        if mode == ValidationMode::Strict && report.has_errors() {
+        if !is_brief_only && mode == ValidationMode::Strict && report.has_errors() {
             return Err(EngineError::ValidationFailed(report));
         }
 
@@ -402,7 +410,8 @@ impl PatchEngine {
             let before = analyze_plan_metrics(&self.document, &full_cfg);
             let after = analyze_plan_metrics(staged, &full_cfg);
             let mut report = validate_document(staged, &full_cfg);
-            let max_hallway_x100 = full_cfg.max_hallway_ratio_percent as u32 * 100;
+            let eff_cfg = effective_config_for_brief(staged, &full_cfg);
+            let max_hallway_x100 = eff_cfg.max_hallway_ratio_percent as u32 * 100;
 
             for diag in &mut report.diagnostics {
                 if diag.severity != Severity::Error || !diag.rule_id.starts_with("PLAN-") {

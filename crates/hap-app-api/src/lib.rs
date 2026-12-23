@@ -893,7 +893,7 @@ impl AppController {
             .sessions
             .get(session_id)
             .ok_or_else(|| AppError::NotFound(format!("ai session {session_id}")))?;
-        if is_session_running(&sess.ai) {
+        if is_session_running(&sess.ai) || sess.review_in_flight {
             return Err(AppError::AiBusy);
         }
         self.sessions.remove(session_id);
@@ -1227,6 +1227,9 @@ impl AppController {
                         .sessions
                         .get_mut(&target_sid)
                         .ok_or_else(|| AppError::NotFound(format!("ai session {target_sid}")))?;
+                    if sess.review_in_flight {
+                        return Err(AppError::AiBusy);
+                    }
                     sess.ai.approve_proposal(
                         &mut self.engine,
                         &run_id,
@@ -1258,6 +1261,9 @@ impl AppController {
                         .sessions
                         .get_mut(&target_sid)
                         .ok_or_else(|| AppError::NotFound(format!("ai session {target_sid}")))?;
+                    if sess.review_in_flight {
+                        return Err(AppError::AiBusy);
+                    }
                     sess.ai.reject_proposal(&run_id)?;
                 }
                 self.record_ai_outcome_update_in_session(&target_sid, &run_id, "rejected");
@@ -1734,33 +1740,46 @@ impl AppController {
         session_id: &str,
         outcome: DetachedReviewOutcome,
     ) -> Result<Vec<DomainEvent>, AppError> {
+        let current_rev = self.engine.document().revision;
         let Some(sess) = self.sessions.get_mut(session_id) else {
             return Ok(Vec::new());
         };
         sess.review_in_flight = false;
-        if outcome.replaced && !outcome.cancelled {
-            let _ = sess
-                .ai
-                .replace_pending_proposal(&outcome.original_run_id, outcome.final_proposal.clone());
-        }
+        let actually_replaced = if outcome.replaced
+            && !outcome.cancelled
+            && outcome.final_proposal.base_revision == current_rev
+        {
+            sess.ai
+                .replace_pending_proposal(&outcome.original_run_id, outcome.final_proposal.clone())
+        } else {
+            false
+        };
         let mut activities = outcome.activities;
         hap_model::clamp_ai_activities(&mut activities);
         sess.record.updated_at = now_timestamp_string();
+        let (outcome_label, message_text) = if outcome.cancelled {
+            ("review_cancelled", outcome.summary_message)
+        } else if actually_replaced {
+            ("review_revised", outcome.summary_message)
+        } else if outcome.replaced {
+            (
+                "review_kept",
+                "図面リビジョンまたは状態が変更されたためレビュー改善案を適用せず最良案を維持しました。"
+                    .to_string(),
+            )
+        } else {
+            ("review_kept", outcome.summary_message)
+        };
         sess.record.messages.push(AiChatMessageRecord {
             id: FloorId::new_v4().to_string(),
             role: "assistant".to_string(),
-            text: outcome.summary_message,
-            run_id: Some(outcome.final_proposal.run_id.clone()),
-            outcome: Some(
-                if outcome.cancelled {
-                    "review_cancelled"
-                } else if outcome.replaced {
-                    "review_revised"
-                } else {
-                    "review_kept"
-                }
-                .to_string(),
-            ),
+            text: message_text,
+            run_id: Some(if actually_replaced {
+                outcome.final_proposal.run_id.clone()
+            } else {
+                outcome.original_run_id.clone()
+            }),
+            outcome: Some(outcome_label.to_string()),
             diagnostics: Vec::new(),
             questions: Vec::new(),
             activities,

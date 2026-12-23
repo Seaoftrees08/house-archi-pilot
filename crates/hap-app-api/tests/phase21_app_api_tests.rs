@@ -355,6 +355,25 @@ async fn t21_review_preconditions_cancel_and_replace() {
         ),
         Err(AppError::AiBusy)
     ));
+    // review_in_flight 中は delete_ai_session / Approve / Reject もすべて AiBusy で拒否
+    assert!(matches!(
+        ctrl.delete_ai_session(&sid),
+        Err(AppError::AiBusy)
+    ));
+    assert!(matches!(
+        ctrl.dispatch_sync(UiCommand::ApproveAiProposal {
+            run_id: orig_pending.run_id.clone(),
+            idempotency_key: orig_pending.idempotency_key.clone(),
+            expected_base_revision: orig_pending.base_revision,
+        }),
+        Err(AppError::AiBusy)
+    ));
+    assert!(matches!(
+        ctrl.dispatch_sync(UiCommand::RejectAiProposal {
+            run_id: orig_pending.run_id.clone(),
+        }),
+        Err(AppError::AiBusy)
+    ));
     let _ = rev_cancel;
     let _ = rev_prep;
     ctrl.abort_ai_review_in_session(&sid);
@@ -521,6 +540,34 @@ async fn t21_review_preconditions_cancel_and_replace() {
         "r".to_string(),
     );
     assert!(matches!(stale_err, Err(AppError::ReviewPrecondition(_))));
+
+    // finish_ai_review_for_session でも base_revision != current_rev なら差し替えせず review_kept になる
+    let stale_outcome = hap_ai::DetachedReviewOutcome {
+        session_id: sid.clone(),
+        original_run_id: "orig-stale".to_string(),
+        final_proposal: hap_ai::PendingProposal {
+            run_id: "orig-stale-rev1".to_string(),
+            base_revision: ctrl.document().revision.saturating_sub(1),
+            batch: PatchBatch {
+                idempotency_key: "stale-idem".to_string(),
+                source: ChangeSource::AiProposal,
+                description: "stale".to_string(),
+                operations: vec![],
+            },
+            rationale: "stale".to_string(),
+            report: hap_app_api::ValidationReport::default(),
+        },
+        replaced: true,
+        cancelled: false,
+        review_report: None,
+        token_usage: TokenUsage::default(),
+        activities: vec![],
+        summary_message: "採用".to_string(),
+    };
+    ctrl.finish_ai_review_for_session(&sid, stale_outcome)
+        .unwrap();
+    let last_msg = ctrl.view_model().ai_chat_history.last().cloned().unwrap();
+    assert_eq!(last_msg.outcome.as_deref(), Some("review_kept"));
 
     let _ = (
         DesignPrincipleAxis::PassiveSite,

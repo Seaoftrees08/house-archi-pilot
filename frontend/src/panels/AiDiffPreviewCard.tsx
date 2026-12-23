@@ -62,6 +62,17 @@ export function AiDiffPreviewCard({
   if (isBriefOnly) {
     const first = pending.operations[0];
     const proposed = first.op === "update_design_brief" ? first.brief : null;
+    const beforeMust = currentDesignBrief?.must_haves ?? [];
+    const afterMust = proposed?.must_haves ?? [];
+    const addedMust = afterMust.filter((x) => !beforeMust.includes(x));
+    const removedMust = beforeMust.filter((x) => !afterMust.includes(x));
+    const beforeAvoid = currentDesignBrief?.avoid_list ?? [];
+    const afterAvoid = proposed?.avoid_list ?? [];
+    const addedAvoid = afterAvoid.filter((x) => !beforeAvoid.includes(x));
+    const removedAvoid = beforeAvoid.filter((x) => !afterAvoid.includes(x));
+    const beforeTradeoff = currentDesignBrief?.tradeoff_summary ?? "";
+    const afterTradeoff = proposed?.tradeoff_summary ?? "";
+
     return (
       <div className="diff-card diff-card-brief" data-testid="ai-diff-preview-card">
         <div className="diff-card-header">
@@ -77,38 +88,59 @@ export function AiDiffPreviewCard({
                   変更前:{" "}
                   {currentDesignBrief
                     ? currentDesignBrief.priority_ranking
-                        .slice(0, 3)
-                        .map((a) => DESIGN_PRINCIPLE_LABELS[a])
+                        .map((a, i) => `${i + 1}.${DESIGN_PRINCIPLE_LABELS[a]}`)
                         .join(" > ")
                     : "未設定"}
                 </div>
                 <div className="diff-brief-after">
                   変更後:{" "}
                   {proposed.priority_ranking
-                    .slice(0, 3)
-                    .map((a) => DESIGN_PRINCIPLE_LABELS[a])
+                    .map((a, i) => `${i + 1}.${DESIGN_PRINCIPLE_LABELS[a]}`)
                     .join(" > ")}
                 </div>
               </div>
             </div>
-            {(proposed.must_haves.length > 0 ||
-              (currentDesignBrief?.must_haves.length ?? 0) > 0) && (
+            {(beforeMust.length > 0 || afterMust.length > 0) && (
               <div className="diff-brief-row">
                 <span className="diff-brief-label">必須要望:</span>
-                <span>{proposed.must_haves.join("、") || "なし"}</span>
+                <div>
+                  <div className="diff-brief-before">
+                    変更前: {beforeMust.join("、") || "なし"}
+                  </div>
+                  <div className="diff-brief-after">
+                    変更後: {afterMust.join("、") || "なし"}
+                    {addedMust.length > 0 && ` (+${addedMust.join("、")})`}
+                    {removedMust.length > 0 && ` (-${removedMust.join("、")})`}
+                  </div>
+                </div>
               </div>
             )}
-            {(proposed.avoid_list.length > 0 ||
-              (currentDesignBrief?.avoid_list.length ?? 0) > 0) && (
+            {(beforeAvoid.length > 0 || afterAvoid.length > 0) && (
               <div className="diff-brief-row">
                 <span className="diff-brief-label">回避事項:</span>
-                <span>{proposed.avoid_list.join("、") || "なし"}</span>
+                <div>
+                  <div className="diff-brief-before">
+                    変更前: {beforeAvoid.join("、") || "なし"}
+                  </div>
+                  <div className="diff-brief-after">
+                    変更後: {afterAvoid.join("、") || "なし"}
+                    {addedAvoid.length > 0 && ` (+${addedAvoid.join("、")})`}
+                    {removedAvoid.length > 0 && ` (-${removedAvoid.join("、")})`}
+                  </div>
+                </div>
               </div>
             )}
-            {proposed.tradeoff_summary && (
+            {(beforeTradeoff || afterTradeoff) && (
               <div className="diff-brief-row">
                 <span className="diff-brief-label">判断基準:</span>
-                <span>{proposed.tradeoff_summary}</span>
+                <div>
+                  <div className="diff-brief-before">
+                    変更前: {beforeTradeoff || "なし"}
+                  </div>
+                  <div className="diff-brief-after">
+                    変更後: {afterTradeoff || "なし"}
+                  </div>
+                </div>
               </div>
             )}
           </div>
@@ -119,7 +151,7 @@ export function AiDiffPreviewCard({
           <button
             type="button"
             className="btn-primary"
-            disabled={busy}
+            disabled={busy || reviewBusy}
             onClick={() =>
               onApprove(
                 pending.run_id,
@@ -133,7 +165,7 @@ export function AiDiffPreviewCard({
           <button
             type="button"
             className="btn-secondary"
-            disabled={busy}
+            disabled={busy || reviewBusy}
             onClick={() => onReject(pending.run_id)}
           >
             却下

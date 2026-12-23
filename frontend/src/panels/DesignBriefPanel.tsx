@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ALL_DESIGN_PRINCIPLE_AXES,
   DESIGN_PRINCIPLE_LABELS,
@@ -93,6 +93,16 @@ export function DesignBriefPanel({
   const [mustInput, setMustInput] = useState("");
   const [avoidInput, setAvoidInput] = useState("");
   const [tradeoffDraft, setTradeoffDraft] = useState<string | null>(null);
+
+  useEffect(() => {
+    setTradeoffDraft(null);
+  }, [brief.tradeoff_summary]);
+
+  useEffect(() => {
+    setMustInput("");
+    setAvoidInput("");
+    setTradeoffDraft(null);
+  }, [viewModel.properties.project_name]);
 
   const commitBrief = (next: DesignBrief, description: string) => {
     onApplyHumanPatch({

@@ -462,6 +462,13 @@ pub(crate) async fn run_auto_review_rounds(
         };
     let mut best_proposal = initial_proposal;
     let mut last_blueprint = ctx.last_blueprint.clone();
+    let mut all_secrets: Vec<String> = ctx.secrets.to_vec();
+    for s in &ctx.reviewer.secrets {
+        if !all_secrets.contains(s) {
+            all_secrets.push(s.clone());
+        }
+    }
+    let all_secrets = all_secrets.as_slice();
     let max_rounds = ctx.reviewer.max_rounds.clamp(1, 2);
 
     for round in 1..=max_rounds {
@@ -492,7 +499,7 @@ pub(crate) async fn run_auto_review_rounds(
             system_instruction: reviewer_system_instruction().to_string(),
             user_prompt: "以下の Rust 計測済み間取りレポートを客観レビューしてください。"
                 .to_string(),
-            context_json: sanitize_secrets(&report_text, ctx.secrets),
+            context_json: sanitize_secrets(&report_text, all_secrets),
             feedback_diagnostics: None,
             attempt: round - 1,
             conversation_history: Vec::new(),
@@ -531,7 +538,7 @@ pub(crate) async fn run_auto_review_rounds(
                     kind: AiActivityKind::Review,
                     status: AiActivityStatus::Failed,
                     summary: "レビュー AI 通信エラーのため最良案を維持".to_string(),
-                    detail: Some(sanitize_secrets(&err.to_string(), ctx.secrets)),
+                    detail: Some(sanitize_secrets(&err.to_string(), all_secrets)),
                     duration_ms: None,
                     badge: Some("最良案維持".to_string()),
                 });
@@ -577,7 +584,7 @@ pub(crate) async fn run_auto_review_rounds(
             },
             detail: Some(sanitize_secrets(
                 &format_review_detail(&review_report),
-                ctx.secrets,
+                all_secrets,
             )),
             duration_ms: None,
             badge: Some(match review_report.verdict {
@@ -616,8 +623,8 @@ pub(crate) async fn run_auto_review_rounds(
             model_name: ctx.designer_model_name.to_string(),
             system_instruction: crate::stage_pipeline_system_instruction().to_string(),
             user_prompt: ctx.user_prompt.to_string(),
-            context_json: sanitize_secrets(&stage3_ctx.to_string(), ctx.secrets),
-            feedback_diagnostics: Some(sanitize_secrets(&feedback, ctx.secrets)),
+            context_json: sanitize_secrets(&stage3_ctx.to_string(), all_secrets),
+            feedback_diagnostics: Some(sanitize_secrets(&feedback, all_secrets)),
             attempt: round,
             conversation_history: Vec::new(),
             thinking_effort: ctx.thinking_effort,
@@ -708,7 +715,7 @@ pub(crate) async fn run_auto_review_rounds(
                     summary: "レビュー改善案が検証未達／退行のため最良案を維持".to_string(),
                     detail: Some(sanitize_secrets(
                         &format!("修正 Blueprint が BlueprintFull 検証に失敗: {err}"),
-                        ctx.secrets,
+                        all_secrets,
                     )),
                     duration_ms: None,
                     badge: Some("最良案維持".to_string()),
@@ -729,7 +736,7 @@ pub(crate) async fn run_auto_review_rounds(
                         kind: AiActivityKind::Review,
                         status: AiActivityStatus::Completed,
                         summary: "レビュー改善案が検証未達／退行のため最良案を維持".to_string(),
-                        detail: Some(sanitize_secrets(&err, ctx.secrets)),
+                        detail: Some(sanitize_secrets(&err, all_secrets)),
                         duration_ms: None,
                         badge: Some("最良案維持".to_string()),
                     });
@@ -755,7 +762,7 @@ pub(crate) async fn run_auto_review_rounds(
 
         validation_reports.push(rev_rep.clone());
         let new_run_id = make_revised_run_id(&orig_run_id, round);
-        let safe_rat = sanitize_secrets(&rev_batch.description, ctx.secrets);
+        let safe_rat = sanitize_secrets(&rev_batch.description, all_secrets);
         emit_activity(AiActivityItem {
             id: format!("review-adopt-r{round}"),
             kind: AiActivityKind::Review,
@@ -1002,7 +1009,10 @@ pub async fn execute_detached_review_with_activities(
             review_report: Some(review_report.clone()),
             token_usage: usage,
             activities: recorder.finish(),
-            summary_message: format!("別 AI レビューで承認されました:\n{}", review_report.summary),
+            summary_message: format!(
+                "別 AI レビューで承認されました:\n{}",
+                sanitize_secrets(&review_report.summary, &input.secrets)
+            ),
         };
     }
 
@@ -1021,12 +1031,15 @@ pub async fn execute_detached_review_with_activities(
     }
 
     // 設計 AI へ修正パッチを依頼（IncrementalPatchOnly）し、元提案と合成後に BlueprintFull 検証＆非退行チェック
+    let (doc_ctx_str, _) = crate::build_sanitized_context(&best_doc, "", &input.secrets);
     let revise_req = LlmRequest {
         model_name: input.designer_model_name.clone(),
         system_instruction: crate::core_v2_system_instruction().to_string(),
-        user_prompt: "以下のレビュー指摘を反映し、提案中の間取りを改善する最小限の propose_layout_patch を返してください。"
-            .to_string(),
-        context_json: sanitize_secrets(&report_text, &input.secrets),
+        user_prompt: format!(
+            "以下のレビュー指摘を反映し、提案中の間取りを改善する最小限の propose_layout_patch を返してください。\n\n{}",
+            sanitize_secrets(&report_text, &input.secrets)
+        ),
+        context_json: doc_ctx_str,
         feedback_diagnostics: Some(safe_detail),
         attempt: 1,
         conversation_history: Vec::new(),
@@ -1105,43 +1118,83 @@ pub async fn execute_detached_review_with_activities(
             }
         })
         .unwrap_or("");
-    let patch_args: ProposeLayoutPatchArgs =
-        match serde_json::from_str(strip_markdown_json_fence(raw_patch)) {
-            Ok(p) => p,
-            Err(err) => {
-                let safe_err = sanitize_secrets(&err.to_string(), &input.secrets);
-                let keep_id = recorder.next_id("review-keep");
-                recorder.emit(AiActivityItem {
-                    id: keep_id,
-                    kind: AiActivityKind::Review,
-                    status: AiActivityStatus::Completed,
-                    summary: "レビュー改善案が検証未達／退行のため最良案を維持".to_string(),
-                    detail: Some(safe_err),
-                    duration_ms: None,
-                    badge: Some("最良案維持".to_string()),
-                });
-                return DetachedReviewOutcome {
-                    session_id: input.session_id.clone(),
-                    original_run_id: orig_run_id,
-                    final_proposal: orig,
-                    replaced: false,
-                    cancelled: false,
-                    review_report: Some(review_report),
-                    token_usage: usage,
-                    activities: recorder.finish(),
-                    summary_message: "修正パッチの JSON が不正だったため最良案を維持しました。"
-                        .to_string(),
-                };
-            }
-        };
+    let prefilled_patch =
+        crate::prefill_missing_patch_defaults(strip_markdown_json_fence(raw_patch), &best_doc);
+    let mut patch_args: ProposeLayoutPatchArgs = match serde_json::from_str(&prefilled_patch) {
+        Ok(p) => p,
+        Err(err) => {
+            let safe_err = sanitize_secrets(&err.to_string(), &input.secrets);
+            let keep_id = recorder.next_id("review-keep");
+            recorder.emit(AiActivityItem {
+                id: keep_id,
+                kind: AiActivityKind::Review,
+                status: AiActivityStatus::Completed,
+                summary: "レビュー改善案が検証未達／退行のため最良案を維持".to_string(),
+                detail: Some(safe_err),
+                duration_ms: None,
+                badge: Some("最良案維持".to_string()),
+            });
+            return DetachedReviewOutcome {
+                session_id: input.session_id.clone(),
+                original_run_id: orig_run_id,
+                final_proposal: orig,
+                replaced: false,
+                cancelled: false,
+                review_report: Some(review_report),
+                token_usage: usage,
+                activities: recorder.finish(),
+                summary_message: "修正パッチの JSON が不正だったため最良案を維持しました。"
+                    .to_string(),
+            };
+        }
+    };
 
-    // 元提案バッチに改善パッチを合成し、新規 idempotency_key で BlueprintFull 検証
+    // 手動レビュー修正パッチへの SetLock / UpdateDesignBrief 混入を拒否
+    if patch_args.patches.iter().any(|op| {
+        matches!(
+            op,
+            PatchOp::SetLock { .. } | PatchOp::UpdateDesignBrief { .. }
+        )
+    }) {
+        let keep_id = recorder.next_id("review-keep");
+        recorder.emit(AiActivityItem {
+            id: keep_id,
+            kind: AiActivityKind::Review,
+            status: AiActivityStatus::Completed,
+            summary: "レビュー改善案が検証未達／退行のため最良案を維持".to_string(),
+            detail: Some(
+                "レビュー修正パッチに許可されない操作（set_lock / update_design_brief）が含まれたため破棄しました。"
+                    .to_string(),
+            ),
+            duration_ms: None,
+            badge: Some("最良案維持".to_string()),
+        });
+        return DetachedReviewOutcome {
+            session_id: input.session_id.clone(),
+            original_run_id: orig_run_id,
+            final_proposal: orig,
+            replaced: false,
+            cancelled: false,
+            review_report: Some(review_report),
+            token_usage: usage,
+            activities: recorder.finish(),
+            summary_message:
+                "レビュー修正パッチに許可されない操作が含まれたため最良案を維持しました。"
+                    .to_string(),
+        };
+    }
+
+    // 元提案バッチに改善パッチを安全順序ソートして合成し、新規 idempotency_key で BlueprintFull 検証
+    patch_args.patches.sort_by_key(crate::op_priority_bucket);
     let mut combined_ops: Vec<PatchOp> = orig.batch.operations.clone();
     combined_ops.extend(patch_args.patches);
     let combined_batch = PatchBatch {
         idempotency_key: Uuid::new_v4().to_string(),
         source: ChangeSource::AiProposal,
-        description: format!("{}（レビュー改善反映）", patch_args.rationale),
+        description: sanitize_secrets(
+            &format!("{}（レビュー改善反映）", patch_args.rationale),
+            &input.secrets,
+        ),
         operations: combined_ops,
     };
 

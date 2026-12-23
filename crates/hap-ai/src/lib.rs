@@ -1382,7 +1382,7 @@ fn build_existing_floors_grid_context(doc: &ProjectDocument) -> Vec<serde_json::
         .collect()
 }
 
-fn build_sanitized_context(
+pub(crate) fn build_sanitized_context(
     doc: &ProjectDocument,
     user_prompt: &str,
     secrets: &[String],
@@ -2717,7 +2717,7 @@ fn append_skipped_opening_diagnostics(
     }
 }
 
-fn op_priority_bucket(op: &PatchOp) -> u8 {
+pub(crate) fn op_priority_bucket(op: &PatchOp) -> u8 {
     match op {
         PatchOp::UpdateSite { .. }
         | PatchOp::UpdateBuildingMeta { .. }

@@ -8,7 +8,8 @@ pub use document::{ValidationConfig, ValidationProfile, validate_document};
 pub use plan_quality::{
     CirculationHopsSummary, FloorPlanMetrics, PlanMetrics, PlanQualityDeduction, PlanQualityScore,
     analyze_plan_metrics, compute_circulation_hops, compute_exterior_wall_support_ratio_percent,
-    effective_config_for_brief, score_floorplan_quality,
+    compute_exterior_wall_support_ratio_percent_with_tolerance, effective_config_for_brief,
+    score_floorplan_quality,
 };
 pub use site::{SiteValidationInput, validate_site_constraints};
 

@@ -351,6 +351,11 @@ async fn t21_04_manual_review_approve_fail_keep_and_adopt_and_secret_mask() {
     assert!(!out_ok.replaced);
     assert_eq!(out_ok.final_proposal.run_id, "run-orig");
     assert_eq!(out_ok.final_proposal.batch.idempotency_key, "orig-idem-key");
+    assert!(
+        !out_ok.summary_message.contains(secret),
+        "secret leaked in summary_message: {}",
+        out_ok.summary_message
+    );
     assert_eq!(idle_designer.call_count(), 0);
     // secret が Review アクティビティ詳細からマスクされている
     for a in &out_ok.activities {
@@ -496,6 +501,52 @@ async fn t21_04_manual_review_approve_fail_keep_and_adopt_and_secret_mask() {
         out_adopt.final_proposal.base_revision,
         proposal.base_revision
     );
+    // 手動レビュー修正フェーズの context_json に UUID/座標/locked_elements が含まれる
+    let designer_reqs = good_designer.recorded_requests();
+    assert_eq!(designer_reqs.len(), 1);
+    let ctx_val: serde_json::Value = serde_json::from_str(&designer_reqs[0].context_json).unwrap();
+    assert!(ctx_val.get("floors").is_some());
+    assert!(ctx_val.get("locked_elements").is_some());
+    assert!(
+        !out_adopt.final_proposal.batch.description.contains(secret),
+        "secret leaked in batch.description"
+    );
+
+    // 4. 手動レビュー修正パッチに set_lock が混入していた場合は拒否され最良案維持
+    let lock_designer = MockLlmProvider::new(
+        "mock-designer",
+        vec![Ok(LlmResponse {
+            raw_tool_json: String::new(),
+            token_usage: TokenUsage::default(),
+            assistant_message: None,
+            raw_questions_json: None,
+            tool_calls: vec![LlmToolCall {
+                name: "propose_layout_patch".to_string(),
+                arguments_json: serde_json::json!({
+                    "patches": [{
+                        "op": "set_lock",
+                        "target": { "kind": "site" },
+                        "locked": false
+                    }],
+                    "idempotency_key": "evil-lock",
+                    "rationale": "unlock site"
+                })
+                .to_string(),
+            }],
+            thinking_summary: None,
+        })],
+    );
+    let (_tx2, rx2) = tokio::sync::watch::channel(false);
+    let out_lock = execute_detached_review_with_activities(
+        &input,
+        &lock_designer,
+        &revise_reviewer(),
+        rx2,
+        None,
+    )
+    .await;
+    assert!(!out_lock.replaced);
+    assert_eq!(out_lock.final_proposal.run_id, "run-orig");
 }
 
 #[tokio::test]

@@ -4,9 +4,9 @@ use std::sync::{Arc, Mutex};
 
 use hap_app_api::ModuleGrid::Shaku910;
 use hap_app_api::{
-    AiCancelHandle, AiSettings, AppController, DomainEvent, EncryptedVaultCredentialStore,
-    ManagedCredentialStore, ModuleGrid, OsKeyringMasterKeyBackend, ProviderKind, SecretRef,
-    ThinkingEffort, UiCommand, UnavailableVaultCredentialStore, ViewModel,
+    AiActivityEvent, AiCancelHandle, AiSettings, AppController, DomainEvent,
+    EncryptedVaultCredentialStore, ManagedCredentialStore, ModuleGrid, OsKeyringMasterKeyBackend,
+    ProviderKind, SecretRef, ThinkingEffort, UiCommand, UnavailableVaultCredentialStore, ViewModel,
 };
 use tauri::{Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
@@ -254,8 +254,7 @@ pub async fn submit_ai_prompt(
     let _ = app.emit(DOMAIN_EVENT_CHANNEL, &DomainEvent::AiSessionsUpdated);
 
     // Stage 2: ロックを一切保持せずに非同期 LLM 通信 + 検証リトライを実行
-    let (activity_tx, mut activity_rx) =
-        tokio::sync::mpsc::unbounded_channel::<hap_app_api::AiActivityEvent>();
+    let (activity_tx, mut activity_rx) = tokio::sync::mpsc::unbounded_channel::<AiActivityEvent>();
     let app_for_activity = app.clone();
     let sid_for_activity = target_sid.clone();
     let activity_task = tokio::spawn(async move {
@@ -353,7 +352,7 @@ pub async fn request_ai_review(
     };
 
     // Stage 2: ロック外でレビュー AI 通信 & 修正・非退行検証
-    let (activity_tx, mut activity_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (activity_tx, mut activity_rx) = tokio::sync::mpsc::unbounded_channel::<AiActivityEvent>();
     let app_for_activity = app.clone();
     let sid_for_activity = session_id.clone();
     let activity_task = tokio::spawn(async move {

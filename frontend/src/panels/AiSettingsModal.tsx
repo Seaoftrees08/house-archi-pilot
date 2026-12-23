@@ -484,7 +484,7 @@ export function AiSettingsModal({
                   profiles: [...remaining, newProfile],
                   registered_secret_keys: nextRegisteredKeys,
                   max_retries: Math.min(2, Math.max(0, Math.round(maxRetries))),
-                  reviewer_enabled: reviewerEnabled,
+                  reviewer_enabled: reviewerProfileId.trim() ? reviewerEnabled : false,
                   reviewer_profile_id: reviewerProfileId.trim() || null,
                   reviewer_max_rounds: reviewerMaxRounds === 2 ? 2 : 1,
                 });
@@ -657,7 +657,13 @@ export function AiSettingsModal({
               <select
                 aria-label="レビュー用プロファイル"
                 value={reviewerProfileId}
-                onChange={(e) => setReviewerProfileId(e.target.value)}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setReviewerProfileId(next);
+                  if (!next.trim()) {
+                    setReviewerEnabled(false);
+                  }
+                }}
               >
                 <option value="">なし（未設定）</option>
                 {aiSettings.profiles.map((p) => (
@@ -671,7 +677,8 @@ export function AiSettingsModal({
               <input
                 type="checkbox"
                 aria-label="自動壁打ちレビューを有効化"
-                checked={reviewerEnabled}
+                checked={Boolean(reviewerProfileId.trim()) && reviewerEnabled}
+                disabled={!reviewerProfileId.trim()}
                 onChange={(e) => setReviewerEnabled(e.target.checked)}
               />
               自動壁打ちレビューを有効化（BlueprintFull 合格後に自動実行）
@@ -697,7 +704,7 @@ export function AiSettingsModal({
                 try {
                   await onUpdateSettings({
                     ...aiSettings,
-                    reviewer_enabled: reviewerEnabled,
+                    reviewer_enabled: reviewerProfileId.trim() ? reviewerEnabled : false,
                     reviewer_profile_id: reviewerProfileId.trim() || null,
                     reviewer_max_rounds: reviewerMaxRounds === 2 ? 2 : 1,
                   });
