@@ -1,5 +1,5 @@
 use hap_model::{ProjectDocument, RoomKind};
-use hap_validator::ValidationConfig;
+use hap_validator::{ValidationConfig, effective_config_for_brief};
 use hap_validator::geometry::{abs_double_area, is_valid_simple_polygon, signed_double_area};
 use serde::{Deserialize, Serialize};
 
@@ -296,6 +296,8 @@ pub fn calculate_area_budget(
     args: &CalculateAreaBudgetArgs,
     config: &ValidationConfig,
 ) -> Result<AreaBudgetReport, String> {
+    let effective_cfg = effective_config_for_brief(doc, config);
+    let config = &effective_cfg;
     if !(1..=3).contains(&args.target_floors) {
         return Err(format!(
             "target_floors must be 1..=3, got {}",
@@ -381,7 +383,8 @@ pub fn calculate_area_budget(
         }
 
         let stair_cells = stair_cells_base;
-        let min_rec_storage = ((req_cells as f64) * 0.12).ceil() as usize;
+        let rec_storage_ratio = config.min_storage_ratio_percent.max(12) as f64 / 100.0;
+        let min_rec_storage = ((req_cells as f64) * rec_storage_ratio).ceil() as usize;
         let recommended_storage_cells = min_rec_storage.saturating_sub(storage_cells);
         let core_cells = req_cells + stair_cells + recommended_storage_cells;
         let max_hall_pct = config.max_hallway_ratio_percent.max(10) as f64;

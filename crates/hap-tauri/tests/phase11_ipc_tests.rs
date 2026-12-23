@@ -65,6 +65,7 @@ fn t_t04_ipc_dtos_roundtrip_and_reject_unknown_fields() {
             }],
             registered_secret_keys: vec!["local_k".to_string()],
             max_retries: 2,
+            ..AiSettings::default()
         },
         configured_secret_keys: vec!["local_k".to_string()],
         vault_status: VaultStatusMode::OsMasterKey,

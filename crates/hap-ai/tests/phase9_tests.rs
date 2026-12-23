@@ -505,6 +505,7 @@ fn t_p05_ai_settings_persistence_validation_and_no_plaintext_secrets() {
         ],
         registered_secret_keys: vec!["openai_key".to_string()],
         max_retries: 2,
+        ..AiSettings::default()
     };
 
     save_ai_settings(&settings_path, &settings).unwrap();
