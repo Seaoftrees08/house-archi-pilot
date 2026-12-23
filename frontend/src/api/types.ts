@@ -350,7 +350,7 @@ export type UiCommand =
       idempotency_key: string;
       expected_base_revision: number;
     }
-  | { command: "reject_ai_proposal"; run_id: string }
+  | { command: "reject_ai_proposal"; run_id: string; reason?: string | null }
   | { command: "trigger_heavy_calculation"; kind: CalculationKind };
 
 export interface RoomViewDto {
@@ -524,12 +524,40 @@ export interface EstimateViewModel {
   summary: EstimateSummary | null;
 }
 
+export interface RoomAreaDeltaDto {
+  floor_name: string;
+  room_name: string;
+  before_tatami: number | null;
+  after_tatami: number | null;
+  delta_tatami: number;
+}
+
+export interface RequirementCheckItem {
+  requirement: string;
+  verified_by_rust: boolean;
+  satisfied: boolean | null;
+  evidence: string;
+}
+
+export interface DiffSummaryDto {
+  room_area_changes: RoomAreaDeltaDto[];
+  total_tsubo_before: number;
+  total_tsubo_after: number;
+  score_before: number | null;
+  score_after: number | null;
+  resolved_diagnostics_count: number;
+  new_diagnostics_count: number;
+  must_have_checks: RequirementCheckItem[];
+}
+
 export interface PendingAiDiffViewModel {
   run_id: string;
   base_revision: number;
   idempotency_key: string;
   rationale: string;
   operations: PatchOp[];
+  designer_profile_id?: string | null;
+  summary?: DiffSummaryDto | null;
 }
 
 export interface TokenUsage {

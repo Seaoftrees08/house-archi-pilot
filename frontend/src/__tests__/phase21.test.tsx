@@ -123,8 +123,9 @@ describe("Phase 1.5b: DesignBrief & Reviewer AI UI", () => {
     vm.ai_sessions[0].ai_state = { state: "idle" };
 
     const baseClient = createInMemoryMockClient(vm);
-    const requestAiReviewSpy = vi.fn(async (sid: string) =>
-      baseClient.requestAiReview!(sid),
+    const requestAiReviewSpy = vi.fn(
+      async (sid: string, revId?: string | null) =>
+        baseClient.requestAiReview!(sid, revId),
     );
     const dispatchSpy = vi.spyOn(baseClient, "dispatchCommand");
     const client: HapClient = {
@@ -138,9 +139,14 @@ describe("Phase 1.5b: DesignBrief & Reviewer AI UI", () => {
     });
     fireEvent.click(reviewBtn);
 
+    const startBtn = await screen.findByRole("button", {
+      name: "このモデルでレビュー開始",
+    });
+    fireEvent.click(startBtn);
+
     await waitFor(() => {
       expect(requestAiReviewSpy).toHaveBeenCalledTimes(1);
-      expect(requestAiReviewSpy).toHaveBeenCalledWith("default");
+      expect(requestAiReviewSpy).toHaveBeenCalledWith("default", "rev-profile");
     });
     expect(dispatchSpy).not.toHaveBeenCalled();
   });
@@ -277,10 +283,11 @@ describe("Phase 1.5b: DesignBrief & Reviewer AI UI", () => {
       />,
     );
 
+    fireEvent.click(screen.getByRole("tab", { name: "自動レビュー・詳細" }));
+    fireEvent.click(screen.getByLabelText("自動壁打ちレビューを有効化"));
     fireEvent.change(screen.getByLabelText("レビュー用プロファイル"), {
       target: { value: "p2" },
     });
-    fireEvent.click(screen.getByLabelText("自動壁打ちレビューを有効化"));
     fireEvent.change(screen.getByLabelText("最大ラウンド数"), {
       target: { value: "2" },
     });
@@ -296,13 +303,11 @@ describe("Phase 1.5b: DesignBrief & Reviewer AI UI", () => {
       );
     });
 
-    // プロファイルを「なし」に戻すと自動壁打ちレビューは false ＆ disabled になる
-    fireEvent.change(screen.getByLabelText("レビュー用プロファイル"), {
-      target: { value: "" },
-    });
-    const autoCheckbox = screen.getByLabelText("自動壁打ちレビューを有効化");
-    expect(autoCheckbox).toBeDisabled();
-    expect(autoCheckbox).not.toBeChecked();
+    // 自動レビューを OFF にするとモデル選択プルダウンは非表示になる
+    fireEvent.click(screen.getByLabelText("自動壁打ちレビューを有効化"));
+    expect(
+      screen.queryByLabelText("レビュー用プロファイル"),
+    ).not.toBeInTheDocument();
   });
 
   it("DesignBriefPanel は外部からの tradeoff_summary 更新でドラフトをリセットする", () => {

@@ -209,8 +209,12 @@ pub const ALL_DESIGN_PRINCIPLE_AXES: [DesignPrincipleAxis; 7] = [
     DesignPrincipleAxis::FutureFlexibility,
 ];
 
-/// `DesignBrief.must_haves` / `avoid_list` の最大件数。
-pub const MAX_DESIGN_BRIEF_ITEMS: usize = 12;
+/// `DesignBrief.must_haves` の最大件数。
+pub const MAX_DESIGN_BRIEF_MUST_HAVES: usize = 20;
+/// `DesignBrief.avoid_list` の最大件数。
+pub const MAX_DESIGN_BRIEF_AVOIDS: usize = 12;
+/// 後方互換エイリアス（旧共用定数）。
+pub const MAX_DESIGN_BRIEF_ITEMS: usize = MAX_DESIGN_BRIEF_AVOIDS;
 /// `DesignBrief.must_haves` / `avoid_list` 各要素の最大文字数。
 pub const MAX_DESIGN_BRIEF_ITEM_CHARS: usize = 80;
 /// `DesignBrief.tradeoff_summary` の最大文字数。
@@ -222,7 +226,7 @@ pub const MAX_DESIGN_BRIEF_TRADEOFF_CHARS: usize = 240;
 pub struct DesignBrief {
     /// 7 軸の重複なし全順序（先頭が最優先＝1 位、末尾が 7 位）。
     pub priority_ranking: Vec<DesignPrincipleAxis>,
-    /// 必須要望の簡潔なタグ・短文（最大 12 件・各 80 文字以内）。
+    /// 必須要望の簡潔なタグ・短文（最大 20 件・各 80 文字以内）。
     #[serde(default)]
     pub must_haves: Vec<String>,
     /// 避けたい事項の簡潔なタグ・短文（最大 12 件・各 80 文字以内）。

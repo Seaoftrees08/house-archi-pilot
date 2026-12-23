@@ -9,9 +9,10 @@ pub use hap_ai::{
     DetachedReviewInput, DetachedReviewOutcome, EncryptedVaultCredentialStore,
     FloorplanReviewReport, InMemoryCredentialStore, InMemoryVaultBackend, LegacyCredentialMigrator,
     LlmProvider, MAX_REVIEWER_MAX_ROUNDS, MIN_REVIEWER_MAX_ROUNDS, ManagedCredentialStore,
-    MasterKeyBackend, OsKeyringCredentialStore, OsKeyringMasterKeyBackend, ProviderFactory,
-    ProviderKind, ProviderProfile, ReviewIssue, ReviewIssueSeverity, ReviewVerdict, ReviewerConfig,
-    SecretRef, ThinkingEffort, UnavailableVaultCredentialStore, VaultKdfMode, VaultStatusMode,
+    MasterKeyBackend, OsKeyringCredentialStore, OsKeyringMasterKeyBackend, PendingProposal,
+    ProviderFactory, ProviderKind, ProviderProfile, RequirementCheckItem, ReviewIssue,
+    ReviewIssueSeverity, ReviewVerdict, ReviewerConfig, SecretRef, ThinkingEffort,
+    UnavailableVaultCredentialStore, VaultKdfMode, VaultStatusMode, evaluate_must_have_checks,
     fetch_provider_models, load_ai_settings, save_ai_settings, validate_cli_command,
     validate_local_endpoint,
 };
@@ -41,6 +42,19 @@ pub use hap_validator::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::watch;
+
+fn room_polygon_area_m2(poly: &[Point2]) -> f64 {
+    if poly.len() < 3 {
+        return 0.0;
+    }
+    let mut sum: i128 = 0;
+    for i in 0..poly.len() {
+        let a = poly[i];
+        let b = poly[(i + 1) % poly.len()];
+        sum += a.x.0 as i128 * b.y.0 as i128 - b.x.0 as i128 * a.y.0 as i128;
+    }
+    sum.unsigned_abs() as f64 / 2_000_000.0
+}
 
 /// Milestone 3 向け重量計算種別（予約枠）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,6 +183,8 @@ pub enum UiCommand {
     },
     RejectAiProposal {
         run_id: String,
+        #[serde(default)]
+        reason: Option<String>,
     },
     TriggerHeavyCalculation {
         kind: CalculationKind,
@@ -354,6 +370,31 @@ pub struct EstimateViewModel {
     pub summary: Option<EstimateSummary>,
 }
 
+/// 提案前後での各室面積変化 DTO。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoomAreaDeltaDto {
+    pub floor_name: String,
+    pub room_name: String,
+    pub before_tatami: Option<f64>,
+    pub after_tatami: Option<f64>,
+    pub delta_tatami: f64,
+}
+
+/// 承認待ち AI 提案の意味のある差分要約 DTO（Slice A）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiffSummaryDto {
+    pub room_area_changes: Vec<RoomAreaDeltaDto>,
+    pub total_tsubo_before: f64,
+    pub total_tsubo_after: f64,
+    pub score_before: Option<u8>,
+    pub score_after: Option<u8>,
+    pub resolved_diagnostics_count: usize,
+    pub new_diagnostics_count: usize,
+    pub must_have_checks: Vec<RequirementCheckItem>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PendingAiDiffViewModel {
@@ -362,6 +403,10 @@ pub struct PendingAiDiffViewModel {
     pub idempotency_key: String,
     pub rationale: String,
     pub operations: Vec<PatchOp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub designer_profile_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<DiffSummaryDto>,
 }
 
 /// 個別 AI チャットセッションの ViewModel サマリ（Read-Only）。
@@ -520,6 +565,14 @@ impl PreparedAiExecution {
     pub fn run_id(&self) -> &str {
         &self.input.run_id
     }
+
+    pub fn selected_element_context(&self) -> Option<&serde_json::Value> {
+        self.input.selected_element_context.as_ref()
+    }
+
+    pub fn last_rejection_feedback(&self) -> Option<&str> {
+        self.input.last_rejection_feedback.as_deref()
+    }
 }
 
 /// ロック外で別 AI レビューを実行するための準備済みコンテキスト。
@@ -545,6 +598,7 @@ struct AiSessionRuntime {
     record: AiSessionRecord,
     ai: AiOrchestrator,
     review_in_flight: bool,
+    last_rejection_reason: Option<String>,
 }
 
 const DEFAULT_SESSION_ID: &str = "default";
@@ -581,6 +635,7 @@ fn build_session_pool_from_doc(
                 record: rec,
                 ai,
                 review_in_flight: false,
+                last_rejection_reason: None,
             },
         );
         order.push(id.clone());
@@ -600,6 +655,7 @@ fn build_session_pool_from_doc(
                 record: rec.clone(),
                 ai,
                 review_in_flight: false,
+                last_rejection_reason: None,
             },
         );
         order.push(id);
@@ -856,6 +912,7 @@ impl AppController {
                 },
                 ai,
                 review_in_flight: false,
+                last_rejection_reason: None,
             },
         );
         self.session_order.push(session_id.clone());
@@ -910,6 +967,7 @@ impl AppController {
                     record: rec,
                     ai,
                     review_in_flight: false,
+                    last_rejection_reason: None,
                 },
             );
         } else if self.active_session_id == session_id {
@@ -1252,10 +1310,15 @@ impl AppController {
                 });
                 self.sync_live_scene_if_configured(&mut events)?;
             }
-            UiCommand::RejectAiProposal { run_id } => {
+            UiCommand::RejectAiProposal { run_id, reason } => {
                 let target_sid = self
                     .find_session_id_by_run_id(&run_id)
                     .unwrap_or_else(|| self.active_session_id.clone());
+                let trimmed_reason = reason
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
                 {
                     let sess = self
                         .sessions
@@ -1265,8 +1328,25 @@ impl AppController {
                         return Err(AppError::AiBusy);
                     }
                     sess.ai.reject_proposal(&run_id)?;
+                    sess.last_rejection_reason = trimmed_reason.clone();
                 }
                 self.record_ai_outcome_update_in_session(&target_sid, &run_id, "rejected");
+                if let Some(ref r) = trimmed_reason
+                    && let Some(sess) = self.sessions.get_mut(&target_sid)
+                {
+                    sess.record.messages.push(AiChatMessageRecord {
+                        id: FloorId::new_v4().to_string(),
+                        role: "user".to_string(),
+                        text: format!("（提案却下理由: {r}）"),
+                        run_id: Some(run_id),
+                        outcome: None,
+                        diagnostics: Vec::new(),
+                        questions: Vec::new(),
+                        activities: Vec::new(),
+                        timestamp: now_timestamp_string(),
+                    });
+                    sess.record.updated_at = now_timestamp_string();
+                }
                 events.push(DomainEvent::AiStateChanged {
                     session_id: Some(target_sid),
                     state_name: "rejected".to_string(),
@@ -1310,6 +1390,23 @@ impl AppController {
         profile_id: Option<String>,
         thinking_effort: Option<ThinkingEffort>,
     ) -> Result<(PreparedAiExecution, AiCancelHandle), AppError> {
+        self.begin_ai_prompt_for_session_with_options(
+            session_id,
+            prompt,
+            profile_id,
+            thinking_effort,
+            true,
+        )
+    }
+
+    pub fn begin_ai_prompt_for_session_with_options(
+        &mut self,
+        session_id: &str,
+        prompt: String,
+        profile_id: Option<String>,
+        thinking_effort: Option<ThinkingEffort>,
+        include_selection: bool,
+    ) -> Result<(PreparedAiExecution, AiCancelHandle), AppError> {
         let sess_profile = self
             .sessions
             .get(session_id)
@@ -1346,13 +1443,18 @@ impl AppController {
             sess.record.thinking_effort = effort;
         }
         let provider = ProviderFactory::build(&profile, self.credential_store.clone())?;
-        self.begin_ai_prompt_for_session_with_provider(
+        let (mut prepared, handle) = self.begin_ai_prompt_for_session_with_provider(
             session_id,
             prompt,
             provider,
             profile.model_name,
             effort,
-        )
+        )?;
+        prepared.input.designer_profile_id = Some(effective_profile_id);
+        if include_selection {
+            prepared.input.selected_element_context = self.build_selected_element_context();
+        }
+        Ok((prepared, handle))
     }
 
     /// テストおよび明示プロバイダ指定用の Stage 1 準備メソッド。
@@ -1441,6 +1543,12 @@ impl AppController {
             thinking_effort,
         );
         input.reviewer = auto_reviewer;
+        input.designer_profile_id = sess
+            .record
+            .profile_id
+            .clone()
+            .or_else(|| self.ai_settings.active_profile_id.clone());
+        input.last_rejection_feedback = sess.last_rejection_reason.take();
         if sess.record.messages.is_empty()
             && (sess.record.title == DEFAULT_SESSION_TITLE
                 || sess.record.title.starts_with("チャット "))
@@ -1562,16 +1670,31 @@ impl AppController {
         ])
     }
 
-    /// 手動トリガーの別 AI レビュー Stage 1 準備（4 条件の実行前提ガードを厳格検証）。
+    /// 手動トリガーの別 AI レビュー Stage 1 準備（任意モデル指定対応・後方互換）。
     pub fn begin_ai_review(
         &mut self,
         session_id: &str,
     ) -> Result<(PreparedAiReviewExecution, AiCancelHandle), AppError> {
-        let rev_profile_id = self
-            .ai_settings
-            .reviewer_profile_id
-            .clone()
-            .filter(|id| !id.trim().is_empty())
+        self.prepare_detached_ai_review(session_id, None)
+    }
+
+    /// 手動トリガーの別 AI レビュー Stage 1 準備（`reviewer_profile_id` 任意上書き対応）。
+    pub fn prepare_detached_ai_review(
+        &mut self,
+        session_id: &str,
+        reviewer_profile_id: Option<&str>,
+    ) -> Result<(PreparedAiReviewExecution, AiCancelHandle), AppError> {
+        let override_id = reviewer_profile_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+        let rev_profile_id = override_id
+            .map(ToString::to_string)
+            .or_else(|| {
+                self.ai_settings
+                    .reviewer_profile_id
+                    .clone()
+                    .filter(|id| !id.trim().is_empty())
+            })
             .ok_or_else(|| {
                 AppError::ReviewPrecondition(
                     "レビュー AI プロファイルが設定されていません。".to_string(),
@@ -1588,14 +1711,19 @@ impl AppController {
                     "指定されたレビュー AI プロファイル '{rev_profile_id}' が見つかりません。"
                 ))
             })?;
-        let sess_profile = self
-            .sessions
-            .get(session_id)
-            .ok_or_else(|| AppError::NotFound(format!("ai session {session_id}")))?
-            .record
-            .profile_id
-            .clone();
-        let designer_profile_id = sess_profile
+        let (sess_profile, pending_designer_profile) = {
+            let sess = self
+                .sessions
+                .get(session_id)
+                .ok_or_else(|| AppError::NotFound(format!("ai session {session_id}")))?;
+            let pd = match sess.ai.state() {
+                AiWorkflowState::WaitingForApproval(p) => p.designer_profile_id.clone(),
+                _ => None,
+            };
+            (sess.record.profile_id.clone(), pd)
+        };
+        let designer_profile_id = pending_designer_profile
+            .or(sess_profile)
             .or_else(|| self.ai_settings.active_profile_id.clone())
             .ok_or(AppError::NoActiveAiProfile)?;
         let designer_profile = self
@@ -1609,16 +1737,17 @@ impl AppController {
             ProviderFactory::build(&designer_profile, self.credential_store.clone())?;
         let reviewer_provider =
             ProviderFactory::build(&rev_profile, self.credential_store.clone())?;
-        self.begin_ai_review_with_providers(
+        self.prepare_detached_ai_review_with_providers(
             session_id,
             designer_provider,
             designer_profile.model_name,
             reviewer_provider,
             rev_profile.model_name,
+            Some(&rev_profile_id),
         )
     }
 
-    /// テストおよび明示プロバイダ指定用の手動レビュー Stage 1 準備メソッド。
+    /// テストおよび明示プロバイダ指定用の手動レビュー Stage 1 準備メソッド（既存互換 5 引数）。
     pub fn begin_ai_review_with_providers(
         &mut self,
         session_id: &str,
@@ -1627,11 +1756,34 @@ impl AppController {
         reviewer_provider: Arc<dyn LlmProvider>,
         reviewer_model_name: String,
     ) -> Result<(PreparedAiReviewExecution, AiCancelHandle), AppError> {
-        let rev_pid = self
-            .ai_settings
-            .reviewer_profile_id
-            .as_deref()
-            .filter(|id| !id.trim().is_empty())
+        self.prepare_detached_ai_review_with_providers(
+            session_id,
+            designer_provider,
+            designer_model_name,
+            reviewer_provider,
+            reviewer_model_name,
+            None,
+        )
+    }
+
+    fn prepare_detached_ai_review_with_providers(
+        &mut self,
+        session_id: &str,
+        designer_provider: Arc<dyn LlmProvider>,
+        designer_model_name: String,
+        reviewer_provider: Arc<dyn LlmProvider>,
+        reviewer_model_name: String,
+        override_reviewer_profile_id: Option<&str>,
+    ) -> Result<(PreparedAiReviewExecution, AiCancelHandle), AppError> {
+        let rev_pid = override_reviewer_profile_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .or_else(|| {
+                self.ai_settings
+                    .reviewer_profile_id
+                    .as_deref()
+                    .filter(|id| !id.trim().is_empty())
+            })
             .ok_or_else(|| {
                 AppError::ReviewPrecondition(
                     "レビュー AI プロファイルが設定されていません。".to_string(),
@@ -1958,6 +2110,8 @@ impl AppController {
                 idempotency_key: p.batch.idempotency_key.clone(),
                 rationale: p.rationale.clone(),
                 operations: p.batch.operations.clone(),
+                designer_profile_id: p.designer_profile_id.clone(),
+                summary: self.build_diff_summary(p),
             }),
             _ => None,
         };
@@ -1974,6 +2128,8 @@ impl AppController {
                         idempotency_key: p.batch.idempotency_key.clone(),
                         rationale: p.rationale.clone(),
                         operations: p.batch.operations.clone(),
+                        designer_profile_id: p.designer_profile_id.clone(),
+                        summary: self.build_diff_summary(p),
                     }),
                     _ => None,
                 };
@@ -2241,6 +2397,325 @@ impl AppController {
                     })
             }),
         }
+    }
+
+    fn build_selected_element_context(&self) -> Option<serde_json::Value> {
+        let doc = self.engine.document();
+        let sel = self.resolve_selected_properties(doc)?;
+        match sel {
+            SelectedElementProperties::Room { floor_id, room, .. } => {
+                let floor_name = doc
+                    .building
+                    .floors
+                    .iter()
+                    .find(|f| f.id == floor_id)
+                    .map(|f| f.name.as_str())
+                    .unwrap_or("?");
+                let area_m2 = room_polygon_area_m2(&room.polygon);
+                let tatami = area_m2 / 1.6562;
+                Some(serde_json::json!({
+                    "kind": "room",
+                    "id": room.id,
+                    "floor_id": floor_id,
+                    "floor_name": floor_name,
+                    "name": room.name,
+                    "room_kind": room.kind,
+                    "tatami": ((tatami * 10.0).round() / 10.0),
+                }))
+            }
+            SelectedElementProperties::Wall { floor_id, wall, .. } => {
+                let floor_name = doc
+                    .building
+                    .floors
+                    .iter()
+                    .find(|f| f.id == floor_id)
+                    .map(|f| f.name.as_str())
+                    .unwrap_or("?");
+                let len_mm = (((wall.end.x.0 - wall.start.x.0) as f64)
+                    .hypot((wall.end.y.0 - wall.start.y.0) as f64))
+                .round() as i64;
+                Some(serde_json::json!({
+                    "kind": "wall",
+                    "id": wall.id,
+                    "floor_id": floor_id,
+                    "floor_name": floor_name,
+                    "length_mm": len_mm,
+                    "is_load_bearing": wall.is_load_bearing,
+                }))
+            }
+            SelectedElementProperties::Opening {
+                floor_id, opening, ..
+            } => {
+                let floor_name = doc
+                    .building
+                    .floors
+                    .iter()
+                    .find(|f| f.id == floor_id)
+                    .map(|f| f.name.as_str())
+                    .unwrap_or("?");
+                Some(serde_json::json!({
+                    "kind": "opening",
+                    "id": opening.id,
+                    "floor_id": floor_id,
+                    "floor_name": floor_name,
+                    "opening_kind": opening.kind,
+                    "width_mm": opening.width.0,
+                }))
+            }
+            SelectedElementProperties::Stair {
+                floor_id, stair, ..
+            } => {
+                let floor_name = doc
+                    .building
+                    .floors
+                    .iter()
+                    .find(|f| f.id == floor_id)
+                    .map(|f| f.name.as_str())
+                    .unwrap_or("?");
+                Some(serde_json::json!({
+                    "kind": "stair",
+                    "id": stair.id,
+                    "floor_id": floor_id,
+                    "floor_name": floor_name,
+                    "stair_kind": stair.kind,
+                }))
+            }
+            SelectedElementProperties::Column {
+                floor_id, column, ..
+            } => {
+                let floor_name = doc
+                    .building
+                    .floors
+                    .iter()
+                    .find(|f| f.id == floor_id)
+                    .map(|f| f.name.as_str())
+                    .unwrap_or("?");
+                Some(serde_json::json!({
+                    "kind": "column",
+                    "id": column.id,
+                    "floor_id": floor_id,
+                    "floor_name": floor_name,
+                    "column_kind": column.kind,
+                }))
+            }
+            SelectedElementProperties::Floor {
+                floor_id,
+                floor_index,
+                name,
+                ..
+            } => Some(serde_json::json!({
+                "kind": "floor",
+                "id": floor_id,
+                "floor_index": floor_index,
+                "name": name,
+            })),
+            SelectedElementProperties::Site { .. } => Some(serde_json::json!({ "kind": "site" })),
+            SelectedElementProperties::Roof { .. } => Some(serde_json::json!({ "kind": "roof" })),
+        }
+    }
+
+    fn build_diff_summary(&self, pending: &PendingProposal) -> Option<DiffSummaryDto> {
+        let is_brief_only = pending.batch.operations.is_empty()
+            || pending
+                .batch
+                .operations
+                .iter()
+                .all(|op| matches!(op, PatchOp::UpdateDesignBrief { .. }));
+        if is_brief_only {
+            return None;
+        }
+        let before_doc = self.engine.document();
+        let mut staged = self.engine.clone();
+        let mut apply_res_opt = None;
+        for profile in [
+            ValidationProfile::BlueprintFull,
+            ValidationProfile::IncrementalPatch,
+            ValidationProfile::CoreGeometryOnly,
+        ] {
+            let mut candidate = self.engine.clone();
+            if let Ok(res) = candidate.apply_with_profile(&pending.batch, profile) {
+                staged = candidate;
+                apply_res_opt = Some((profile, res));
+                break;
+            }
+        }
+        let (used_profile, apply_res) = apply_res_opt?;
+        let after_doc = staged.document();
+
+        #[derive(Clone)]
+        struct RoomAreaEntry {
+            id: RoomId,
+            floor_name: String,
+            room_name: String,
+            kind: RoomKind,
+            tatami: f64,
+        }
+
+        let collect_entries = |doc: &ProjectDocument| -> Vec<RoomAreaEntry> {
+            let mut entries = Vec::new();
+            for f in &doc.building.floors {
+                for r in &f.rooms {
+                    entries.push(RoomAreaEntry {
+                        id: r.id,
+                        floor_name: f.name.clone(),
+                        room_name: r.name.clone(),
+                        kind: r.kind,
+                        tatami: room_polygon_area_m2(&r.polygon) / 1.6562,
+                    });
+                }
+            }
+            entries
+        };
+
+        let before_entries = collect_entries(before_doc);
+        let after_entries = collect_entries(after_doc);
+        let mut before_used = vec![false; before_entries.len()];
+        let mut after_used = vec![false; after_entries.len()];
+
+        let round1 = |v: f64| (v * 10.0).round() / 10.0;
+        let mut room_area_changes = Vec::new();
+
+        // 第1段階: RoomId 一致でペアリング
+        for (ai, a) in after_entries.iter().enumerate() {
+            if let Some((bi, b)) = before_entries
+                .iter()
+                .enumerate()
+                .find(|(bi, b)| !before_used[*bi] && b.id == a.id)
+            {
+                before_used[bi] = true;
+                after_used[ai] = true;
+                let delta = a.tatami - b.tatami;
+                if delta.abs() >= 0.05 {
+                    room_area_changes.push(RoomAreaDeltaDto {
+                        floor_name: a.floor_name.clone(),
+                        room_name: a.room_name.clone(),
+                        before_tatami: Some(round1(b.tatami)),
+                        after_tatami: Some(round1(a.tatami)),
+                        delta_tatami: round1(delta),
+                    });
+                }
+            }
+        }
+
+        // 第2段階(a): Blueprint再コンパイル相当の UUID 採番し直し向けに (floor_name, room_name, kind) で 1対1 照合
+        for (ai, a) in after_entries.iter().enumerate() {
+            if after_used[ai] {
+                continue;
+            }
+            if let Some((bi, b)) = before_entries.iter().enumerate().find(|(bi, b)| {
+                !before_used[*bi]
+                    && b.floor_name == a.floor_name
+                    && b.room_name == a.room_name
+                    && b.kind == a.kind
+            }) {
+                before_used[bi] = true;
+                after_used[ai] = true;
+                let delta = a.tatami - b.tatami;
+                if delta.abs() >= 0.05 {
+                    room_area_changes.push(RoomAreaDeltaDto {
+                        floor_name: a.floor_name.clone(),
+                        room_name: a.room_name.clone(),
+                        before_tatami: Some(round1(b.tatami)),
+                        after_tatami: Some(round1(a.tatami)),
+                        delta_tatami: round1(delta),
+                    });
+                }
+            }
+        }
+
+        // 第2段階(b): 残った未マッチ同士を (floor_name, room_name) で 1対1 照合
+        for (ai, a) in after_entries.iter().enumerate() {
+            if after_used[ai] {
+                continue;
+            }
+            if let Some((bi, b)) = before_entries.iter().enumerate().find(|(bi, b)| {
+                !before_used[*bi] && b.floor_name == a.floor_name && b.room_name == a.room_name
+            }) {
+                before_used[bi] = true;
+                after_used[ai] = true;
+                let delta = a.tatami - b.tatami;
+                if delta.abs() >= 0.05 {
+                    room_area_changes.push(RoomAreaDeltaDto {
+                        floor_name: a.floor_name.clone(),
+                        room_name: a.room_name.clone(),
+                        before_tatami: Some(round1(b.tatami)),
+                        after_tatami: Some(round1(a.tatami)),
+                        delta_tatami: round1(delta),
+                    });
+                }
+            }
+        }
+
+        // 未マッチの after は新規、before は削除
+        for (ai, a) in after_entries.iter().enumerate() {
+            if !after_used[ai] {
+                room_area_changes.push(RoomAreaDeltaDto {
+                    floor_name: a.floor_name.clone(),
+                    room_name: a.room_name.clone(),
+                    before_tatami: None,
+                    after_tatami: Some(round1(a.tatami)),
+                    delta_tatami: round1(a.tatami),
+                });
+            }
+        }
+        for (bi, b) in before_entries.iter().enumerate() {
+            if !before_used[bi] {
+                room_area_changes.push(RoomAreaDeltaDto {
+                    floor_name: b.floor_name.clone(),
+                    room_name: b.room_name.clone(),
+                    before_tatami: Some(round1(b.tatami)),
+                    after_tatami: None,
+                    delta_tatami: round1(-b.tatami),
+                });
+            }
+        }
+
+        let total_tsubo_before = self
+            .last_estimate
+            .as_ref()
+            .map(|e| e.tsubo)
+            .or_else(|| estimate_project(before_doc).ok().map(|e| e.tsubo))
+            .unwrap_or(0.0);
+        let total_tsubo_after = estimate_project(after_doc)
+            .ok()
+            .map(|e| e.tsubo)
+            .unwrap_or(total_tsubo_before);
+
+        // 変更前も同一 ValidationProfile で検証し、スコア・診断増減のプロファイル不一致を防ぐ
+        let same_cfg = ValidationConfig {
+            profile: used_profile,
+            ..self.engine.validation_config().clone()
+        };
+        let before_same_report = validate_document(before_doc, &same_cfg);
+        let score_before = Some(score_floorplan_quality(before_doc, &before_same_report).total);
+        let score_after = Some(score_floorplan_quality(after_doc, &apply_res.report).total);
+
+        let before_diag_keys: std::collections::BTreeSet<(String, String)> = before_same_report
+            .diagnostics
+            .iter()
+            .map(|d| (d.rule_id.clone(), d.message.clone()))
+            .collect();
+        let after_diag_keys: std::collections::BTreeSet<(String, String)> = apply_res
+            .report
+            .diagnostics
+            .iter()
+            .map(|d| (d.rule_id.clone(), d.message.clone()))
+            .collect();
+        let resolved_diagnostics_count = before_diag_keys.difference(&after_diag_keys).count();
+        let new_diagnostics_count = after_diag_keys.difference(&before_diag_keys).count();
+
+        let must_have_checks = evaluate_must_have_checks(after_doc);
+
+        Some(DiffSummaryDto {
+            room_area_changes,
+            total_tsubo_before: round1(total_tsubo_before),
+            total_tsubo_after: round1(total_tsubo_after),
+            score_before,
+            score_after,
+            resolved_diagnostics_count,
+            new_diagnostics_count,
+            must_have_checks,
+        })
     }
 
     fn normalize_active_floor_and_selection(&mut self) {

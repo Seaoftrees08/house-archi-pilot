@@ -1,4 +1,5 @@
 import type {
+  AiSettings,
   LockTarget,
   PatchBatch,
   ThinkingEffort,
@@ -18,6 +19,7 @@ interface RightSidebarProps {
     prompt: string,
     sessionId?: string,
     profileId?: string | null,
+    includeSelection?: boolean,
   ) => void;
   onCancelAiPrompt: (sessionId?: string) => void;
   onCreateSession?: () => void;
@@ -34,8 +36,12 @@ interface RightSidebarProps {
     idempotencyKey: string,
     expectedBaseRevision: number,
   ) => void;
-  onRejectProposal: (runId: string) => void;
-  onRequestAiReview?: (sessionId: string) => void;
+  onRejectProposal: (runId: string, reason?: string) => void;
+  onRequestAiReview?: (
+    sessionId: string,
+    reviewerProfileId?: string | null,
+  ) => void;
+  onUpdateAiSettings?: (settings: AiSettings) => Promise<void>;
   onApplyHumanPatch: (batch: PatchBatch) => void;
   onSetLock: (target: LockTarget, locked: boolean) => void;
   onOpenSettings: () => void;
@@ -59,6 +65,7 @@ export function RightSidebar({
   onApproveProposal,
   onRejectProposal,
   onRequestAiReview,
+  onUpdateAiSettings,
   onApplyHumanPatch,
   onSetLock,
   onOpenSettings,
@@ -120,6 +127,7 @@ export function RightSidebar({
             onApproveProposal={onApproveProposal}
             onRejectProposal={onRejectProposal}
             onRequestReview={onRequestAiReview}
+            onUpdateAiSettings={onUpdateAiSettings}
             onOpenSettings={onOpenSettings}
             thinkingEffort={thinkingEffort}
             onChangeThinkingEffort={onChangeThinkingEffort}
@@ -141,6 +149,7 @@ function onSubmitPromptSafe(
     prompt: string,
     sessionId?: string,
     profileId?: string | null,
+    includeSelection?: boolean,
   ) => void,
 ) {
   return fn;

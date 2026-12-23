@@ -23,8 +23,12 @@ export interface HapClient {
     thinkingEffort?: ThinkingEffort,
     sessionId?: string | null,
     profileId?: string | null,
+    includeSelection?: boolean,
   ): Promise<TauriDispatchResponse>;
-  requestAiReview?(sessionId: string): Promise<TauriDispatchResponse>;
+  requestAiReview?(
+    sessionId: string,
+    reviewerProfileId?: string | null,
+  ): Promise<TauriDispatchResponse>;
   cancelAiPrompt(sessionId?: string | null): Promise<boolean>;
   createAiSession?(
     title?: string | null,
@@ -66,16 +70,24 @@ export function createTauriClient(): HapClient {
     getViewModel: () => invoke<ViewModel>("get_view_model"),
     dispatchCommand: (command) =>
       invoke<TauriDispatchResponse>("dispatch_command", { command }),
-    submitAiPrompt: (prompt, thinkingEffort, sessionId = null, profileId = null) =>
+    submitAiPrompt: (
+      prompt,
+      thinkingEffort,
+      sessionId = null,
+      profileId = null,
+      includeSelection = true,
+    ) =>
       invoke<TauriDispatchResponse>("submit_ai_prompt", {
         session_id: sessionId,
         prompt,
         profile_id: profileId,
         thinking_effort: thinkingEffort ?? "medium",
+        include_selection: includeSelection,
       }),
-    requestAiReview: (sessionId) =>
+    requestAiReview: (sessionId, reviewerProfileId = null) =>
       invoke<TauriDispatchResponse>("request_ai_review", {
         session_id: sessionId,
+        reviewer_profile_id: reviewerProfileId,
       }),
     cancelAiPrompt: (sessionId = null) =>
       invoke<boolean>("cancel_ai_prompt", { session_id: sessionId }),
@@ -463,13 +475,23 @@ export function createInMemoryMockClient(initial?: ViewModel): HapClient {
       emit(ev);
       return { events: [ev], view_model: structuredClone(vm) };
     },
-    async requestAiReview(sessionId) {
+    async requestAiReview(sessionId, reviewerProfileId = null) {
       const target = vm.ai_sessions.find((s) => s.session_id === sessionId);
       if (!target || !target.pending_ai_diff) {
         throw new Error("承認待ちの提案がないためレビューを開始できません");
       }
-      if (!vm.ai_settings.reviewer_profile_id) {
+      const effectiveRevId =
+        reviewerProfileId ?? vm.ai_settings.reviewer_profile_id;
+      if (!effectiveRevId) {
         throw new Error("レビュー AI プロファイルが設定されていません");
+      }
+      if (
+        reviewerProfileId &&
+        !vm.ai_settings.profiles.some((p) => p.id === reviewerProfileId)
+      ) {
+        throw new Error(
+          `指定されたレビュー AI プロファイル '${reviewerProfileId}' が見つかりません`,
+        );
       }
       target.messages.push({
         id: crypto.randomUUID(),

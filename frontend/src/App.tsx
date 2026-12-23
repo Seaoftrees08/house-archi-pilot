@@ -194,6 +194,7 @@ export function App({ client: providedClient }: AppProps) {
       prompt: string,
       sessionId?: string,
       profileId?: string | null,
+      includeSelection?: boolean,
     ) => {
       const targetSid =
         sessionId ?? viewModel?.active_session_id ?? "default";
@@ -204,12 +205,15 @@ export function App({ client: providedClient }: AppProps) {
       try {
         const currentActiveSid = viewModel?.active_session_id ?? "default";
         const resp =
-          targetSid !== currentActiveSid || profileId
+          targetSid !== currentActiveSid ||
+          profileId ||
+          includeSelection !== undefined
             ? await client.submitAiPrompt(
                 prompt,
                 thinkingEffort,
                 targetSid,
                 profileId ?? null,
+                includeSelection ?? true,
               )
             : await client.submitAiPrompt(prompt, thinkingEffort);
         applyLatestViewModel(resp.view_model, seq);
@@ -252,14 +256,17 @@ export function App({ client: providedClient }: AppProps) {
   );
 
   const handleRequestAiReview = useCallback(
-    async (sessionId: string) => {
+    async (sessionId: string, reviewerProfileId?: string | null) => {
       if (!client.requestAiReview) return;
       const seq = ++vmSeqRef.current;
       clearAiActivities(sessionId);
       setRunningSessionIds((prev) => ({ ...prev, [sessionId]: true }));
       setAiError(null);
       try {
-        const resp = await client.requestAiReview(sessionId);
+        const resp = await client.requestAiReview(
+          sessionId,
+          reviewerProfileId ?? null,
+        );
         applyLatestViewModel(resp.view_model, seq);
       } catch (err) {
         if (mountedRef.current) {
@@ -378,12 +385,16 @@ export function App({ client: providedClient }: AppProps) {
   );
 
   const handleRejectProposal = useCallback(
-    async (runId: string) => {
+    async (runId: string, reason?: string) => {
       if (proposalBusy) return;
       setProposalBusy(true);
       setAiError(null);
       try {
-        await sendCommand({ command: "reject_ai_proposal", run_id: runId });
+        await sendCommand({
+          command: "reject_ai_proposal",
+          run_id: runId,
+          reason: reason ?? null,
+        });
       } finally {
         if (mountedRef.current) {
           setProposalBusy(false);
@@ -473,11 +484,60 @@ export function App({ client: providedClient }: AppProps) {
       }
       if (ev.key === "Escape") {
         useUiStore.getState().setActiveTool("select");
+        return;
+      }
+
+      const floors = viewModel?.floorplan.floors ?? [];
+      if (floors.length > 0 && ev.altKey && !ev.ctrlKey && !ev.metaKey) {
+        const digit = Number(ev.key);
+        if (Number.isInteger(digit) && digit >= 1 && digit <= 9) {
+          const targetFloor =
+            floors.find((f) => f.floor_index === digit) ?? floors[digit - 1];
+          if (targetFloor) {
+            ev.preventDefault();
+            void sendCommand({
+              command: "set_active_floor",
+              floor_id: targetFloor.id,
+            });
+          }
+          return;
+        }
+      }
+      if (
+        floors.length > 1 &&
+        !ev.altKey &&
+        !ev.ctrlKey &&
+        !ev.metaKey &&
+        (ev.key === "PageUp" || ev.key === "PageDown")
+      ) {
+        const curIdx = floors.findIndex(
+          (f) => f.id === viewModel?.properties.active_floor_id,
+        );
+        if (curIdx >= 0) {
+          const nextIdx =
+            ev.key === "PageUp"
+              ? Math.min(floors.length - 1, curIdx + 1)
+              : Math.max(0, curIdx - 1);
+          if (nextIdx !== curIdx) {
+            ev.preventDefault();
+            void sendCommand({
+              command: "set_active_floor",
+              floor_id: floors[nextIdx].id,
+            });
+          }
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleDeleteSelected, handleSaveProject, sendCommand, viewModel?.properties.selected_properties]);
+  }, [
+    handleDeleteSelected,
+    handleSaveProject,
+    sendCommand,
+    viewModel?.floorplan.floors,
+    viewModel?.properties.active_floor_id,
+    viewModel?.properties.selected_properties,
+  ]);
 
   const handleSetLock = useCallback(
     async (target: LockTarget, locked: boolean) => {
@@ -760,8 +820,8 @@ export function App({ client: providedClient }: AppProps) {
                 runningSessionIds={runningSessionIds}
                 proposalBusy={proposalBusy}
                 aiError={aiError}
-                onSubmitAiPrompt={(p, sid, pid) =>
-                  void handleSubmitAiPrompt(p, sid, pid)
+                onSubmitAiPrompt={(p, sid, pid, incSel) =>
+                  void handleSubmitAiPrompt(p, sid, pid, incSel)
                 }
                 onCancelAiPrompt={(sid) => void handleCancelAiPrompt(sid)}
                 onCreateSession={() => void handleCreateSession()}
@@ -774,12 +834,15 @@ export function App({ client: providedClient }: AppProps) {
                 onApproveProposal={(r, k, rev) =>
                   void handleApproveProposal(r, k, rev)
                 }
-                onRejectProposal={(r) => void handleRejectProposal(r)}
+                onRejectProposal={(r, reason) =>
+                  void handleRejectProposal(r, reason)
+                }
                 onRequestAiReview={
                   client.requestAiReview
-                    ? (sid) => void handleRequestAiReview(sid)
+                    ? (sid, revId) => void handleRequestAiReview(sid, revId)
                     : undefined
                 }
+                onUpdateAiSettings={handleUpdateAiSettings}
                 onApplyHumanPatch={(b) => void handleApplyHumanPatch(b)}
                 onSetLock={(t, l) => void handleSetLock(t, l)}
                 onOpenSettings={() => setSettingsOpen(true)}

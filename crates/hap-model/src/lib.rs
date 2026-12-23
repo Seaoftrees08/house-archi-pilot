@@ -12,11 +12,11 @@ pub use document::{
     AiChatMessageRecord, AiSessionRecord, Building, Column, ColumnKind, ConstructionMethod,
     DesignBrief, DesignPrincipleAxis, EstimateGrade, EstimateProfile, Floor,
     MAX_AI_ACTIVITIES_PER_MESSAGE, MAX_AI_ACTIVITY_BADGE_CHARS, MAX_AI_ACTIVITY_DETAIL_CHARS,
-    MAX_AI_ACTIVITY_SUMMARY_CHARS, MAX_DESIGN_BRIEF_ITEM_CHARS, MAX_DESIGN_BRIEF_ITEMS,
-    MAX_DESIGN_BRIEF_TRADEOFF_CHARS, Opening, OpeningKind, ProjectDocument, ProjectMetadata,
-    QuestionCard, QuestionOption, Roof, RoofKind, Room, RoomKind, SCHEMA_VERSION, Stair, StairKind,
-    SwingDirection, SwingSide, ThinkingEffort, Wall, WallRole, clamp_ai_activities,
-    clamp_ai_activity_item,
+    MAX_AI_ACTIVITY_SUMMARY_CHARS, MAX_DESIGN_BRIEF_AVOIDS, MAX_DESIGN_BRIEF_ITEM_CHARS,
+    MAX_DESIGN_BRIEF_ITEMS, MAX_DESIGN_BRIEF_MUST_HAVES, MAX_DESIGN_BRIEF_TRADEOFF_CHARS, Opening,
+    OpeningKind, ProjectDocument, ProjectMetadata, QuestionCard, QuestionOption, Roof, RoofKind,
+    Room, RoomKind, SCHEMA_VERSION, Stair, StairKind, SwingDirection, SwingSide, ThinkingEffort,
+    Wall, WallRole, clamp_ai_activities, clamp_ai_activity_item,
 };
 pub use error::CoreError;
 pub use id::{

@@ -153,6 +153,9 @@ pub enum AiSettingsError {
     #[error("reviewer_profile_id '{0}' does not match any configured profile")]
     UnknownReviewerProfile(String),
 
+    #[error("reviewer_profile_id is required when reviewer_enabled is true")]
+    MissingReviewerProfileWhenEnabled,
+
     #[error(
         "reviewer_max_rounds ({0}) must be in {MIN_REVIEWER_MAX_ROUNDS}..={MAX_REVIEWER_MAX_ROUNDS}"
     )]
@@ -345,6 +348,17 @@ impl AiSettings {
             return Err(AiSettingsError::InvalidReviewerMaxRounds(
                 self.reviewer_max_rounds,
             ));
+        }
+
+        if self.reviewer_enabled
+            && self
+                .reviewer_profile_id
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty()
+        {
+            return Err(AiSettingsError::MissingReviewerProfileWhenEnabled);
         }
 
         if let Some(reviewer_id) = &self.reviewer_profile_id

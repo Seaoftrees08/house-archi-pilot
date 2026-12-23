@@ -13,7 +13,8 @@ interface DesignBriefPanelProps {
   onApplyHumanPatch: (batch: PatchBatch) => void;
 }
 
-const MAX_ITEMS = 12;
+const MAX_MUST_HAVES = 20;
+const MAX_AVOIDS = 12;
 const MAX_ITEM_CHARS = 80;
 const MAX_TRADEOFF_CHARS = 240;
 
@@ -130,7 +131,8 @@ export function DesignBriefPanel({
     const trimmed = raw.trim();
     if (!trimmed) return;
     const existing = brief[field];
-    if (existing.length >= MAX_ITEMS) return;
+    const limit = field === "must_haves" ? MAX_MUST_HAVES : MAX_AVOIDS;
+    if (existing.length >= limit) return;
     const clipped = Array.from(trimmed).slice(0, MAX_ITEM_CHARS).join("");
     if (existing.includes(clipped)) return;
     commitBrief(
@@ -238,7 +240,7 @@ export function DesignBriefPanel({
 
       <div className="brief-section">
         <div className="brief-section-title">
-          必須要望 ({brief.must_haves.length}/{MAX_ITEMS})
+          必須要望 ({brief.must_haves.length}/{MAX_MUST_HAVES})
         </div>
         <div className="brief-tag-list">
           {brief.must_haves.map((tag, idx) => (
@@ -267,12 +269,12 @@ export function DesignBriefPanel({
             placeholder="例: 南向きLDK"
             value={mustInput}
             maxLength={MAX_ITEM_CHARS}
-            disabled={brief.must_haves.length >= MAX_ITEMS}
+            disabled={brief.must_haves.length >= MAX_MUST_HAVES}
             onChange={(e) => setMustInput(e.target.value)}
           />
           <button
             type="submit"
-            disabled={!mustInput.trim() || brief.must_haves.length >= MAX_ITEMS}
+            disabled={!mustInput.trim() || brief.must_haves.length >= MAX_MUST_HAVES}
           >
             追加
           </button>
@@ -281,7 +283,7 @@ export function DesignBriefPanel({
 
       <div className="brief-section">
         <div className="brief-section-title">
-          避けたい事項 ({brief.avoid_list.length}/{MAX_ITEMS})
+          避けたい事項 ({brief.avoid_list.length}/{MAX_AVOIDS})
         </div>
         <div className="brief-tag-list">
           {brief.avoid_list.map((tag, idx) => (
@@ -310,12 +312,12 @@ export function DesignBriefPanel({
             placeholder="例: リビング横トイレ"
             value={avoidInput}
             maxLength={MAX_ITEM_CHARS}
-            disabled={brief.avoid_list.length >= MAX_ITEMS}
+            disabled={brief.avoid_list.length >= MAX_AVOIDS}
             onChange={(e) => setAvoidInput(e.target.value)}
           />
           <button
             type="submit"
-            disabled={!avoidInput.trim() || brief.avoid_list.length >= MAX_ITEMS}
+            disabled={!avoidInput.trim() || brief.avoid_list.length >= MAX_AVOIDS}
           >
             追加
           </button>

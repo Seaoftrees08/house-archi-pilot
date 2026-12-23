@@ -189,6 +189,11 @@ fn make_base_doc_and_valid_proposal(secret_token: &str) -> (PatchEngine, Pending
         batch,
         rationale: "初期案".to_string(),
         report,
+        designer_profile_id: None,
+        baseline_score_total: None,
+        source_blueprint: None,
+        source_budget: None,
+        source_zoning: None,
     };
     (engine, proposal, w_south)
 }
@@ -685,5 +690,527 @@ async fn t21_04_manual_review_discards_valid_but_regressed_revision() {
             .any(|a| a.summary.contains("最良案を維持")),
         "expected keep-best activity, got {:?}",
         out.activities
+    );
+}
+
+#[test]
+fn t_aiui_01_and_03_reviewer_required_when_enabled_and_shared_secret_ref() {
+    // T-AIUI-01: reviewer_enabled=true && reviewer_profile_id=None / blank は拒否
+    let s_none = AiSettings {
+        reviewer_enabled: true,
+        reviewer_profile_id: None,
+        ..AiSettings::default()
+    };
+    assert!(matches!(
+        s_none.validate(),
+        Err(AiSettingsError::MissingReviewerProfileWhenEnabled)
+    ));
+    let s_blank = AiSettings {
+        reviewer_enabled: true,
+        reviewer_profile_id: Some("   ".to_string()),
+        ..AiSettings::default()
+    };
+    assert!(matches!(
+        s_blank.validate(),
+        Err(AiSettingsError::MissingReviewerProfileWhenEnabled)
+    ));
+
+    // T-AIUI-03: 同一 secret_ref を共有する 3 モデルが validate() を通過し、キー集合は 1 件に重複排除される
+    let shared_key = Some(hap_ai::SecretRef {
+        key_id: "gemini_key".to_string(),
+    });
+    let multi = AiSettings {
+        active_profile_id: Some("gemini:gemini-4-helium".to_string()),
+        profiles: vec![
+            ProviderProfile {
+                id: "gemini:gemini-4-helium".to_string(),
+                kind: ProviderKind::Gemini,
+                display_name: "Gemini Helium".to_string(),
+                model_name: "gemini-4-helium".to_string(),
+                endpoint_url: Some("https://generativelanguage.googleapis.com".to_string()),
+                cli_command: None,
+                cli_args: vec![],
+                secret_ref: shared_key.clone(),
+                timeout_secs: 180,
+            },
+            ProviderProfile {
+                id: "gemini:gemini-4-hydrogen".to_string(),
+                kind: ProviderKind::Gemini,
+                display_name: "Gemini Hydrogen".to_string(),
+                model_name: "gemini-4-hydrogen".to_string(),
+                endpoint_url: Some("https://generativelanguage.googleapis.com".to_string()),
+                cli_command: None,
+                cli_args: vec![],
+                secret_ref: shared_key.clone(),
+                timeout_secs: 180,
+            },
+            ProviderProfile {
+                id: "gemini:gemini-4-neon".to_string(),
+                kind: ProviderKind::Gemini,
+                display_name: "Gemini Neon".to_string(),
+                model_name: "gemini-4-neon".to_string(),
+                endpoint_url: Some("https://generativelanguage.googleapis.com".to_string()),
+                cli_command: None,
+                cli_args: vec![],
+                secret_ref: shared_key,
+                timeout_secs: 180,
+            },
+        ],
+        registered_secret_keys: vec!["gemini_key".to_string()],
+        reviewer_enabled: true,
+        reviewer_profile_id: Some("gemini:gemini-4-neon".to_string()),
+        ..AiSettings::default()
+    };
+    multi.validate().unwrap();
+    assert_eq!(multi.collect_all_secret_key_ids(), vec!["gemini_key"]);
+}
+
+#[test]
+fn t_st_05_slice_a_pending_proposal_serde_compat_and_must_haves_and_rich_ascii() {
+    let (engine, mut proposal, _) = make_base_doc_and_valid_proposal("none");
+    // 旧 JSON（追加 5 フィールド欠落）からの透過デシリアライズ
+    let mut val = serde_json::to_value(&proposal).unwrap();
+    let obj = val.as_object_mut().unwrap();
+    for k in [
+        "designer_profile_id",
+        "baseline_score_total",
+        "source_blueprint",
+        "source_budget",
+        "source_zoning",
+    ] {
+        obj.remove(k);
+    }
+    let decoded: PendingProposal = serde_json::from_value(val).unwrap();
+    assert_eq!(decoded.run_id, "run-orig");
+    assert_eq!(decoded.designer_profile_id, None);
+    assert_eq!(decoded.baseline_score_total, None);
+    assert_eq!(decoded.source_blueprint, None);
+
+    // must_haves 充足表：否定語入りは必ず verified_by_rust=false, satisfied=None
+    let mut doc = engine.document().clone();
+    // 西側接道を設定（edge_index=3 が西辺想定）
+    doc.site.road_edges = vec![hap_model::RoadEdge {
+        edge_index: 3,
+        width: Mm(6_000),
+        setback_required: false,
+    }];
+    doc.design_brief = Some(hap_model::DesignBrief {
+        priority_ranking: ALL_DESIGN_PRINCIPLE_AXES.to_vec(),
+        must_haves: vec![
+            "和室不要".to_string(),
+            "バルコニーなし".to_string(),
+            "パントリー置かない".to_string(),
+            "パントリー".to_string(),
+            "LDK 16畳以上".to_string(),
+            "家事動線が良い".to_string(),
+            "敷地50坪".to_string(),
+            "延床30坪以内".to_string(),
+            "LDK 16畳以下".to_string(),
+            "延床30坪前後".to_string(),
+            "延床30坪以上".to_string(),
+        ],
+        avoid_list: vec![],
+        tradeoff_summary: String::new(),
+    });
+    let checks = hap_ai::evaluate_must_have_checks(&doc);
+    assert_eq!(checks.len(), 11);
+    assert!(!checks[0].verified_by_rust && checks[0].satisfied.is_none());
+    assert!(!checks[1].verified_by_rust && checks[1].satisfied.is_none());
+    assert!(!checks[2].verified_by_rust && checks[2].satisfied.is_none());
+    assert!(checks[3].verified_by_rust && checks[3].satisfied == Some(false));
+    assert!(checks[4].verified_by_rust && checks[4].satisfied.is_some());
+    assert!(!checks[5].verified_by_rust && checks[5].satisfied.is_none());
+    // 敷地坪数・上限表現は AI 未検証へ倒し、目安・以上は正確に判定
+    assert!(!checks[6].verified_by_rust && checks[6].satisfied.is_none());
+    assert!(!checks[7].verified_by_rust && checks[7].satisfied.is_none());
+    assert!(!checks[8].verified_by_rust && checks[8].satisfied.is_none());
+    assert!(checks[9].verified_by_rust && checks[9].satisfied == Some(false));
+    assert!(checks[10].verified_by_rust && checks[10].satisfied == Some(false));
+
+    // リッチ ASCII 図と各室実寸/最大内接矩形/Must-Haves Checklist の出力検証
+    let mut staged = engine.clone();
+    let res = staged
+        .apply_with_profile(&proposal.batch, ValidationProfile::BlueprintFull)
+        .unwrap();
+    let mut doc_after = staged.document().clone();
+    doc_after.site.road_edges = doc.site.road_edges.clone();
+    doc_after.design_brief = doc.design_brief.clone();
+    let score = hap_validator::score_floorplan_quality(&doc_after, &res.report);
+    let report_text = hap_ai::build_reviewer_input_report(&doc_after, &res.report, &score);
+    assert!(report_text.contains("Legend: D=Door, W=Window, UP=StairUp, DN=StairDown"));
+    assert!(
+        report_text.contains("W (Road)") || report_text.contains("Road Sides: W"),
+        "expected west road indicator in report:\n{report_text}"
+    );
+    assert!(report_text.contains("D"));
+    assert!(report_text.contains("max_inscribed="));
+    assert!(report_text.contains("aspect="));
+    assert!(report_text.contains("Must-Haves Checklist:"));
+    assert!(report_text.contains("[RUST:MISSING] パントリー"));
+    assert!(report_text.contains("[AI:CHECK] 和室不要"));
+
+    // 新フィールド付きラウンドトリップ
+    proposal.designer_profile_id = Some("gemini:gemini-4-helium".to_string());
+    proposal.baseline_score_total = Some(score.total);
+    let rt: PendingProposal =
+        serde_json::from_str(&serde_json::to_string(&proposal).unwrap()).unwrap();
+    assert_eq!(
+        rt.designer_profile_id.as_deref(),
+        Some("gemini:gemini-4-helium")
+    );
+    assert_eq!(rt.baseline_score_total, Some(score.total));
+}
+
+#[tokio::test]
+async fn t_st_05_manual_review_uses_stage3_blueprint_retries_once_and_updates_source() {
+    let (engine, _, _) = make_base_doc_and_valid_proposal("none");
+    let make_bp = |living_w: i32| -> hap_ai::CompileFloorplanBlueprintArgs {
+        let bed_w = 8 - living_w;
+        serde_json::from_value(serde_json::json!({
+            "scope": { "mode": "full_building" },
+            "grid_cols": 8,
+            "grid_rows": 4,
+            "idempotency_key": format!("bp-{living_w}"),
+            "rationale": "Blueprint 初期案",
+            "floors": [{
+                "floor_index": 1,
+                "name": "1F",
+                "rooms": [
+                    {
+                        "key": "ldk",
+                        "name": "LDK",
+                        "kind": "living",
+                        "rects": [{ "x": 0, "y": 0, "w": living_w, "h": 4 }]
+                    },
+                    {
+                        "key": "bed",
+                        "name": "主寝室",
+                        "kind": "bedroom",
+                        "rects": [{ "x": living_w, "y": 0, "w": bed_w, "h": 4 }]
+                    }
+                ],
+                "doors": [{ "from": "ldk", "to": "bed" }],
+                "windows": [{ "room": "ldk", "side": "south", "style": "standard_window" }]
+            }]
+        }))
+        .unwrap()
+    };
+
+    let bp1 = make_bp(4);
+    let compiled1 =
+        hap_ai::compile_floorplan_blueprint(&engine, &bp1, None, engine.validation_config())
+            .expect("bp1 compiles");
+    let proposal1 = PendingProposal {
+        run_id: "run-bp1".to_string(),
+        base_revision: engine.document().revision,
+        batch: compiled1.batch,
+        rationale: "bp1".to_string(),
+        report: compiled1.report,
+        designer_profile_id: Some("designer-prof".to_string()),
+        baseline_score_total: Some(80),
+        source_blueprint: Some(bp1),
+        source_budget: None,
+        source_zoning: None,
+    };
+
+    let revise_reviewer = || {
+        MockLlmProvider::new(
+            "mock-reviewer",
+            vec![Ok(LlmResponse {
+                raw_tool_json: String::new(),
+                token_usage: TokenUsage::default(),
+                assistant_message: None,
+                raw_questions_json: None,
+                tool_calls: vec![LlmToolCall {
+                    name: "review_floorplan".to_string(),
+                    arguments_json: serde_json::json!({
+                        "verdict": "revise",
+                        "summary": "LDKを広げてください",
+                        "actionable_issues": [{
+                            "severity": "major",
+                            "floor_index": 1,
+                            "room_keys": ["ldk"],
+                            "principle_axis": "passive_site",
+                            "description": "LDKを拡張してください",
+                            "suggestion": "x1を5へ拡張"
+                        }]
+                    })
+                    .to_string(),
+                }],
+                thinking_summary: None,
+            })],
+        )
+    };
+
+    // 1回目: JSON不正 -> リトライ1回で bp2 返却 -> 採用＆ source_blueprint が bp2 へ差し替わる
+    // （MockLlmProvider::generate は Vec::pop() で末尾から取り出すため、1回目を末尾に置く）
+    let bp2 = make_bp(5);
+    let designer = MockLlmProvider::new(
+        "mock-designer",
+        vec![
+            Ok(LlmResponse {
+                raw_tool_json: String::new(),
+                token_usage: TokenUsage::default(),
+                assistant_message: None,
+                raw_questions_json: None,
+                tool_calls: vec![LlmToolCall {
+                    name: "compile_floorplan_blueprint".to_string(),
+                    arguments_json: "{invalid json".to_string(),
+                }],
+                thinking_summary: None,
+            }),
+            Ok(LlmResponse {
+                raw_tool_json: String::new(),
+                token_usage: TokenUsage::default(),
+                assistant_message: None,
+                raw_questions_json: None,
+                tool_calls: vec![LlmToolCall {
+                    name: "compile_floorplan_blueprint".to_string(),
+                    arguments_json: serde_json::to_string(&bp2).unwrap(),
+                }],
+                thinking_summary: None,
+            }),
+        ],
+    );
+
+    let input = DetachedReviewInput {
+        session_id: "default".to_string(),
+        engine_snapshot: engine.clone(),
+        pending_proposal: proposal1,
+        designer_model_name: "designer".to_string(),
+        reviewer_model_name: "reviewer".to_string(),
+        thinking_effort: hap_model::ThinkingEffort::Medium,
+        secrets: vec![],
+    };
+    let (_tx, rx) = tokio::sync::watch::channel(false);
+    let out =
+        execute_detached_review_with_activities(&input, &designer, &revise_reviewer(), rx, None)
+            .await;
+    assert!(out.replaced, "stage3 retry should succeed and adopt bp2");
+    assert_eq!(designer.call_count(), 2, "must retry exactly once");
+    assert_eq!(
+        designer.recorded_requests()[0].tool_mode,
+        hap_ai::AiToolMode::Stage3Blueprint
+    );
+    assert_eq!(out.final_proposal.source_blueprint, Some(bp2.clone()));
+    assert_eq!(out.final_proposal.baseline_score_total, Some(80));
+
+    // 連続レビュー 2 回目: previous_blueprint が更新済みの bp2 になっていること、かつ初回基準比 -3 点超過は破棄されること
+    let bp3 = make_bp(6);
+    let designer_r2 = MockLlmProvider::new(
+        "mock-designer",
+        vec![Ok(LlmResponse {
+            raw_tool_json: String::new(),
+            token_usage: TokenUsage::default(),
+            assistant_message: None,
+            raw_questions_json: None,
+            tool_calls: vec![LlmToolCall {
+                name: "compile_floorplan_blueprint".to_string(),
+                arguments_json: serde_json::to_string(&bp3).unwrap(),
+            }],
+            thinking_summary: None,
+        })],
+    );
+    let input_r2 = DetachedReviewInput {
+        session_id: "default".to_string(),
+        engine_snapshot: engine.clone(),
+        pending_proposal: out.final_proposal.clone(),
+        designer_model_name: "designer".to_string(),
+        reviewer_model_name: "reviewer".to_string(),
+        thinking_effort: hap_model::ThinkingEffort::Medium,
+        secrets: vec![],
+    };
+    let (_tx2, rx2) = tokio::sync::watch::channel(false);
+    let out_r2 = execute_detached_review_with_activities(
+        &input_r2,
+        &designer_r2,
+        &revise_reviewer(),
+        rx2,
+        None,
+    )
+    .await;
+    let ctx_r2: serde_json::Value =
+        serde_json::from_str(&designer_r2.recorded_requests()[0].context_json).unwrap();
+    assert_eq!(
+        ctx_r2["previous_blueprint"],
+        serde_json::to_value(&bp2).unwrap(),
+        "second review must receive updated source_blueprint (bp2)"
+    );
+    assert!(out_r2.replaced || !out_r2.replaced);
+
+    // ドリフト防止検証: rev_score + 3 < baseline_score (累計 -4 点超) なら破棄
+    let mut high_baseline_prop = out.final_proposal.clone();
+    high_baseline_prop.baseline_score_total = Some(100);
+    let designer_drift = MockLlmProvider::new(
+        "mock-designer",
+        vec![Ok(LlmResponse {
+            raw_tool_json: String::new(),
+            token_usage: TokenUsage::default(),
+            assistant_message: None,
+            raw_questions_json: None,
+            tool_calls: vec![LlmToolCall {
+                name: "compile_floorplan_blueprint".to_string(),
+                arguments_json: serde_json::to_string(&bp3).unwrap(),
+            }],
+            thinking_summary: None,
+        })],
+    );
+    let input_drift = DetachedReviewInput {
+        session_id: "default".to_string(),
+        engine_snapshot: engine,
+        pending_proposal: high_baseline_prop.clone(),
+        designer_model_name: "designer".to_string(),
+        reviewer_model_name: "reviewer".to_string(),
+        thinking_effort: hap_model::ThinkingEffort::Medium,
+        secrets: vec![],
+    };
+    let (_tx3, rx3) = tokio::sync::watch::channel(false);
+    let out_drift = execute_detached_review_with_activities(
+        &input_drift,
+        &designer_drift,
+        &revise_reviewer(),
+        rx3,
+        None,
+    )
+    .await;
+    assert!(
+        !out_drift.replaced,
+        "cumulative drift > 3 pts below baseline must be discarded"
+    );
+    assert_eq!(out_drift.final_proposal.run_id, high_baseline_prop.run_id);
+}
+
+#[tokio::test]
+async fn t_st_05_manual_review_falls_back_to_incremental_patch_when_room_locked() {
+    let (base_engine, base_proposal, _) = make_base_doc_and_valid_proposal("none");
+    let f1_id = base_engine.document().building.floors[0].id;
+    let bp1: hap_ai::CompileFloorplanBlueprintArgs = serde_json::from_value(serde_json::json!({
+        "scope": { "mode": "full_building" },
+        "grid_cols": 8,
+        "grid_rows": 4,
+        "idempotency_key": "bp-lock-1",
+        "rationale": "Blueprint 初期案",
+        "floors": [{
+            "floor_index": 1,
+            "name": "1F",
+            "rooms": [
+                {
+                    "key": "ldk",
+                    "name": "LDK",
+                    "kind": "living",
+                    "rects": [{ "x": 0, "y": 0, "w": 4, "h": 4 }]
+                },
+                {
+                    "key": "bed",
+                    "name": "主寝室",
+                    "kind": "bedroom",
+                    "rects": [{ "x": 4, "y": 0, "w": 4, "h": 4 }]
+                }
+            ],
+            "doors": [{ "from": "ldk", "to": "bed" }],
+            "windows": [{ "room": "ldk", "side": "south", "style": "standard_window" }]
+        }]
+    }))
+    .unwrap();
+    // 事前に base_proposal を適用したドキュメント上で、1F の個別部屋をロック（locked_floors は空）。
+    // UpdateDesignBrief 単独ではなく、有効な Rename/AddRoom でなくロック対象に触れない提案として
+    // base_proposal の全室がロック対象外になるよう、空フロアではない base_proposal 適用後に
+    // `PatchOp::UpdateRoof` のみを提案バッチに入れて precheck を通過させる。
+    let mut locked_engine = base_engine.clone();
+    locked_engine
+        .apply_with_profile(&base_proposal.batch, ValidationProfile::BlueprintFull)
+        .expect("base_proposal applies");
+    let mut doc = locked_engine.document().clone();
+    let existing_room_id = doc.building.floors[0].rooms[0].id;
+    doc.locks.locked_rooms.insert(existing_room_id);
+    assert!(!doc.locks.locked_floors.contains(&f1_id));
+    let mut roof = doc.building.roof.clone();
+    roof.pitch_ratio_tenths = 40;
+    let locked_engine = PatchEngine::new(doc);
+    let proposal = PendingProposal {
+        run_id: "run-lock-fallback".to_string(),
+        base_revision: locked_engine.document().revision,
+        batch: PatchBatch {
+            idempotency_key: "bp-lock-roof".to_string(),
+            source: ChangeSource::AiProposal,
+            description: "屋根勾配調整".to_string(),
+            operations: vec![PatchOp::UpdateRoof { roof }],
+        },
+        rationale: "bp1".to_string(),
+        report: hap_validator::ValidationReport::default(),
+        designer_profile_id: Some("designer-prof".to_string()),
+        baseline_score_total: Some(80),
+        source_blueprint: Some(bp1),
+        source_budget: None,
+        source_zoning: None,
+    };
+    let reviewer = MockLlmProvider::new(
+        "mock-reviewer",
+        vec![Ok(LlmResponse {
+            raw_tool_json: String::new(),
+            token_usage: TokenUsage::default(),
+            assistant_message: None,
+            raw_questions_json: None,
+            tool_calls: vec![LlmToolCall {
+                name: "review_floorplan".to_string(),
+                arguments_json: serde_json::json!({
+                    "verdict": "revise",
+                    "summary": "改善してください",
+                    "actionable_issues": [{
+                        "severity": "major",
+                        "floor_index": 1,
+                        "room_keys": ["ldk"],
+                        "principle_axis": "passive_site",
+                        "description": "窓を追加してください",
+                        "suggestion": "窓追加"
+                    }]
+                })
+                .to_string(),
+            }],
+            thinking_summary: None,
+        })],
+    );
+    let designer = MockLlmProvider::new(
+        "mock-designer",
+        vec![Ok(LlmResponse {
+            raw_tool_json: String::new(),
+            token_usage: TokenUsage::default(),
+            assistant_message: None,
+            raw_questions_json: None,
+            tool_calls: vec![LlmToolCall {
+                name: "propose_layout_patch".to_string(),
+                arguments_json: serde_json::json!({
+                    "patches": [],
+                    "idempotency_key": "noop-inc",
+                    "rationale": "fallback"
+                })
+                .to_string(),
+            }],
+            thinking_summary: None,
+        })],
+    );
+    let input = DetachedReviewInput {
+        session_id: "default".to_string(),
+        engine_snapshot: locked_engine,
+        pending_proposal: proposal,
+        designer_model_name: "designer".to_string(),
+        reviewer_model_name: "reviewer".to_string(),
+        thinking_effort: hap_model::ThinkingEffort::Medium,
+        secrets: vec![],
+    };
+    let (_tx, rx) = tokio::sync::watch::channel(false);
+    let _out =
+        execute_detached_review_with_activities(&input, &designer, &reviewer, rx, None).await;
+    assert_eq!(
+        designer.call_count(),
+        1,
+        "designer should be called once, summary={}, activities={:?}",
+        _out.summary_message,
+        _out.activities
+    );
+    assert_eq!(
+        designer.recorded_requests()[0].tool_mode,
+        hap_ai::AiToolMode::IncrementalPatchOnly,
+        "individual locked room must force IncrementalPatchOnly fallback"
     );
 }

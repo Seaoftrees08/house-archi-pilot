@@ -339,7 +339,13 @@ describe("Phase 17: AIチャットUI・Layer 8建具/複数階プレビュー", 
     await user.keyboard("{Enter}");
 
     await waitFor(() =>
-      expect(submitSpy).toHaveBeenCalledWith("2階建てを提案して", "high"),
+      expect(submitSpy).toHaveBeenCalledWith(
+        "2階建てを提案して",
+        "high",
+        "default",
+        null,
+        false,
+      ),
     );
   });
 
