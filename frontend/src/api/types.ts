@@ -46,6 +46,86 @@ export type SwingDirection =
   | "slide_negative"
   | "none";
 export type StairKind = "straight" | "l_shaped" | "u_shaped";
+export type CardinalSide = "north" | "south" | "east" | "west";
+export type StairTurnDirection = "clockwise" | "counter_clockwise";
+export type StairCornerStyle =
+  | "flat_landing"
+  | "split_landing2"
+  | "winder2_per90"
+  | "winder3_per90"
+  | "mid_landing";
+export type OpeningSemanticRole =
+  | "entrance_door"
+  | "service_door"
+  | "interior_door"
+  | "fixed_window"
+  | "sweep_window"
+  | "high_side_window"
+  | "waist_window";
+
+export interface Segment2ViewDto {
+  start: Point2;
+  end: Point2;
+}
+
+export interface StairTreadLineViewDto {
+  segment: Segment2ViewDto;
+  is_above_cut: boolean;
+  step_index: number;
+}
+
+export interface StairGeometryViewDto {
+  resolved_entry_side: CardinalSide;
+  resolved_exit_side: CardinalSide;
+  tread_lines: StairTreadLineViewDto[];
+  landing_polygons: Point2[][];
+  walk_path: Point2[];
+  lower_walk_path: Point2[];
+  cut_line: Segment2ViewDto | null;
+  up_label_pos: Point2;
+  dn_label_pos: Point2;
+  entry_opening_edge: Segment2ViewDto;
+  exit_opening_edge: Segment2ViewDto;
+  upper_guardrail_edges: Segment2ViewDto[];
+  center_divider: Segment2ViewDto | null;
+  straight_run_mm: number;
+  straight_tread_count: number;
+  min_winder_tread_at_300mm: number | null;
+}
+
+export interface IncomingStairViewDto {
+  id: string;
+  from_floor_id: string;
+  from_floor_name: string;
+  kind: StairKind;
+  footprint: Point2[];
+  step_count: number;
+  corner_style: StairCornerStyle;
+  turn_direction: StairTurnDirection;
+  geometry: StairGeometryViewDto;
+  is_locked: boolean;
+}
+
+export interface DimensionLineViewDto {
+  start: Point2;
+  end: Point2;
+  length_mm: number;
+  side_name: string;
+  offset_mm: number;
+}
+
+export interface FloorTsuboEntry {
+  floor_name: string;
+  tsubo: number;
+}
+
+export interface SiteRatioSummary {
+  building_coverage_percent: number;
+  building_coverage_limit_percent: number;
+  floor_area_ratio_percent: number;
+  floor_area_ratio_limit_percent: number;
+  floor_tsubo_breakdown: FloorTsuboEntry[];
+}
 
 export interface RoadEdge {
   edge_index: number;
@@ -132,6 +212,10 @@ export interface Stair {
   tread_depth: number;
   from_floor: string;
   to_floor: string;
+  entry_side?: CardinalSide | null;
+  exit_side?: CardinalSide | null;
+  turn_direction?: StairTurnDirection;
+  corner_style?: StairCornerStyle;
 }
 
 export interface Floor {
@@ -398,6 +482,10 @@ export interface OpeningViewDto {
   swing_direction: SwingDirection;
   start: Point2;
   end: Point2;
+  wall_role?: WallRole;
+  wall_thickness_mm?: number;
+  semantic_role?: OpeningSemanticRole;
+  exterior_normal_x1000?: Point2 | null;
   is_locked: boolean;
 }
 
@@ -411,6 +499,11 @@ export interface StairViewDto {
   tread_depth_mm: number;
   from_floor: string;
   to_floor: string;
+  entry_side?: CardinalSide | null;
+  exit_side?: CardinalSide | null;
+  turn_direction?: StairTurnDirection;
+  corner_style?: StairCornerStyle;
+  geometry?: StairGeometryViewDto;
   is_locked: boolean;
 }
 
@@ -443,6 +536,8 @@ export interface FloorViewDto {
   columns: ColumnViewDto[];
   openings: OpeningViewDto[];
   stairs: StairViewDto[];
+  incoming_stairs?: IncomingStairViewDto[];
+  outer_dimensions?: DimensionLineViewDto[];
   is_locked: boolean;
 }
 
@@ -522,6 +617,7 @@ export interface EstimateSummary {
 
 export interface EstimateViewModel {
   summary: EstimateSummary | null;
+  site_ratios?: SiteRatioSummary | null;
 }
 
 export interface RoomAreaDeltaDto {

@@ -1,11 +1,14 @@
 import { create } from "zustand";
 import type {
   AiActivityItem,
+  CardinalSide,
   ColumnKind,
   OpeningKind,
   Point2,
   RoomKind,
+  StairCornerStyle,
   StairKind,
+  StairTurnDirection,
   WallRole,
 } from "../api/types";
 
@@ -37,6 +40,9 @@ export interface WallPreset {
 
 export interface StairPreset {
   kind: StairKind;
+  cornerStyle: StairCornerStyle;
+  entrySide: CardinalSide | null;
+  turnDirection: StairTurnDirection;
   createVoidOnToFloor: boolean;
 }
 
@@ -83,6 +89,8 @@ interface UiState {
   stairPreset: StairPreset;
   previewFloorId: string | null;
   diffPreviewMode: "after" | "before";
+  showUnderlay: boolean;
+  showDimensions: boolean;
   aiActivitiesBySession: Record<string, AiActivityItem[]>;
 
   setActiveTool: (tool: ActiveTool) => void;
@@ -112,6 +120,8 @@ interface UiState {
   setStairPreset: (preset: StairPreset) => void;
   setPreviewFloorId: (floorId: string | null) => void;
   setDiffPreviewMode: (mode: "after" | "before") => void;
+  setShowUnderlay: (show: boolean) => void;
+  setShowDimensions: (show: boolean) => void;
   upsertAiActivity: (item: AiActivityItem, sessionId?: string) => void;
   clearAiActivities: (sessionId?: string) => void;
 }
@@ -155,9 +165,17 @@ export const useUiStore = create<UiState>((set) => ({
   },
   openingPreset: "hinged_door",
   columnPreset: "post",
-  stairPreset: { kind: "straight", createVoidOnToFloor: true },
+  stairPreset: {
+    kind: "straight",
+    cornerStyle: "flat_landing",
+    entrySide: null,
+    turnDirection: "clockwise",
+    createVoidOnToFloor: true,
+  },
   previewFloorId: null,
   diffPreviewMode: "after",
+  showUnderlay: false,
+  showDimensions: true,
   aiActivitiesBySession: {},
 
   setActiveTool: (activeTool) => set({ activeTool }),
@@ -193,6 +211,8 @@ export const useUiStore = create<UiState>((set) => ({
   setStairPreset: (stairPreset) => set({ stairPreset }),
   setPreviewFloorId: (previewFloorId) => set({ previewFloorId }),
   setDiffPreviewMode: (diffPreviewMode) => set({ diffPreviewMode }),
+  setShowUnderlay: (showUnderlay) => set({ showUnderlay }),
+  setShowDimensions: (showDimensions) => set({ showDimensions }),
   upsertAiActivity: (item, sessionId = "default") =>
     set((s) => {
       const prev = s.aiActivitiesBySession[sessionId] ?? [];

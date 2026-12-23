@@ -26,12 +26,20 @@ export function TopToolbar({
   const setGridSnapEnabled = useUiStore((s) => s.setGridSnapEnabled);
   const areaUnit = useUiStore((s) => s.areaUnit);
   const setAreaUnit = useUiStore((s) => s.setAreaUnit);
+  const showDimensions = useUiStore((s) => s.showDimensions);
+  const setShowDimensions = useUiStore((s) => s.setShowDimensions);
+  const showUnderlay = useUiStore((s) => s.showUnderlay);
+  const setShowUnderlay = useUiStore((s) => s.setShowUnderlay);
   const rightSidebarOpen = useUiStore((s) => s.rightSidebarOpen);
   const setRightSidebarOpen = useUiStore((s) => s.setRightSidebarOpen);
   const bottomPanelOpen = useUiStore((s) => s.bottomPanelOpen);
   const setBottomPanelOpen = useUiStore((s) => s.setBottomPanelOpen);
 
   const { properties, floorplan } = viewModel;
+  const activeFloor = floorplan.floors.find(
+    (f) => f.id === properties.active_floor_id,
+  );
+  const isUpperFloor = (activeFloor?.floor_index ?? 1) > 1;
 
   return (
     <header className="top-toolbar">
@@ -107,6 +115,27 @@ export function TopToolbar({
           onClick={() => setGridSnapEnabled(!gridSnapEnabled)}
         >
           Grid {gridSnapEnabled ? "ON" : "OFF"}
+        </button>
+
+        <button
+          type="button"
+          className={showDimensions ? "toggle-on" : ""}
+          aria-pressed={showDimensions}
+          onClick={() => setShowDimensions(!showDimensions)}
+          title="外周寸法線の表示切替"
+        >
+          寸法線
+        </button>
+
+        <button
+          type="button"
+          className={showUnderlay && isUpperFloor ? "toggle-on" : ""}
+          aria-pressed={showUnderlay}
+          disabled={!isUpperFloor}
+          onClick={() => setShowUnderlay(!showUnderlay)}
+          title="2F以上で下階の壁・水回り・階段を透かし表示"
+        >
+          下階透かし
         </button>
 
         <label htmlFor="area-unit-selector">単位:</label>

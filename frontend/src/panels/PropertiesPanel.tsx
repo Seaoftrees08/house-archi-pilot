@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type {
+  CardinalSide,
   ColumnKind,
   ConstructionMethod,
   LockTarget,
@@ -9,7 +10,9 @@ import type {
   RoofKind,
   RoomKind,
   SelectedElementProperties,
+  StairCornerStyle,
   StairKind,
+  StairTurnDirection,
   SwingDirection,
   SwingSide,
   ViewModel,
@@ -154,6 +157,12 @@ export function PropertiesPanel({
   const [stairTreadDepth, setStairTreadDepth] = useState(220);
   const [stairFromFloor, setStairFromFloor] = useState("");
   const [stairToFloor, setStairToFloor] = useState("");
+  const [stairEntrySide, setStairEntrySide] = useState<CardinalSide | "">("");
+  const [stairExitSide, setStairExitSide] = useState<CardinalSide | "">("");
+  const [stairTurnDirection, setStairTurnDirection] =
+    useState<StairTurnDirection>("clockwise");
+  const [stairCornerStyle, setStairCornerStyle] =
+    useState<StairCornerStyle>("flat_landing");
 
   useEffect(() => {
     const token = `${selectionKey}:${revision}`;
@@ -230,6 +239,10 @@ export function PropertiesPanel({
       setStairTreadDepth(sel.stair.tread_depth);
       setStairFromFloor(sel.stair.from_floor);
       setStairToFloor(sel.stair.to_floor);
+      setStairEntrySide(sel.stair.entry_side ?? "");
+      setStairExitSide(sel.stair.exit_side ?? "");
+      setStairTurnDirection(sel.stair.turn_direction ?? "clockwise");
+      setStairCornerStyle(sel.stair.corner_style ?? "flat_landing");
     }
   }, [sel, selectionKey, revision, viewModel]);
 
@@ -1177,6 +1190,10 @@ export function PropertiesPanel({
                       tread_depth: Math.max(150, Math.round(stairTreadDepth)),
                       from_floor: stairFromFloor || sel.stair.from_floor,
                       to_floor: stairToFloor || sel.stair.to_floor,
+                      entry_side: stairEntrySide === "" ? null : stairEntrySide,
+                      exit_side: stairExitSide === "" ? null : stairExitSide,
+                      turn_direction: stairTurnDirection,
+                      corner_style: stairCornerStyle,
                     },
                   },
                 ],
@@ -1195,6 +1212,123 @@ export function PropertiesPanel({
                 <option value="u_shaped">折り返し階段 (u_shaped)</option>
               </select>
             </label>
+            <label>
+              コーナー構成
+              <select
+                aria-label="階段コーナー構成"
+                value={stairCornerStyle}
+                disabled={locked}
+                onChange={(e) =>
+                  setStairCornerStyle(e.target.value as StairCornerStyle)
+                }
+              >
+                <option value="flat_landing">フラット踊り場</option>
+                <option value="mid_landing">中踊り場（直階段）</option>
+                <option value="split_landing2">2分割踊り場（U字）</option>
+                <option value="winder2_per90">2/4段回り（45°分割）</option>
+                <option value="winder3_per90">3/6段回り（30°分割）</option>
+              </select>
+            </label>
+            <label>
+              上がり口方位
+              <select
+                aria-label="上がり口方位"
+                value={stairEntrySide}
+                disabled={locked}
+                onChange={(e) =>
+                  setStairEntrySide(e.target.value as CardinalSide | "")
+                }
+              >
+                <option value="">自動</option>
+                <option value="south">南</option>
+                <option value="north">北</option>
+                <option value="east">東</option>
+                <option value="west">西</option>
+              </select>
+            </label>
+            <label>
+              降り口方位
+              <select
+                aria-label="降り口方位"
+                value={stairExitSide}
+                disabled={locked}
+                onChange={(e) =>
+                  setStairExitSide(e.target.value as CardinalSide | "")
+                }
+              >
+                <option value="">自動</option>
+                <option value="south">南</option>
+                <option value="north">北</option>
+                <option value="east">東</option>
+                <option value="west">西</option>
+              </select>
+            </label>
+            <label>
+              回り方向
+              <select
+                aria-label="回り方向"
+                value={stairTurnDirection}
+                disabled={locked}
+                onChange={(e) =>
+                  setStairTurnDirection(e.target.value as StairTurnDirection)
+                }
+              >
+                <option value="clockwise">右回り (CW)</option>
+                <option value="counter_clockwise">左回り (CCW)</option>
+              </select>
+            </label>
+            <div className="prop-btn-row">
+              <button
+                type="button"
+                disabled={locked}
+                onClick={() => {
+                  const rotCw = (s: CardinalSide): CardinalSide =>
+                    s === "north" ? "east" : s === "east" ? "south" : s === "south" ? "west" : "north";
+                  const curEntry: CardinalSide = stairEntrySide || "south";
+                  const curExit: CardinalSide =
+                    stairExitSide ||
+                    (stairKind === "straight"
+                      ? curEntry === "north" ? "south" : curEntry === "south" ? "north" : curEntry === "east" ? "west" : "east"
+                      : curEntry);
+                  setStairEntrySide(rotCw(curEntry));
+                  setStairExitSide(rotCw(curExit));
+                }}
+              >
+                90°回転
+              </button>
+              <button
+                type="button"
+                disabled={locked}
+                onClick={() => {
+                  const prevE = stairEntrySide;
+                  const prevX = stairExitSide;
+                  setStairEntrySide(prevX);
+                  setStairExitSide(prevE);
+                  setStairTurnDirection(
+                    stairTurnDirection === "clockwise"
+                      ? "counter_clockwise"
+                      : "clockwise",
+                  );
+                }}
+              >
+                昇降反転
+              </button>
+              <button
+                type="button"
+                disabled={locked}
+                onClick={() => {
+                  const fl = viewModel.floorplan.floors.find(
+                    (f) => f.id === (stairFromFloor || sel.stair.from_floor),
+                  );
+                  const fh = fl?.floor_height_mm ?? 2900;
+                  const steps = Math.max(10, Math.min(22, Math.round(fh / 205)));
+                  setStairStepCount(steps);
+                  setStairRiserHeight(Math.round(fh / steps));
+                }}
+              >
+                階高から自動計算
+              </button>
+            </div>
             <label>
               幅 (mm)
               <input

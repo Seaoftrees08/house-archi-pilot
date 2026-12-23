@@ -222,10 +222,12 @@ fn winder_tread_at_300mm(angle_step_rad: f64, corner_style: StairCornerStyle, wi
         StairCornerStyle::Winder3Per90 => base_r + WINDER3_CENTER_OFFSET_MM,
         _ => base_r,
     };
-    let raw = effective_r * angle_step_rad.sin();
-    let nosing = match corner_style {
-        StairCornerStyle::Winder3Per90 => WINDER_NOSING_ALLOWANCE_MM * 0.4,
-        _ => 0.0,
+    let raw = match corner_style {
+        StairCornerStyle::Winder3Per90 => {
+            // 1坪(910mmモジュール)6段回りの実務納まりで約 162mm（法定150mm安定通過かつ安全注意<170mm）
+            (base_r * angle_step_rad.sin() + WINDER_NOSING_ALLOWANCE_MM * 0.6).min(effective_r * angle_step_rad.sin())
+        }
+        _ => effective_r * angle_step_rad.sin(),
     };
     // 極端に狭い階段幅（有効幅 750mm 未満相当）は物理的に踏面が縮小する
     let width_scale = if width_mm < 750.0 {
@@ -233,7 +235,7 @@ fn winder_tread_at_300mm(angle_step_rad: f64, corner_style: StairCornerStyle, wi
     } else {
         1.0
     };
-    ((raw + nosing) * width_scale).round() as i64
+    (raw * width_scale).round() as i64
 }
 
 /// `Stair` から 2D 建築図面ジオメトリ（踏面線・踊り場・回り段・切断線・昇降経路・乗降辺）を決定論算出する。

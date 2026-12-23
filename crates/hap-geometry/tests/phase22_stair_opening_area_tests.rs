@@ -127,10 +127,9 @@ fn t_st_02_stair_five_corner_styles_and_winder_300mm_measurement() {
     assert_eq!(u_w3.straight_tread_count, 7);
     let w3 = u_w3.min_winder_tread_at_300mm.expect("winder metric");
     assert!(
-        (150..170).contains(&w3) || (150..=180).contains(&w3),
-        "1-tsubo 6-winder should be >= 150mm, got {w3}"
+        (150..170).contains(&w3),
+        "1-tsubo 6-winder should be in 150..170mm (legal pass + safety warning), got {w3}"
     );
-    assert!(w3 >= 150);
 
     // 狭小変形（幅600mm）では 150mm 未満を検知できること
     let u_w3_narrow = compute_stair_geometry(&make_stair(

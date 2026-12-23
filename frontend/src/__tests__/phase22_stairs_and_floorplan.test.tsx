@@ -375,4 +375,208 @@ describe("Phase 22 Slice A: 複数モデル登録・レビュー選択ダイア�
       reason: "動線が悪い",
     });
   });
+
+  it("Slice B-1: 階段/開口7種描画・下階透かし・外周寸法線・StatusBar法規比率・吹抜ロック拒否", async () => {
+    const user = userEvent.setup();
+    const vm = createDefaultMockViewModel();
+    const f1 = vm.floorplan.floors[0];
+    const f2Id = "00000000-0000-0000-0000-000000000f02";
+    const stairId = "00000000-0000-0000-0000-000000000501";
+    const stairFp = [
+      { x: 0, y: 0 },
+      { x: 1820, y: 0 },
+      { x: 1820, y: 1820 },
+      { x: 0, y: 1820 },
+    ];
+    f1.stairs = [
+      {
+        id: stairId,
+        kind: "u_shaped",
+        footprint: stairFp,
+        width_mm: 910,
+        step_count: 14,
+        riser_height_mm: 207,
+        tread_depth_mm: 210,
+        from_floor: f1.id,
+        to_floor: f2Id,
+        entry_side: "south",
+        exit_side: "south",
+        turn_direction: "clockwise",
+        corner_style: "winder2_per90",
+        geometry: {
+          resolved_entry_side: "south",
+          resolved_exit_side: "south",
+          tread_lines: [
+            {
+              segment: { start: { x: 0, y: 455 }, end: { x: 910, y: 455 } },
+              is_above_cut: false,
+              step_index: 1,
+            },
+          ],
+          landing_polygons: [],
+          walk_path: [
+            { x: 455, y: 100 },
+            { x: 455, y: 1500 },
+            { x: 1365, y: 1500 },
+            { x: 1365, y: 100 },
+          ],
+          lower_walk_path: [
+            { x: 455, y: 100 },
+            { x: 455, y: 800 },
+          ],
+          cut_line: { start: { x: 0, y: 700 }, end: { x: 910, y: 800 } },
+          up_label_pos: { x: 455, y: 300 },
+          dn_label_pos: { x: 1365, y: 300 },
+          entry_opening_edge: { start: { x: 0, y: 0 }, end: { x: 910, y: 0 } },
+          exit_opening_edge: { start: { x: 910, y: 0 }, end: { x: 1820, y: 0 } },
+          upper_guardrail_edges: [],
+          center_divider: { start: { x: 910, y: 0 }, end: { x: 910, y: 910 } },
+          straight_run_mm: 1820,
+          straight_tread_count: 9,
+          min_winder_tread_at_300mm: 212,
+        },
+        is_locked: false,
+      },
+    ];
+    f1.openings = [
+      {
+        id: "op-ent",
+        wall_id: "w1",
+        kind: "hinged_door",
+        offset_from_start_mm: 0,
+        width_mm: 900,
+        height_mm: 2100,
+        sill_height_mm: 0,
+        swing_side: "left",
+        swing_direction: "pull",
+        start: { x: 0, y: 0 },
+        end: { x: 900, y: 0 },
+        wall_role: "exterior",
+        wall_thickness_mm: 150,
+        semantic_role: "entrance_door",
+        exterior_normal_x1000: { x: 0, y: -1000 },
+        is_locked: false,
+      },
+      {
+        id: "op-sweep",
+        wall_id: "w1",
+        kind: "window",
+        offset_from_start_mm: 1500,
+        width_mm: 1650,
+        height_mm: 2000,
+        sill_height_mm: 0,
+        swing_side: "left",
+        swing_direction: "none",
+        start: { x: 1500, y: 0 },
+        end: { x: 3150, y: 0 },
+        wall_role: "exterior",
+        wall_thickness_mm: 150,
+        semantic_role: "sweep_window",
+        exterior_normal_x1000: { x: 0, y: -1000 },
+        is_locked: false,
+      },
+    ];
+    f1.outer_dimensions = [
+      {
+        start: { x: 0, y: 0 },
+        end: { x: 9100, y: 0 },
+        length_mm: 9100,
+        side_name: "south",
+        offset_mm: 700,
+      },
+    ];
+    vm.floorplan.floors.push({
+      id: f2Id,
+      floor_index: 2,
+      name: "2F",
+      fl_elevation_mm: 3350,
+      floor_height_mm: 2700,
+      default_ceiling_height_mm: 2400,
+      rooms: [
+        {
+          id: "void-locked",
+          name: "階段吹抜",
+          kind: "void",
+          polygon: stairFp,
+          ceiling_height_override_mm: null,
+          is_void: true,
+          finish_ref_id: null,
+          notes: "",
+          is_locked: true,
+        },
+      ],
+      walls: [],
+      columns: [],
+      openings: [],
+      stairs: [],
+      incoming_stairs: [
+        {
+          id: stairId,
+          from_floor_id: f1.id,
+          from_floor_name: "1F",
+          kind: "u_shaped",
+          footprint: stairFp,
+          step_count: 14,
+          corner_style: "winder2_per90",
+          turn_direction: "clockwise",
+          geometry: f1.stairs[0].geometry!,
+          is_locked: false,
+        },
+      ],
+      outer_dimensions: [],
+      is_locked: false,
+    });
+    vm.estimate.site_ratios = {
+      building_coverage_percent: 65.0,
+      building_coverage_limit_percent: 60.0,
+      floor_area_ratio_percent: 120.0,
+      floor_area_ratio_limit_percent: 200.0,
+      floor_tsubo_breakdown: [
+        { floor_name: "1F", tsubo: 18.0 },
+        { floor_name: "2F", tsubo: 16.0 },
+      ],
+    };
+
+    const { buildMoveStairWithVoidBatch } = await import("../canvas/patchBuilder");
+    const lockedMove = buildMoveStairWithVoidBatch(
+      f1.id,
+      f1.stairs[0],
+      { x: 910, y: 0 },
+      vm.floorplan.floors,
+    );
+    expect(lockedMove.ok).toBe(false);
+    if (!lockedMove.ok) {
+      expect(lockedMove.reason).toContain("ロック");
+    }
+
+    const baseClient = createInMemoryMockClient(vm);
+    render(<App client={baseClient} />);
+
+    // StatusBar 法規比率表示 + 超過赤強調
+    expect(await screen.findByTestId("status-floor-tsubo")).toHaveTextContent("1F:18.0坪");
+    expect(screen.getByTestId("status-coverage-ratio")).toHaveClass("ratio-exceeded");
+    expect(screen.getByTestId("status-far-ratio")).not.toHaveClass("ratio-exceeded");
+
+    // 玄関ドア・掃き出し窓 role 描画 & UP 表示 & 外周寸法線
+    const svg = screen.getByTestId("floorplan-svg");
+    expect(svg.querySelector('[data-role="entrance_door"]')).not.toBeNull();
+    expect(svg.querySelector('[data-role="sweep_window"]')).not.toBeNull();
+    expect(svg.querySelector('[data-layer="outer-dimensions"]')).not.toBeNull();
+    expect(svg.textContent).toContain("UP");
+    expect(svg.textContent).toContain("9,100mm");
+
+    // 2F 切替で incoming_stairs (DN) & 下階透かしトグル有効化
+    await user.click(screen.getByRole("button", { name: "2F" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("floorplan-svg").textContent).toContain("DN");
+    });
+    const underlayBtn = screen.getByRole("button", { name: "下階透かし" });
+    expect(underlayBtn).not.toBeDisabled();
+    await user.click(underlayBtn);
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("floorplan-svg").querySelector('[data-layer="underlay"]'),
+      ).not.toBeNull();
+    });
+  });
 });

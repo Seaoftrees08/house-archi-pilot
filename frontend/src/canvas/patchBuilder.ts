@@ -1,4 +1,5 @@
 import type {
+  CardinalSide,
   FloorViewDto,
   OpeningKind,
   PatchBatch,
@@ -8,7 +9,10 @@ import type {
   RoomKind,
   RoomViewDto,
   SelectedElementProperties,
+  StairCornerStyle,
   StairKind,
+  StairTurnDirection,
+  StairViewDto,
   WallRole,
   WallViewDto,
 } from "../api/types";
@@ -457,6 +461,111 @@ export function buildRemoveSelectionBatch(
   }
 }
 
+function sameFootprintBbox(a: Point2[], b: Point2[]): boolean {
+  if (a.length === 0 || b.length === 0) return false;
+  const bounds = (pts: Point2[]) => {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const p of pts) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+    }
+    return { minX, maxX, minY, maxY };
+  };
+  const ba = bounds(a);
+  const bb = bounds(b);
+  return (
+    ba.minX === bb.minX &&
+    ba.maxX === bb.maxX &&
+    ba.minY === bb.minY &&
+    ba.maxY === bb.maxY
+  );
+}
+
+export function buildMoveStairWithVoidBatch(
+  floorId: string,
+  stair: StairViewDto,
+  deltaMm: Point2,
+  floors: FloorViewDto[],
+): { ok: true; batch: PatchBatch } | { ok: false; reason: string } {
+  if (stair.is_locked) {
+    return { ok: false, reason: "階段がロックされているため移動できません" };
+  }
+  const toFloor = floors.find((f) => f.id === stair.to_floor);
+  const matchingVoid = toFloor?.rooms.find(
+    (r) =>
+      (r.is_void || r.kind === "void") &&
+      sameFootprintBbox(r.polygon, stair.footprint),
+  );
+  if (
+    matchingVoid &&
+    (toFloor?.is_locked || matchingVoid.is_locked)
+  ) {
+    return {
+      ok: false,
+      reason:
+        "到達階の階段吹抜がロックされているため移動できません（先に吹抜のロックを解除してください）",
+    };
+  }
+  const movedFootprint = stair.footprint.map((p) => ({
+    x: p.x + deltaMm.x,
+    y: p.y + deltaMm.y,
+  }));
+  const operations: PatchOp[] = [
+    {
+      op: "update_stair",
+      floor_id: floorId,
+      stair: {
+        id: stair.id,
+        kind: stair.kind,
+        footprint: movedFootprint,
+        width: stair.width_mm,
+        step_count: stair.step_count,
+        riser_height: stair.riser_height_mm,
+        tread_depth: stair.tread_depth_mm,
+        from_floor: stair.from_floor,
+        to_floor: stair.to_floor,
+        entry_side: stair.entry_side ?? null,
+        exit_side: stair.exit_side ?? null,
+        turn_direction: stair.turn_direction ?? "clockwise",
+        corner_style: stair.corner_style ?? "flat_landing",
+      },
+    },
+  ];
+  if (toFloor && matchingVoid) {
+    operations.push({
+      op: "update_room",
+      floor_id: toFloor.id,
+      room: {
+        id: matchingVoid.id,
+        name: matchingVoid.name,
+        kind: matchingVoid.kind,
+        polygon: matchingVoid.polygon.map((p) => ({
+          x: p.x + deltaMm.x,
+          y: p.y + deltaMm.y,
+        })),
+        ceiling_height_override: matchingVoid.ceiling_height_override_mm,
+        is_void: matchingVoid.is_void,
+        finish_ref_id: matchingVoid.finish_ref_id,
+        notes: matchingVoid.notes,
+      },
+    });
+  }
+  return {
+    ok: true,
+    batch: {
+      idempotency_key: crypto.randomUUID(),
+      source: "human",
+      description: "階段を移動（到達階吹抜も連動更新）",
+      operations,
+    },
+  };
+}
+
 export function buildAddStairBatch(
   floorId: string,
   p0: Point2,
@@ -464,6 +573,12 @@ export function buildAddStairBatch(
   kind: StairKind,
   toFloorId: string,
   createVoidOnToFloor = false,
+  options?: {
+    cornerStyle?: StairCornerStyle;
+    entrySide?: CardinalSide | null;
+    turnDirection?: StairTurnDirection;
+    floorHeightMm?: number;
+  },
 ): PatchBatch {
   const minX = Math.min(p0.x, p1.x);
   const maxX = Math.max(p0.x, p1.x);
@@ -477,6 +592,27 @@ export function buildAddStairBatch(
     { x: minX, y: maxY },
   ];
   const width = Math.max(750, Math.min(maxX - minX, maxY - minY));
+  const fh = options?.floorHeightMm ?? 2900;
+  const stepCount = Math.max(10, Math.min(20, Math.round(fh / 205)));
+  const riserHeight = Math.round(fh / stepCount);
+  const entrySide = options?.entrySide ?? null;
+  const turnDirection = options?.turnDirection ?? "clockwise";
+  const cornerStyle = options?.cornerStyle ?? "flat_landing";
+  const opposite = (s: CardinalSide): CardinalSide =>
+    s === "north" ? "south" : s === "south" ? "north" : s === "east" ? "west" : "east";
+  const rotateCw = (s: CardinalSide): CardinalSide =>
+    s === "north" ? "east" : s === "east" ? "south" : s === "south" ? "west" : "north";
+  const rotateCcw = (s: CardinalSide): CardinalSide =>
+    s === "north" ? "west" : s === "west" ? "south" : s === "south" ? "east" : "north";
+  const exitSide: CardinalSide | null = entrySide
+    ? kind === "straight"
+      ? opposite(entrySide)
+      : kind === "u_shaped"
+        ? entrySide
+        : turnDirection === "clockwise"
+          ? rotateCw(opposite(entrySide))
+          : rotateCcw(opposite(entrySide))
+    : null;
 
   const operations: PatchOp[] = [
     {
@@ -487,11 +623,15 @@ export function buildAddStairBatch(
         kind,
         footprint,
         width,
-        step_count: 14,
-        riser_height: 207,
+        step_count: stepCount,
+        riser_height: riserHeight,
         tread_depth: 220,
         from_floor: floorId,
         to_floor: toFloorId,
+        entry_side: entrySide,
+        exit_side: exitSide,
+        turn_direction: turnDirection,
+        corner_style: cornerStyle,
       },
     },
   ];
