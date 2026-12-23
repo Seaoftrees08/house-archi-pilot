@@ -4,7 +4,7 @@ use std::sync::Arc;
 use hap_engine::{ChangeSource, PatchBatch, PatchEngine, PatchOp};
 use hap_model::{
     AiActivityItem, AiActivityKind, AiActivityStatus, DesignBrief, DesignPrincipleAxis,
-    ProjectDocument, RoomKind,
+    OpeningKind, ProjectDocument, RoomKind,
 };
 use hap_validator::geometry::{abs_double_area, is_valid_simple_polygon};
 use hap_validator::{
@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::blueprint::CompileFloorplanBlueprintArgs;
-use crate::blueprint_compiler::{compile_floorplan_blueprint, render_floor_ascii_grid};
+use crate::blueprint_compiler::compile_floorplan_blueprint;
 use crate::budget::AreaBudgetReport;
 use crate::zoning::ZoningPlan;
 use crate::{
@@ -129,13 +129,24 @@ pub struct DetachedReviewOutcome {
     pub summary_message: String,
 }
 
+/// 必須要望（`must_haves`）充足チェック項目（Rust 確証 vs AI 未検証を明確に分離）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequirementCheckItem {
+    pub requirement: String,
+    pub verified_by_rust: bool,
+    pub satisfied: Option<bool>,
+    pub evidence: String,
+}
+
 /// レビュー AI 向け Read-Only システム指示。
 pub fn reviewer_system_instruction() -> &'static str {
     concat!(
         "You are an independent architectural floorplan reviewer (READ-ONLY).\n",
         "- Call the `review_floorplan` tool EXACTLY once.\n",
         "- You MUST NOT propose patches or blueprints directly.\n",
-        "- Base ALL findings strictly on the Rust-measured ASCII grids, room areas (tatami), hallway/storage ratios, circulation hops, quality score, and DesignBrief provided.\n",
+        "- Base ALL findings strictly on the Rust-measured ASCII grids (with D=Door, W=Window, UP=StairUp, DN=StairDown, and road edges), room dimensions/aspect ratios/max_inscribed rectangles, areas (tatami), hallway/storage ratios, circulation hops, quality score, Must-Haves Checklist, and DesignBrief provided.\n",
+        "- Any unsatisfied `must_haves` requirement (whether verified_by_rust=true with satisfied=false, OR verified_by_rust=false and missing from the plan) MUST be reported as `critical` severity.\n",
         "- Return at most 3 actionable_issues ordered by severity (critical/major/minor). If the plan is already solid against the DesignBrief, set verdict to \"approve\".\n",
         "- Respond in Japanese for summary/description/suggestion fields."
     )
@@ -185,8 +196,130 @@ fn short_room_label(name: &str, kind: RoomKind) -> String {
     .to_string()
 }
 
+/// 軸平行ポリゴンに対して、頂点のユニーク座標分割グリッド＋ヒストグラム法で最大内接矩形 (w_mm, d_mm) を返す。
+fn compute_max_inscribed_rect_mm(poly: &[hap_model::Point2]) -> Option<(i64, i64)> {
+    if poly.len() < 4 || !is_valid_simple_polygon(poly) {
+        return None;
+    }
+    let mut xs: Vec<i64> = poly.iter().map(|p| p.x.0).collect();
+    let mut ys: Vec<i64> = poly.iter().map(|p| p.y.0).collect();
+    xs.sort_unstable();
+    xs.dedup();
+    ys.sort_unstable();
+    ys.dedup();
+    if xs.len() < 2 || ys.len() < 2 {
+        return None;
+    }
+    let cols = xs.len() - 1;
+    let rows = ys.len() - 1;
+    let widths: Vec<i64> = xs.windows(2).map(|w| w[1] - w[0]).collect();
+    let heights: Vec<i64> = ys.windows(2).map(|w| w[1] - w[0]).collect();
+
+    let mut inside = vec![false; cols * rows];
+    for r in 0..rows {
+        let cy = ys[r] + heights[r] / 2;
+        for c in 0..cols {
+            let cx = xs[c] + widths[c] / 2;
+            inside[r * cols + c] = point_in_poly_even_odd(cx, cy, poly);
+        }
+    }
+
+    let mut best_area: i128 = 0;
+    let mut best_wh: Option<(i64, i64)> = None;
+    let mut col_h = vec![0_i64; cols];
+    for r in 0..rows {
+        for c in 0..cols {
+            if inside[r * cols + c] {
+                col_h[c] += heights[r];
+            } else {
+                col_h[c] = 0;
+            }
+        }
+        // 各連続区間 [c0..=c1] の最大面積矩形を評価
+        for c0 in 0..cols {
+            let mut min_h = col_h[c0];
+            if min_h <= 0 {
+                continue;
+            }
+            let mut span_w = 0_i64;
+            for c1 in c0..cols {
+                min_h = min_h.min(col_h[c1]);
+                if min_h <= 0 {
+                    break;
+                }
+                span_w += widths[c1];
+                let area = span_w as i128 * min_h as i128;
+                if area > best_area {
+                    best_area = area;
+                    best_wh = Some((span_w, min_h));
+                }
+            }
+        }
+    }
+    best_wh
+}
+
+fn polygon_bbox_wh(poly: &[hap_model::Point2]) -> Option<(i64, i64)> {
+    let min_x = poly.iter().map(|p| p.x.0).min()?;
+    let max_x = poly.iter().map(|p| p.x.0).max()?;
+    let min_y = poly.iter().map(|p| p.y.0).min()?;
+    let max_y = poly.iter().map(|p| p.y.0).max()?;
+    if max_x <= min_x || max_y <= min_y {
+        return None;
+    }
+    Some((max_x - min_x, max_y - min_y))
+}
+
+fn road_side_labels(doc: &ProjectDocument) -> BTreeSet<&'static str> {
+    let mut sides = BTreeSet::new();
+    let b = &doc.site.boundary;
+    if b.len() < 3 {
+        return sides;
+    }
+    let mut cx = 0_i128;
+    let mut cy = 0_i128;
+    for p in b {
+        cx += p.x.0 as i128;
+        cy += p.y.0 as i128;
+    }
+    let n = b.len() as i128;
+    let cx = cx / n;
+    let cy = cy / n;
+    for edge in &doc.site.road_edges {
+        if let (Some(a), Some(c)) = (b.get(edge.edge_index), b.get((edge.edge_index + 1) % b.len()))
+        {
+            let mx = (a.x.0 as i128 + c.x.0 as i128) / 2;
+            let my = (a.y.0 as i128 + c.y.0 as i128) / 2;
+            let dx = mx - cx;
+            let dy = my - cy;
+            if dx.abs() >= dy.abs() {
+                sides.insert(if dx >= 0 { "E" } else { "W" });
+            } else {
+                sides.insert(if dy >= 0 { "N" } else { "S" });
+            }
+        }
+    }
+    sides
+}
+
+fn opening_marker(kind: OpeningKind) -> char {
+    match kind {
+        OpeningKind::HingedDoor | OpeningKind::SlidingDoor | OpeningKind::DoubleDoor => 'D',
+        OpeningKind::Window | OpeningKind::FixedWindow => 'W',
+    }
+}
+
 fn render_doc_floor_ascii(doc: &ProjectDocument, floor: &hap_model::Floor) -> String {
     let pitch = doc.building.module_grid.pitch_mm().0.max(1);
+    let incoming_stairs: Vec<&hap_model::Stair> = doc
+        .building
+        .floors
+        .iter()
+        .filter(|f| f.id != floor.id)
+        .flat_map(|f| f.stairs.iter())
+        .filter(|s| s.to_floor == floor.id)
+        .collect();
+
     let mut min_x = i64::MAX;
     let mut min_y = i64::MAX;
     let mut max_x = i64::MIN;
@@ -199,7 +332,7 @@ fn render_doc_floor_ascii(doc: &ProjectDocument, floor: &hap_model::Floor) -> St
             max_y = max_y.max(p.y.0);
         }
     }
-    for s in &floor.stairs {
+    for s in floor.stairs.iter().chain(incoming_stairs.iter().copied()) {
         for p in &s.footprint {
             min_x = min_x.min(p.x.0);
             min_y = min_y.min(p.y.0);
@@ -222,31 +355,338 @@ fn render_doc_floor_ascii(doc: &ProjectDocument, floor: &hap_model::Floor) -> St
         let cy = min_y + y as i64 * pitch + pitch / 2;
         for x in 0..cols {
             let cx = min_x + x as i64 * pitch + pitch / 2;
-            if let Some((idx, _)) = floor
+            if floor
+                .stairs
+                .iter()
+                .any(|s| point_in_poly_even_odd(cx, cy, &s.footprint))
+            {
+                cells[y * cols + x] = Some("UP");
+            } else if incoming_stairs
+                .iter()
+                .any(|s| point_in_poly_even_odd(cx, cy, &s.footprint))
+            {
+                cells[y * cols + x] = Some("DN");
+            } else if let Some((idx, _)) = floor
                 .rooms
                 .iter()
                 .enumerate()
                 .find(|(_, r)| point_in_poly_even_odd(cx, cy, &r.polygon))
             {
                 cells[y * cols + x] = Some(labels[idx].as_str());
-            } else if floor
-                .stairs
-                .iter()
-                .any(|s| point_in_poly_even_odd(cx, cy, &s.footprint))
-            {
-                cells[y * cols + x] = Some("ST");
             }
         }
     }
-    render_floor_ascii_grid(
-        &floor.name,
-        pitch,
-        cols,
-        rows,
-        &cells,
-        &BTreeSet::new(),
-        &BTreeSet::new(),
-    )
+
+    // 建具中心位置に対応する壁境界（水平・垂直）を D / W マーカー化
+    let mut h_edges: Vec<Vec<char>> = vec![vec!['-'; cols]; rows + 1];
+    let mut v_edges: Vec<Vec<char>> = vec![vec!['|'; cols + 1]; rows];
+    for op in &floor.openings {
+        let Some(wall) = floor.walls.iter().find(|w| w.id == op.wall_id) else {
+            continue;
+        };
+        let dx = (wall.end.x.0 - wall.start.x.0) as f64;
+        let dy = (wall.end.y.0 - wall.start.y.0) as f64;
+        let len = (dx * dx + dy * dy).sqrt();
+        if len <= 1.0 {
+            continue;
+        }
+        let mid_dist = op.offset_from_start.0 as f64 + op.width.0 as f64 / 2.0;
+        let t = (mid_dist / len).clamp(0.0, 1.0);
+        let mx = wall.start.x.0 as f64 + dx * t;
+        let my = wall.start.y.0 as f64 + dy * t;
+        let marker = opening_marker(op.kind);
+        if dx.abs() >= dy.abs() {
+            // 水平壁
+            let col = (((mx - min_x as f64) / pitch as f64).floor() as isize)
+                .clamp(0, cols.saturating_sub(1) as isize) as usize;
+            let row_edge = (((my - min_y as f64) / pitch as f64).round() as isize)
+                .clamp(0, rows as isize) as usize;
+            h_edges[row_edge][col] = marker;
+        } else {
+            // 垂直壁
+            let col_edge = (((mx - min_x as f64) / pitch as f64).round() as isize)
+                .clamp(0, cols as isize) as usize;
+            let row = (((my - min_y as f64) / pitch as f64).floor() as isize)
+                .clamp(0, rows.saturating_sub(1) as isize) as usize;
+            v_edges[row][col_edge] = marker;
+        }
+    }
+
+    let roads = road_side_labels(doc);
+    let side_hdr = |s: &str| {
+        if roads.contains(s) {
+            format!("{s} (Road)")
+        } else {
+            s.to_string()
+        }
+    };
+
+    let mut out = String::new();
+    out.push_str(&format!(
+        "[{} ASCII Grid (cell={pitch}mm, {cols}x{rows})]\n",
+        floor.name
+    ));
+    out.push_str(&format!("        {}\n", side_hdr("N")));
+    out.push_str("    ");
+    for x in 0..cols {
+        out.push_str(&format!(" {x:>2}"));
+    }
+    out.push('\n');
+
+    let push_h_border = |out: &mut String, row_edge: usize| {
+        out.push_str("    +");
+        for x in 0..cols {
+            let ch = h_edges[row_edge][x];
+            if ch == 'D' || ch == 'W' {
+                out.push(ch);
+                out.push(ch);
+            } else {
+                // 内壁/外壁ともに視認できるよう境界線
+                out.push_str("--");
+            }
+            out.push('+');
+        }
+        out.push('\n');
+    };
+
+    push_h_border(&mut out, rows);
+    for y in (0..rows).rev() {
+        let left_lbl = if y == rows / 2 && roads.contains("W") {
+            "W"
+        } else {
+            " "
+        };
+        out.push_str(&format!("{left_lbl}{y:>2} "));
+        for x in 0..cols {
+            let vch = v_edges[y][x];
+            let show_v = vch == 'D'
+                || vch == 'W'
+                || x == 0
+                || cells[y * cols + x] != cells[y * cols + (x - 1)];
+            out.push(if show_v { vch } else { ' ' });
+            let tok = cells[y * cols + x].unwrap_or(".");
+            let short: String = tok.chars().take(2).collect();
+            out.push_str(&format!("{short:>2}"));
+        }
+        let end_v = v_edges[y][cols];
+        out.push(end_v);
+        if y == rows / 2 {
+            out.push_str(&format!(" {}", side_hdr("E")));
+        }
+        out.push('\n');
+        push_h_border(&mut out, y);
+    }
+    out.push_str(&format!("        {}\n", side_hdr("S")));
+    out.push_str("Legend: D=Door, W=Window, UP=StairUp, DN=StairDown\n");
+    out
+}
+
+fn extract_number_before(text: &str, units: &[&str]) -> Option<f64> {
+    for unit in units {
+        if let Some(idx) = text.find(unit) {
+            let prefix = &text[..idx];
+            let num_chars: String = prefix
+                .chars()
+                .rev()
+                .skip_while(|c| c.is_whitespace())
+                .take_while(|c| c.is_ascii_digit() || *c == '.')
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
+            if let Ok(v) = num_chars.parse::<f64>() {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+/// `DesignBrief.must_haves` の充足状態を Rust 確証 vs AI 未検証に厳密分離して評価する。
+/// 否定語を含む文および曖昧表現は誤爆防止のため必ず `verified_by_rust = false, satisfied = None` とする。
+pub fn evaluate_must_have_checks(doc: &ProjectDocument) -> Vec<RequirementCheckItem> {
+    let Some(brief) = &doc.design_brief else {
+        return Vec::new();
+    };
+    const NEGATION_TOKENS: &[&str] = &[
+        "不要",
+        "なし",
+        "無し",
+        "避け",
+        "いらない",
+        "置かない",
+        "作らない",
+        "設けない",
+        "禁止",
+    ];
+    let total_m2: f64 = doc
+        .building
+        .floors
+        .iter()
+        .flat_map(|f| f.rooms.iter())
+        .filter(|r| !r.is_void && r.kind != RoomKind::Void && r.kind != RoomKind::Balcony)
+        .filter(|r| is_valid_simple_polygon(&r.polygon))
+        .map(|r| abs_double_area(&r.polygon) as f64 / 2_000_000.0)
+        .sum();
+    let total_tsubo = total_m2 / 3.305785;
+
+    let has_room_matching = |pred: &dyn Fn(&hap_model::Floor, &hap_model::Room) -> bool| -> bool {
+        doc.building
+            .floors
+            .iter()
+            .any(|f| f.rooms.iter().any(|r| pred(f, r)))
+    };
+
+    brief
+        .must_haves
+        .iter()
+        .map(|req| {
+            let trimmed = req.trim();
+            if NEGATION_TOKENS.iter().any(|tok| trimmed.contains(tok)) {
+                return RequirementCheckItem {
+                    requirement: trimmed.to_string(),
+                    verified_by_rust: false,
+                    satisfied: None,
+                    evidence: "否定表現を含むためAIレビュー判定対象".to_string(),
+                };
+            }
+
+            let lower = trimmed.to_ascii_lowercase();
+
+            // 1. 部屋面積数値目標（例: LDK 16畳以上 / 主寝室8畳以上）
+            if let Some(target_tatami) = extract_number_before(trimmed, &["畳", "帖"]) {
+                let target_kind = if lower.contains("ldk") || trimmed.contains("リビング") {
+                    Some(RoomKind::Living)
+                } else if trimmed.contains("主寝室") || trimmed.contains("寝室") {
+                    Some(RoomKind::Bedroom)
+                } else {
+                    None
+                };
+                if let Some(kind) = target_kind {
+                    let best = doc
+                        .building
+                        .floors
+                        .iter()
+                        .flat_map(|f| f.rooms.iter())
+                        .filter(|r| r.kind == kind && is_valid_simple_polygon(&r.polygon))
+                        .map(|r| abs_double_area(&r.polygon) as f64 / 2_000_000.0 / 1.6562)
+                        .fold(0.0_f64, f64::max);
+                    let ok = best + 0.05 >= target_tatami;
+                    return RequirementCheckItem {
+                        requirement: trimmed.to_string(),
+                        verified_by_rust: true,
+                        satisfied: Some(ok),
+                        evidence: format!("実測最大 {best:.1}畳 (目標 {target_tatami:.1}畳)"),
+                    };
+                }
+            }
+
+            // 2. 延床坪数目標
+            if let Some(target_tsubo) = extract_number_before(trimmed, &["坪"]) {
+                let ok = (total_tsubo - target_tsubo).abs() <= 2.0 || total_tsubo >= target_tsubo;
+                return RequirementCheckItem {
+                    requirement: trimmed.to_string(),
+                    verified_by_rust: true,
+                    satisfied: Some(ok),
+                    evidence: format!("実測延床 {total_tsubo:.1}坪 (目安 {target_tsubo:.1}坪)"),
+                };
+            }
+
+            // 3. 階数目標
+            if trimmed.contains("平屋") {
+                let ok = doc.building.floors.len() == 1;
+                return RequirementCheckItem {
+                    requirement: trimmed.to_string(),
+                    verified_by_rust: true,
+                    satisfied: Some(ok),
+                    evidence: format!("階数 {}階", doc.building.floors.len()),
+                };
+            }
+            if trimmed.contains("2階建") {
+                let ok = doc.building.floors.len() == 2;
+                return RequirementCheckItem {
+                    requirement: trimmed.to_string(),
+                    verified_by_rust: true,
+                    satisfied: Some(ok),
+                    evidence: format!("階数 {}階", doc.building.floors.len()),
+                };
+            }
+            if trimmed.contains("3階建") {
+                let ok = doc.building.floors.len() == 3;
+                return RequirementCheckItem {
+                    requirement: trimmed.to_string(),
+                    verified_by_rust: true,
+                    satisfied: Some(ok),
+                    evidence: format!("階数 {}階", doc.building.floors.len()),
+                };
+            }
+
+            // 4. 明確な部屋/設備存在パターン
+            let presence_rules: &[(&[&str], &str)] = &[
+                (&["2階トイレ", "2fトイレ"], "2Fトイレ"),
+                (&["パントリー", "食品庫", "食料庫"], "パントリー"),
+                (
+                    &["シューズクローク", "scl", "土間収納", "玄関収納"],
+                    "シューズクローク",
+                ),
+                (
+                    &["ウォークインクローゼット", "wic"],
+                    "ウォークインクローゼット",
+                ),
+                (
+                    &["ファミリークローゼット", "ファミクロ"],
+                    "ファミリークローゼット",
+                ),
+                (&["和室", "畳コーナー"], "和室"),
+                (&["書斎", "ワークスペース", "テレワーク"], "書斎"),
+                (&["バルコニー", "ベランダ"], "バルコニー"),
+                (&["吹抜", "吹き抜け"], "吹抜"),
+                (&["ランドリー", "脱衣室"], "ランドリー/脱衣室"),
+            ];
+            for (keys, label) in presence_rules {
+                if keys
+                    .iter()
+                    .any(|k| lower.contains(k) || trimmed.contains(k))
+                {
+                    let ok = if *label == "2Fトイレ" {
+                        has_room_matching(&|f, r| f.floor_index == 2 && r.kind == RoomKind::Toilet)
+                    } else if *label == "バルコニー" {
+                        has_room_matching(&|_, r| {
+                            r.kind == RoomKind::Balcony
+                                || r.name.contains("バルコニー")
+                                || r.name.contains("ベランダ")
+                        })
+                    } else if *label == "吹抜" {
+                        has_room_matching(&|_, r| {
+                            r.is_void || r.kind == RoomKind::Void || r.name.contains("吹")
+                        })
+                    } else {
+                        has_room_matching(&|_, r| {
+                            let rn = r.name.to_ascii_lowercase();
+                            keys.iter().any(|k| rn.contains(k) || r.name.contains(k))
+                        })
+                    };
+                    return RequirementCheckItem {
+                        requirement: trimmed.to_string(),
+                        verified_by_rust: true,
+                        satisfied: Some(ok),
+                        evidence: if ok {
+                            format!("{label}あり")
+                        } else {
+                            format!("{label}未配置")
+                        },
+                    };
+                }
+            }
+
+            RequirementCheckItem {
+                requirement: trimmed.to_string(),
+                verified_by_rust: false,
+                satisfied: None,
+                evidence: "AIレビュー判定対象".to_string(),
+            }
+        })
+        .collect()
 }
 
 /// レビュー AI へ渡す Rust 計測済み Read-Only レポートを生成する。
@@ -318,8 +758,27 @@ pub fn build_reviewer_input_report(
             }
             let m2 = abs_double_area(&r.polygon) as f64 / 2_000_000.0;
             let tatami = m2 / 1.6562;
+            let dims_info = match (
+                polygon_bbox_wh(&r.polygon),
+                compute_max_inscribed_rect_mm(&r.polygon),
+            ) {
+                (Some((w, d)), Some((iw, id))) => {
+                    let long = w.max(d) as f64;
+                    let short = w.min(d).max(1) as f64;
+                    format!(
+                        ", {w}×{d}mm, aspect={:.2}, max_inscribed={iw}×{id}mm",
+                        long / short
+                    )
+                }
+                (Some((w, d)), None) => {
+                    let long = w.max(d) as f64;
+                    let short = w.min(d).max(1) as f64;
+                    format!(", {w}×{d}mm, aspect={:.2}", long / short)
+                }
+                _ => String::new(),
+            };
             out.push_str(&format!(
-                "  - {} ({:?}): {:.1}畳 ({:.2}m²)\n",
+                "  - {} ({:?}): {:.1}畳 ({:.2}m²{dims_info})\n",
                 r.name, r.kind, tatami, m2
             ));
             if !r.is_void && r.kind != RoomKind::Void && r.kind != RoomKind::Balcony {
@@ -346,6 +805,22 @@ pub fn build_reviewer_input_report(
             "Total storage ratio: {:.1}%\n",
             total_storage_m2 * 100.0 / total_interior_m2
         ));
+    }
+
+    let checks = evaluate_must_have_checks(doc);
+    if !checks.is_empty() {
+        out.push_str("\nMust-Haves Checklist:\n");
+        for item in &checks {
+            let status = match (item.verified_by_rust, item.satisfied) {
+                (true, Some(true)) => "[RUST:OK]",
+                (true, Some(false)) => "[RUST:MISSING]",
+                _ => "[AI:CHECK]",
+            };
+            out.push_str(&format!(
+                "  - {status} {} ({})\n",
+                item.requirement, item.evidence
+            ));
+        }
     }
 
     if !quality_score.deductions.is_empty() {
@@ -461,6 +936,10 @@ pub(crate) async fn run_auto_review_rounds(
             }
         };
     let mut best_proposal = initial_proposal;
+    let baseline_score = best_proposal
+        .baseline_score_total
+        .unwrap_or(best_score.total);
+    best_proposal.baseline_score_total = Some(baseline_score);
     let mut last_blueprint = ctx.last_blueprint.clone();
     let mut all_secrets: Vec<String> = ctx.secrets.to_vec();
     for s in &ctx.reviewer.secrets {
@@ -608,184 +1087,189 @@ pub(crate) async fn run_auto_review_rounds(
             };
         }
 
-        // 設計 AI へ改善指摘を渡して修正 Blueprint を生成
-        let feedback = format!(
+        // 設計 AI へ改善指摘を渡して修正 Blueprint を生成（JSON不正/コンパイル失敗時は最大 1 回自己修正リトライ）
+        let mut retry_feedback = format!(
             "Independent review requested revisions:\n{}\nRevise your previous blueprint to address these issues while keeping all validation rules passing.",
             format_review_detail(&review_report)
         );
-        let stage3_ctx = serde_json::json!({
-            "area_budget": ctx.budget,
-            "zoning_plan": ctx.zoning,
-            "previous_blueprint": last_blueprint,
-            "current_quality_score": best_score,
-        });
-        let revise_req = LlmRequest {
-            model_name: ctx.designer_model_name.to_string(),
-            system_instruction: crate::stage_pipeline_system_instruction().to_string(),
-            user_prompt: ctx.user_prompt.to_string(),
-            context_json: sanitize_secrets(&stage3_ctx.to_string(), all_secrets),
-            feedback_diagnostics: Some(sanitize_secrets(&feedback, all_secrets)),
-            attempt: round,
-            conversation_history: Vec::new(),
-            thinking_effort: ctx.thinking_effort,
-            tool_mode: AiToolMode::Stage3Blueprint,
-        };
-        tool_calls.push("compile_floorplan_blueprint".to_string());
-        let rev_resp_opt = tokio::select! {
-            res = ctx.designer_provider.generate(revise_req) => Some(res),
-            _ = async {
-                if let Some(rx) = cancel_rx.as_mut() {
-                    while !*rx.borrow() {
-                        if rx.changed().await.is_err() {
-                            std::future::pending::<()>().await;
-                        }
-                    }
-                } else {
-                    std::future::pending::<()>().await;
-                }
-            } => None,
-        };
-        let Some(rev_resp_res) = rev_resp_opt else {
-            return AutoReviewResult {
-                proposal: best_proposal,
-                token_usage: usage,
-                tool_calls,
-                validation_reports,
-                cancelled: true,
-            };
-        };
-        let rev_resp = match rev_resp_res {
-            Ok(r) => r,
-            Err(_) => {
-                emit_activity(AiActivityItem {
-                    id: format!("review-keep-r{round}"),
-                    kind: AiActivityKind::Review,
-                    status: AiActivityStatus::Completed,
-                    summary: "レビュー改善案が検証未達／退行のため最良案を維持".to_string(),
-                    detail: Some(
-                        "設計 AI の修正応答取得に失敗したため最良案を保持しました。".to_string(),
-                    ),
-                    duration_ms: None,
-                    badge: Some("最良案維持".to_string()),
-                });
-                break;
+        let mut adopted_this_round = false;
+        let mut last_failure_detail: Option<String> = None;
+        for rev_attempt in 0..=1u8 {
+            if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+                return AutoReviewResult {
+                    proposal: best_proposal,
+                    token_usage: usage,
+                    tool_calls,
+                    validation_reports,
+                    cancelled: true,
+                };
             }
-        };
-        usage.input_tokens += rev_resp.token_usage.input_tokens;
-        usage.output_tokens += rev_resp.token_usage.output_tokens;
-
-        let raw_bp = rev_resp
-            .tool_calls
-            .iter()
-            .find(|c| c.name == "compile_floorplan_blueprint")
-            .map(|c| c.arguments_json.as_str())
-            .unwrap_or("");
-        let parsed_bp: CompileFloorplanBlueprintArgs =
-            match serde_json::from_str(strip_markdown_json_fence(raw_bp)) {
-                Ok(b) => b,
+            let stage3_ctx = serde_json::json!({
+                "area_budget": ctx.budget,
+                "zoning_plan": ctx.zoning,
+                "previous_blueprint": last_blueprint,
+                "current_quality_score": best_score,
+            });
+            let revise_req = LlmRequest {
+                model_name: ctx.designer_model_name.to_string(),
+                system_instruction: crate::stage_pipeline_system_instruction().to_string(),
+                user_prompt: ctx.user_prompt.to_string(),
+                context_json: sanitize_secrets(&stage3_ctx.to_string(), all_secrets),
+                feedback_diagnostics: Some(sanitize_secrets(&retry_feedback, all_secrets)),
+                attempt: round + rev_attempt,
+                conversation_history: Vec::new(),
+                thinking_effort: ctx.thinking_effort,
+                tool_mode: AiToolMode::Stage3Blueprint,
+            };
+            tool_calls.push("compile_floorplan_blueprint".to_string());
+            let rev_resp_opt = tokio::select! {
+                res = ctx.designer_provider.generate(revise_req) => Some(res),
+                _ = async {
+                    if let Some(rx) = cancel_rx.as_mut() {
+                        while !*rx.borrow() {
+                            if rx.changed().await.is_err() {
+                                std::future::pending::<()>().await;
+                            }
+                        }
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => None,
+            };
+            let Some(rev_resp_res) = rev_resp_opt else {
+                return AutoReviewResult {
+                    proposal: best_proposal,
+                    token_usage: usage,
+                    tool_calls,
+                    validation_reports,
+                    cancelled: true,
+                };
+            };
+            let rev_resp = match rev_resp_res {
+                Ok(r) => r,
                 Err(_) => {
-                    emit_activity(AiActivityItem {
-                        id: format!("review-keep-r{round}"),
-                        kind: AiActivityKind::Review,
-                        status: AiActivityStatus::Completed,
-                        summary: "レビュー改善案が検証未達／退行のため最良案を維持".to_string(),
-                        detail: Some(
-                            "修正 Blueprint の JSON 形式が不正だったため最良案を保持しました。"
-                                .to_string(),
-                        ),
-                        duration_ms: None,
-                        badge: Some("最良案維持".to_string()),
-                    });
+                    last_failure_detail = Some(
+                        "設計 AI の修正応答取得に失敗したため最良案を保持しました。".to_string(),
+                    );
                     break;
                 }
             };
+            usage.input_tokens += rev_resp.token_usage.input_tokens;
+            usage.output_tokens += rev_resp.token_usage.output_tokens;
 
-        let compiled = match compile_floorplan_blueprint(
-            ctx.base_engine,
-            &parsed_bp,
-            Some(ctx.zoning),
-            &cfg,
-        ) {
-            Ok(c) => c,
-            Err(err) => {
-                emit_activity(AiActivityItem {
-                    id: format!("review-keep-r{round}"),
-                    kind: AiActivityKind::Review,
-                    status: AiActivityStatus::Completed,
-                    summary: "レビュー改善案が検証未達／退行のため最良案を維持".to_string(),
-                    detail: Some(sanitize_secrets(
+            let raw_bp = rev_resp
+                .tool_calls
+                .iter()
+                .find(|c| c.name == "compile_floorplan_blueprint")
+                .map(|c| c.arguments_json.as_str())
+                .unwrap_or("");
+            let parsed_bp: CompileFloorplanBlueprintArgs =
+                match serde_json::from_str(strip_markdown_json_fence(raw_bp)) {
+                    Ok(b) => b,
+                    Err(err) => {
+                        let safe_err = sanitize_secrets(&err.to_string(), all_secrets);
+                        last_failure_detail = Some(format!(
+                            "修正 Blueprint の JSON 形式が不正だったため最良案を保持しました: {safe_err}"
+                        ));
+                        retry_feedback = format!(
+                            "Previous compile_floorplan_blueprint JSON failed to parse: {safe_err}\nFix the JSON and call compile_floorplan_blueprint again."
+                        );
+                        continue;
+                    }
+                };
+
+            let compiled = match compile_floorplan_blueprint(
+                ctx.base_engine,
+                &parsed_bp,
+                Some(ctx.zoning),
+                &cfg,
+            ) {
+                Ok(c) => c,
+                Err(err) => {
+                    let safe_err = sanitize_secrets(
                         &format!("修正 Blueprint が BlueprintFull 検証に失敗: {err}"),
                         all_secrets,
-                    )),
-                    duration_ms: None,
-                    badge: Some("最良案維持".to_string()),
-                });
-                break;
-            }
-        };
-
-        let mut rev_batch = compiled.batch;
-        let new_idempotency = Uuid::new_v4().to_string();
-        rev_batch.idempotency_key = new_idempotency.clone();
-        let (rev_doc, rev_rep, rev_score) =
-            match evaluate_staged_proposal(ctx.base_engine, &rev_batch, &cfg) {
-                Ok(v) => v,
-                Err(err) => {
-                    emit_activity(AiActivityItem {
-                        id: format!("review-keep-r{round}"),
-                        kind: AiActivityKind::Review,
-                        status: AiActivityStatus::Completed,
-                        summary: "レビュー改善案が検証未達／退行のため最良案を維持".to_string(),
-                        detail: Some(sanitize_secrets(&err, all_secrets)),
-                        duration_ms: None,
-                        badge: Some("最良案維持".to_string()),
-                    });
-                    break;
+                    );
+                    last_failure_detail = Some(safe_err.clone());
+                    retry_feedback = format!(
+                        "Blueprint compilation failed (attempt {}): {safe_err}\nFix and call compile_floorplan_blueprint again.",
+                        rev_attempt + 1
+                    );
+                    continue;
                 }
             };
 
-        if rev_score.total < best_score.total {
+            let mut rev_batch = compiled.batch;
+            let new_idempotency = Uuid::new_v4().to_string();
+            rev_batch.idempotency_key = new_idempotency;
+            let (rev_doc, rev_rep, rev_score) =
+                match evaluate_staged_proposal(ctx.base_engine, &rev_batch, &cfg) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        let safe_err = sanitize_secrets(&err, all_secrets);
+                        last_failure_detail = Some(safe_err.clone());
+                        retry_feedback = format!(
+                            "BlueprintFull validation failed: {safe_err}\nFix and call compile_floorplan_blueprint again."
+                        );
+                        continue;
+                    }
+                };
+
+            if rev_score.total + 3 < baseline_score {
+                last_failure_detail = Some(format!(
+                    "スコアが {}点 → {}点（初回基準 {}点比 -3点超過）へ退行したため改善案を破棄し、最良案を維持しました。",
+                    best_score.total, rev_score.total, baseline_score
+                ));
+                break;
+            }
+
+            let delta = rev_score.total as i32 - best_score.total as i32;
+            validation_reports.push(rev_rep.clone());
+            let new_run_id = make_revised_run_id(&orig_run_id, round);
+            let safe_rat = sanitize_secrets(&rev_batch.description, all_secrets);
+            emit_activity(AiActivityItem {
+                id: format!("review-adopt-r{round}"),
+                kind: AiActivityKind::Review,
+                status: AiActivityStatus::Completed,
+                summary: format!(
+                    "レビュー改善案を採用 ({}点 → {}点, {:+})",
+                    best_score.total, rev_score.total, delta
+                ),
+                detail: None,
+                duration_ms: None,
+                badge: Some("改善採用".to_string()),
+            });
+            best_proposal = PendingProposal {
+                run_id: new_run_id,
+                base_revision: best_proposal.base_revision,
+                batch: rev_batch,
+                rationale: safe_rat,
+                report: rev_rep.clone(),
+                designer_profile_id: best_proposal.designer_profile_id.clone(),
+                baseline_score_total: Some(baseline_score),
+                source_blueprint: Some(parsed_bp.clone()),
+                source_budget: best_proposal.source_budget.clone(),
+                source_zoning: best_proposal.source_zoning.clone(),
+            };
+            best_doc = rev_doc;
+            best_rep = rev_rep;
+            best_score = rev_score;
+            last_blueprint = parsed_bp;
+            adopted_this_round = true;
+            break;
+        }
+        if !adopted_this_round {
             emit_activity(AiActivityItem {
                 id: format!("review-keep-r{round}"),
                 kind: AiActivityKind::Review,
                 status: AiActivityStatus::Completed,
                 summary: "レビュー改善案が検証未達／退行のため最良案を維持".to_string(),
-                detail: Some(format!(
-                    "スコアが {}点 → {}点 へ退行したため改善案を破棄し、最良案を維持しました。",
-                    best_score.total, rev_score.total
-                )),
+                detail: last_failure_detail,
                 duration_ms: None,
                 badge: Some("最良案維持".to_string()),
             });
             break;
         }
-
-        validation_reports.push(rev_rep.clone());
-        let new_run_id = make_revised_run_id(&orig_run_id, round);
-        let safe_rat = sanitize_secrets(&rev_batch.description, all_secrets);
-        emit_activity(AiActivityItem {
-            id: format!("review-adopt-r{round}"),
-            kind: AiActivityKind::Review,
-            status: AiActivityStatus::Completed,
-            summary: format!(
-                "レビュー改善案を採用 ({}点 → {}点)",
-                best_score.total, rev_score.total
-            ),
-            detail: None,
-            duration_ms: None,
-            badge: Some("改善採用".to_string()),
-        });
-        best_proposal = PendingProposal {
-            run_id: new_run_id,
-            base_revision: best_proposal.base_revision,
-            batch: rev_batch,
-            rationale: safe_rat,
-            report: rev_rep.clone(),
-        };
-        best_doc = rev_doc;
-        best_rep = rev_rep;
-        best_score = rev_score;
-        last_blueprint = parsed_bp;
     }
 
     AutoReviewResult {
@@ -1030,7 +1514,226 @@ pub async fn execute_detached_review_with_activities(
         };
     }
 
-    // 設計 AI へ修正パッチを依頼（IncrementalPatchOnly）し、元提案と合成後に BlueprintFull 検証＆非退行チェック
+    // 手動レビューで source_blueprint があり対象階がロックされていない場合は Stage3Blueprint 再コンパイル（最大1回リトライ）
+    let baseline_score = orig.baseline_score_total.unwrap_or(best_score.total);
+    let any_floor_locked = input.engine_snapshot.document().building.floors.iter().any(|f| {
+        input
+            .engine_snapshot
+            .document()
+            .locks
+            .is_effectively_locked(
+                input.engine_snapshot.document(),
+                &hap_model::LockTarget::Floor(f.id),
+            )
+    });
+    if let Some(prev_bp) = orig.source_blueprint.clone()
+        && !any_floor_locked
+    {
+        let mut retry_feedback = format!(
+            "Independent review requested revisions:\n{}\nRevise your previous blueprint to address these issues while keeping all validation rules passing.",
+            safe_detail
+        );
+        let mut last_err_msg = String::new();
+        for rev_attempt in 0..=1u8 {
+            let stage3_ctx = serde_json::json!({
+                "area_budget": orig.source_budget,
+                "zoning_plan": orig.source_zoning,
+                "previous_blueprint": prev_bp,
+                "current_quality_score": best_score,
+            });
+            let revise_req = LlmRequest {
+                model_name: input.designer_model_name.clone(),
+                system_instruction: crate::stage_pipeline_system_instruction().to_string(),
+                user_prompt: "レビュー指摘を反映して直前 Blueprint を部分修正し、compile_floorplan_blueprint を呼び出してください。".to_string(),
+                context_json: sanitize_secrets(&stage3_ctx.to_string(), &input.secrets),
+                feedback_diagnostics: Some(sanitize_secrets(&retry_feedback, &input.secrets)),
+                attempt: rev_attempt,
+                conversation_history: Vec::new(),
+                thinking_effort: input.thinking_effort,
+                tool_mode: AiToolMode::Stage3Blueprint,
+            };
+            let rev_resp_opt = tokio::select! {
+                res = designer_provider.generate(revise_req) => Some(res),
+                _ = async {
+                    if let Some(rx) = cancel_opt.as_mut() {
+                        while !*rx.borrow() {
+                            if rx.changed().await.is_err() {
+                                std::future::pending::<()>().await;
+                            }
+                        }
+                    }
+                } => None,
+            };
+            let Some(rev_resp_res) = rev_resp_opt else {
+                return DetachedReviewOutcome {
+                    session_id: input.session_id.clone(),
+                    original_run_id: orig_run_id,
+                    final_proposal: orig,
+                    replaced: false,
+                    cancelled: true,
+                    review_report: Some(review_report),
+                    token_usage: usage,
+                    activities: recorder.finish(),
+                    summary_message: "レビュー修正中にキャンセルしました（元の提案を維持）。".to_string(),
+                };
+            };
+            let rev_resp = match rev_resp_res {
+                Ok(r) => r,
+                Err(err) => {
+                    last_err_msg = sanitize_secrets(&err.to_string(), &input.secrets);
+                    break;
+                }
+            };
+            usage.input_tokens += rev_resp.token_usage.input_tokens;
+            usage.output_tokens += rev_resp.token_usage.output_tokens;
+
+            let raw_bp = rev_resp
+                .tool_calls
+                .iter()
+                .find(|c| c.name == "compile_floorplan_blueprint")
+                .map(|c| c.arguments_json.as_str())
+                .unwrap_or("");
+            let parsed_bp: CompileFloorplanBlueprintArgs =
+                match serde_json::from_str(strip_markdown_json_fence(raw_bp)) {
+                    Ok(b) => b,
+                    Err(err) => {
+                        last_err_msg = sanitize_secrets(&err.to_string(), &input.secrets);
+                        retry_feedback = format!(
+                            "Previous compile_floorplan_blueprint JSON failed to parse: {last_err_msg}\nFix the JSON and call compile_floorplan_blueprint again."
+                        );
+                        continue;
+                    }
+                };
+            let compiled = match compile_floorplan_blueprint(
+                &input.engine_snapshot,
+                &parsed_bp,
+                orig.source_zoning.as_ref(),
+                &cfg,
+            ) {
+                Ok(c) => c,
+                Err(err) => {
+                    last_err_msg = sanitize_secrets(&err.to_string(), &input.secrets);
+                    retry_feedback = format!(
+                        "Blueprint compilation failed (attempt {}): {last_err_msg}\nAddress both the review issues and this error, then call compile_floorplan_blueprint again.",
+                        rev_attempt + 1
+                    );
+                    continue;
+                }
+            };
+
+            let mut rev_batch = compiled.batch;
+            rev_batch.idempotency_key = Uuid::new_v4().to_string();
+            let (_, rev_rep, rev_score) =
+                match evaluate_staged_proposal(&input.engine_snapshot, &rev_batch, &cfg) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        last_err_msg = sanitize_secrets(&err, &input.secrets);
+                        retry_feedback = format!(
+                            "BlueprintFull validation failed: {last_err_msg}\nFix and call compile_floorplan_blueprint again."
+                        );
+                        continue;
+                    }
+                };
+
+            if rev_score.total + 3 < baseline_score {
+                let keep_id = recorder.next_id("review-keep");
+                recorder.emit(AiActivityItem {
+                    id: keep_id,
+                    kind: AiActivityKind::Review,
+                    status: AiActivityStatus::Completed,
+                    summary: "レビュー改善案が検証未達／退行のため最良案を維持".to_string(),
+                    detail: Some(format!(
+                        "スコアが {}点 → {}点（初回基準 {}点比 -3点超過）へ退行したため改善案を破棄しました。",
+                        best_score.total, rev_score.total, baseline_score
+                    )),
+                    duration_ms: None,
+                    badge: Some("最良案維持".to_string()),
+                });
+                return DetachedReviewOutcome {
+                    session_id: input.session_id.clone(),
+                    original_run_id: orig_run_id,
+                    final_proposal: orig,
+                    replaced: false,
+                    cancelled: false,
+                    review_report: Some(review_report),
+                    token_usage: usage,
+                    activities: recorder.finish(),
+                    summary_message: format!(
+                        "レビュー改善案が品質退行（{}点 → {}点、初回基準 {}点比 -3点超過）したため最良案を維持しました。",
+                        best_score.total, rev_score.total, baseline_score
+                    ),
+                };
+            }
+
+            let delta = rev_score.total as i32 - best_score.total as i32;
+            let new_run_id = make_revised_run_id(&orig_run_id, 1);
+            let safe_rat = sanitize_secrets(&rev_batch.description, &input.secrets);
+            let adopt_id = recorder.next_id("review-adopt");
+            recorder.emit(AiActivityItem {
+                id: adopt_id,
+                kind: AiActivityKind::Review,
+                status: AiActivityStatus::Completed,
+                summary: format!(
+                    "レビュー改善案を採用 ({}点 → {}点, {:+})",
+                    best_score.total, rev_score.total, delta
+                ),
+                detail: None,
+                duration_ms: None,
+                badge: Some("改善採用".to_string()),
+            });
+            return DetachedReviewOutcome {
+                session_id: input.session_id.clone(),
+                original_run_id: orig_run_id,
+                final_proposal: PendingProposal {
+                    run_id: new_run_id,
+                    base_revision: orig.base_revision,
+                    batch: rev_batch,
+                    rationale: safe_rat,
+                    report: rev_rep,
+                    designer_profile_id: orig.designer_profile_id.clone(),
+                    baseline_score_total: Some(baseline_score),
+                    source_blueprint: Some(parsed_bp),
+                    source_budget: orig.source_budget.clone(),
+                    source_zoning: orig.source_zoning.clone(),
+                },
+                replaced: true,
+                cancelled: false,
+                review_report: Some(review_report),
+                token_usage: usage,
+                activities: recorder.finish(),
+                summary_message: format!(
+                    "別 AI レビュー指摘を Blueprint 再コンパイルで反映しました（{}点 → {}点, {:+}、初回基準 {}点）。",
+                    best_score.total, rev_score.total, delta, baseline_score
+                ),
+            };
+        }
+
+        let keep_id = recorder.next_id("review-keep");
+        recorder.emit(AiActivityItem {
+            id: keep_id,
+            kind: AiActivityKind::Review,
+            status: AiActivityStatus::Completed,
+            summary: "レビュー改善案が検証未達／退行のため最良案を維持".to_string(),
+            detail: Some(last_err_msg.clone()),
+            duration_ms: None,
+            badge: Some("最良案維持".to_string()),
+        });
+        return DetachedReviewOutcome {
+            session_id: input.session_id.clone(),
+            original_run_id: orig_run_id,
+            final_proposal: orig,
+            replaced: false,
+            cancelled: false,
+            review_report: Some(review_report),
+            token_usage: usage,
+            activities: recorder.finish(),
+            summary_message: format!(
+                "レビュー改善案の Blueprint 再コンパイルに失敗したため最良案を維持しました: {last_err_msg}"
+            ),
+        };
+    }
+
+    // フォールバック: source_blueprint がない／ロック階あり時は IncrementalPatchOnly
     let (doc_ctx_str, _) = crate::build_sanitized_context(&best_doc, "", &input.secrets);
     let revise_req = LlmRequest {
         model_name: input.designer_model_name.clone(),
@@ -1229,6 +1932,8 @@ pub async fn execute_detached_review_with_activities(
             }
         };
 
+    // フォールバック時は厳格な非退行判定（rev_score < best_score で破棄）を維持する。
+    // （Blueprint 再コンパイル経路のみ、Critical/Major 指摘修正向けに初回基準 -3 点以内を許容）
     if rev_score.total < best_score.total {
         let keep_id = recorder.next_id("review-keep");
         recorder.emit(AiActivityItem {
@@ -1259,6 +1964,7 @@ pub async fn execute_detached_review_with_activities(
         };
     }
 
+    let delta = rev_score.total as i32 - best_score.total as i32;
     let new_run_id = make_revised_run_id(&orig_run_id, 1);
     let safe_rat = sanitize_secrets(&combined_batch.description, &input.secrets);
     let adopt_id = recorder.next_id("review-adopt");
@@ -1267,8 +1973,8 @@ pub async fn execute_detached_review_with_activities(
         kind: AiActivityKind::Review,
         status: AiActivityStatus::Completed,
         summary: format!(
-            "レビュー改善案を採用 ({}点 → {}点)",
-            best_score.total, rev_score.total
+            "レビュー改善案を採用 ({}点 → {}点, {:+})",
+            best_score.total, rev_score.total, delta
         ),
         detail: None,
         duration_ms: None,
@@ -1284,6 +1990,11 @@ pub async fn execute_detached_review_with_activities(
             batch: combined_batch,
             rationale: safe_rat,
             report: rev_rep,
+            designer_profile_id: orig.designer_profile_id.clone(),
+            baseline_score_total: Some(baseline_score),
+            source_blueprint: orig.source_blueprint.clone(),
+            source_budget: orig.source_budget.clone(),
+            source_zoning: orig.source_zoning.clone(),
         },
         replaced: true,
         cancelled: false,
@@ -1291,8 +2002,8 @@ pub async fn execute_detached_review_with_activities(
         token_usage: usage,
         activities: recorder.finish(),
         summary_message: format!(
-            "別 AI レビュー指摘を反映した改善案を採用しました（{}点 → {}点）。",
-            best_score.total, rev_score.total
+            "別 AI レビュー指摘を反映した改善案を採用しました（{}点 → {}点, {:+}）。",
+            best_score.total, rev_score.total, delta
         ),
     }
 }

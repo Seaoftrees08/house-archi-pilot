@@ -49,7 +49,8 @@ pub use providers::{
 };
 pub use reviewer::{
     DetachedReviewInput, DetachedReviewOutcome, FloorplanReviewReport, ProposeDesignBriefArgs,
-    ReviewIssue, ReviewIssueSeverity, ReviewVerdict, ReviewerConfig, build_reviewer_input_report,
+    RequirementCheckItem, ReviewIssue, ReviewIssueSeverity, ReviewVerdict, ReviewerConfig,
+    build_reviewer_input_report, evaluate_must_have_checks,
     execute_detached_review_with_activities, reviewer_system_instruction,
 };
 pub use settings::{
@@ -510,6 +511,21 @@ pub struct PendingProposal {
     pub batch: PatchBatch,
     pub rationale: String,
     pub report: ValidationReport,
+    /// 提案を作成したプロファイル ID（レビュー時の作成元モデル識別に利用）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub designer_profile_id: Option<String>,
+    /// 初回合格案の品質スコアベースライン（連続レビュー時の累積劣化ドリフト防止用）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_score_total: Option<u8>,
+    /// 直前にコンパイル成功した Blueprint（手動レビューでの再コンパイル用）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_blueprint: Option<CompileFloorplanBlueprintArgs>,
+    /// Stage 1 面積配分結果（手動レビューでの再コンパイル用）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_budget: Option<AreaBudgetReport>,
+    /// Stage 2 ゾーニング結果（手動レビューでの再コンパイル用）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_zoning: Option<ZoningPlan>,
 }
 
 /// アプリ内 AI ワークフロー状態機械。
@@ -700,6 +716,9 @@ impl AiOrchestrator {
             conversation_history: trimmed_history,
             thinking_effort,
             reviewer: None,
+            designer_profile_id: None,
+            selected_element_context: None,
+            last_rejection_feedback: None,
         }
     }
 
@@ -909,6 +928,12 @@ pub struct DetachedAiInput {
     pub thinking_effort: ThinkingEffort,
     /// 自動壁打ちレビュー設定（`reviewer_enabled = true` かつ有効プロファイル設定時に同梱）。
     pub reviewer: Option<ReviewerConfig>,
+    /// 提案作成元のプロファイル ID。
+    pub designer_profile_id: Option<String>,
+    /// 選択中要素の補助コンテキスト（AI 連携バッジが有効な場合に注入）。
+    pub selected_element_context: Option<serde_json::Value>,
+    /// 直近の却下理由フィードバック（次ターンへ 1 回注入）。
+    pub last_rejection_feedback: Option<String>,
 }
 
 /// ロック外で実行された AI ループのリアルタイム構造化アクティビティイベント。
@@ -1382,6 +1407,59 @@ fn build_existing_floors_grid_context(doc: &ProjectDocument) -> Vec<serde_json::
         .collect()
 }
 
+const DESIGN_BRIEF_CONTEXT_CHAR_LIMIT: usize = 1_200;
+
+fn trim_design_brief_for_context(brief: &hap_model::DesignBrief) -> hap_model::DesignBrief {
+    let mut trimmed = brief.clone();
+    let total_chars = |b: &hap_model::DesignBrief| -> usize {
+        b.must_haves.iter().map(|s| s.chars().count()).sum::<usize>()
+            + b.avoid_list.iter().map(|s| s.chars().count()).sum::<usize>()
+            + b.tradeoff_summary.chars().count()
+    };
+    while total_chars(&trimmed) > DESIGN_BRIEF_CONTEXT_CHAR_LIMIT && !trimmed.avoid_list.is_empty() {
+        trimmed.avoid_list.pop();
+    }
+    while total_chars(&trimmed) > DESIGN_BRIEF_CONTEXT_CHAR_LIMIT && !trimmed.must_haves.is_empty() {
+        trimmed.must_haves.pop();
+    }
+    if total_chars(&trimmed) > DESIGN_BRIEF_CONTEXT_CHAR_LIMIT {
+        trimmed.tradeoff_summary = trimmed
+            .tradeoff_summary
+            .chars()
+            .take(DESIGN_BRIEF_CONTEXT_CHAR_LIMIT)
+            .collect();
+    }
+    trimmed
+}
+
+fn enrich_context_json_str(
+    base_context_str: &str,
+    selected_element_context: Option<&serde_json::Value>,
+    last_rejection_feedback: Option<&str>,
+    secrets: &[String],
+) -> String {
+    if selected_element_context.is_none() && last_rejection_feedback.is_none() {
+        return base_context_str.to_string();
+    }
+    let Ok(mut val) = serde_json::from_str::<serde_json::Value>(base_context_str) else {
+        return base_context_str.to_string();
+    };
+    if let Some(obj) = val.as_object_mut() {
+        if let Some(sel) = selected_element_context {
+            obj.insert("selected_element".to_string(), sel.clone());
+        }
+        if let Some(fb) = last_rejection_feedback
+            && !fb.trim().is_empty()
+        {
+            obj.insert(
+                "last_rejection_feedback".to_string(),
+                serde_json::Value::String(fb.trim().to_string()),
+            );
+        }
+    }
+    sanitize_secrets(&serde_json::to_string(&val).unwrap_or_default(), secrets)
+}
+
 pub(crate) fn build_sanitized_context(
     doc: &ProjectDocument,
     user_prompt: &str,
@@ -1412,9 +1490,10 @@ pub(crate) fn build_sanitized_context(
     if let Some(brief) = &doc.design_brief
         && let Some(obj) = context_json.as_object_mut()
     {
+        let trimmed_brief = trim_design_brief_for_context(brief);
         obj.insert(
             "design_brief".to_string(),
-            serde_json::to_value(brief).unwrap_or(serde_json::Value::Null),
+            serde_json::to_value(trimmed_brief).unwrap_or(serde_json::Value::Null),
         );
     }
     let context_str = sanitize_secrets(
@@ -1520,11 +1599,17 @@ async fn execute_ai_attempts(
             );
         }
 
+        let effective_context = enrich_context_json_str(
+            &input.context_str,
+            input.selected_element_context.as_ref(),
+            input.last_rejection_feedback.as_deref(),
+            &input.secrets,
+        );
         let req = LlmRequest {
             model_name: input.model_name.clone(),
             system_instruction: core_v2_system_instruction().to_string(),
             user_prompt: input.safe_prompt.clone(),
-            context_json: input.context_str.clone(),
+            context_json: effective_context,
             feedback_diagnostics: feedback.clone(),
             attempt,
             conversation_history: input.conversation_history.clone(),
@@ -1734,6 +1819,11 @@ async fn execute_ai_attempts(
                     batch,
                     rationale: safe_rat,
                     report: dry_rep,
+                    designer_profile_id: input.designer_profile_id.clone(),
+                    baseline_score_total: None,
+                    source_blueprint: None,
+                    source_budget: None,
+                    source_zoning: None,
                 }),
                 trace: AiRunTrace {
                     run_id: input.run_id.clone(),
@@ -2125,6 +2215,11 @@ async fn execute_ai_attempts(
                         batch,
                         rationale: safe_rationale,
                         report,
+                        designer_profile_id: input.designer_profile_id.clone(),
+                        baseline_score_total: None,
+                        source_blueprint: None,
+                        source_budget: None,
+                        source_zoning: None,
                     }),
                     trace: AiRunTrace {
                         run_id: input.run_id.clone(),
@@ -2197,6 +2292,11 @@ async fn execute_ai_attempts(
                                     batch: rescued_batch,
                                     rationale: final_rationale,
                                     report,
+                                    designer_profile_id: input.designer_profile_id.clone(),
+                                    baseline_score_total: None,
+                                    source_blueprint: None,
+                                    source_budget: None,
+                                    source_zoning: None,
                                 }),
                                 trace: AiRunTrace {
                                     run_id: input.run_id.clone(),
@@ -2274,6 +2374,13 @@ async fn execute_ai_attempts(
                                                 batch: partial_batch,
                                                 rationale: final_rationale,
                                                 report,
+                                                designer_profile_id: input
+                                                    .designer_profile_id
+                                                    .clone(),
+                                                baseline_score_total: None,
+                                                source_blueprint: None,
+                                                source_budget: None,
+                                                source_zoning: None,
                                             },
                                         ),
                                         trace: AiRunTrace {
@@ -3383,12 +3490,31 @@ async fn execute_three_stage_pipeline(
                 });
                 validation_reports.push(rep.clone());
                 let safe_rat = sanitize_secrets(&output.batch.description, &input.secrets);
+                let baseline_score_total = {
+                    let mut staged = input.engine_snapshot.clone();
+                    staged.set_validation_config(hap_validator::ValidationConfig {
+                        profile: ValidationProfile::BlueprintFull,
+                        ..input.engine_snapshot.validation_config().clone()
+                    });
+                    staged
+                        .apply_with_profile(&output.batch, ValidationProfile::BlueprintFull)
+                        .ok()
+                        .map(|res| {
+                            hap_validator::score_floorplan_quality(staged.document(), &res.report)
+                                .total
+                        })
+                };
                 let mut final_proposal = PendingProposal {
                     run_id: input.run_id.clone(),
                     base_revision: input.base_revision,
                     batch: output.batch,
                     rationale: safe_rat,
                     report: rep,
+                    designer_profile_id: input.designer_profile_id.clone(),
+                    baseline_score_total,
+                    source_blueprint: Some(bp_args.clone()),
+                    source_budget: Some(budget.clone()),
+                    source_zoning: Some(zoning.clone()),
                 };
                 if let Some(reviewer_cfg) = &input.reviewer {
                     let rev_out = reviewer::run_auto_review_rounds(
@@ -3722,6 +3848,11 @@ async fn execute_incremental_patch_fallback(
                     batch,
                     rationale: safe_rationale,
                     report,
+                    designer_profile_id: input.designer_profile_id.clone(),
+                    baseline_score_total: None,
+                    source_blueprint: None,
+                    source_budget: None,
+                    source_zoning: None,
                 }),
                 trace: AiRunTrace {
                     run_id: input.run_id.clone(),
