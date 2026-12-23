@@ -5,30 +5,39 @@ use std::sync::Arc;
 pub use hap_ai::{
     AiActivityEvent, AiProviderError, AiRunTrace, AiSettings, AiSettingsError, AiWorkflowError,
     AiWorkflowState, ChatTurn, CredentialError, CredentialStore, DEFAULT_MAX_RETRIES,
-    DEFAULT_PROVIDER_TIMEOUT_SECS, DetachedAiInput, DetachedAiOutcome,
-    EncryptedVaultCredentialStore, InMemoryCredentialStore, InMemoryVaultBackend,
-    LegacyCredentialMigrator, LlmProvider, ManagedCredentialStore, MasterKeyBackend,
-    OsKeyringCredentialStore, OsKeyringMasterKeyBackend, ProviderFactory, ProviderKind,
-    ProviderProfile, SecretRef, ThinkingEffort, UnavailableVaultCredentialStore, VaultKdfMode,
-    VaultStatusMode, fetch_provider_models, load_ai_settings, save_ai_settings,
-    validate_cli_command, validate_local_endpoint,
+    DEFAULT_PROVIDER_TIMEOUT_SECS, DEFAULT_REVIEWER_MAX_ROUNDS, DetachedAiInput, DetachedAiOutcome,
+    DetachedReviewInput, DetachedReviewOutcome, EncryptedVaultCredentialStore,
+    FloorplanReviewReport, InMemoryCredentialStore, InMemoryVaultBackend, LegacyCredentialMigrator,
+    LlmProvider, MAX_REVIEWER_MAX_ROUNDS, MIN_REVIEWER_MAX_ROUNDS, ManagedCredentialStore,
+    MasterKeyBackend, OsKeyringCredentialStore, OsKeyringMasterKeyBackend, ProviderFactory,
+    ProviderKind, ProviderProfile, ReviewIssue, ReviewIssueSeverity, ReviewVerdict, ReviewerConfig,
+    SecretRef, ThinkingEffort, UnavailableVaultCredentialStore, VaultKdfMode, VaultStatusMode,
+    fetch_provider_models, load_ai_settings, save_ai_settings, validate_cli_command,
+    validate_local_endpoint,
 };
-use hap_ai::{AiOrchestrator, execute_detached_ai, execute_detached_ai_with_activities};
+use hap_ai::{
+    AiOrchestrator, execute_detached_ai, execute_detached_ai_with_activities,
+    execute_detached_review_with_activities,
+};
 use hap_engine::{ChangeSource, EngineError, PatchBatch, PatchEngine, PatchOp};
 use hap_estimator::{EstimateSummary, EstimatorError, estimate_project};
 use hap_model::fixtures::starter_project;
 pub use hap_model::{
-    AiActivityItem, AiActivityKind, AiActivityStatus, AiChatMessageRecord, AiSessionRecord, Column,
-    ColumnId, ColumnKind, ConstructionMethod, Floor, FloorId, LockTarget, MaterialRefId, Mm,
-    ModuleGrid, Opening, OpeningId, OpeningKind, PluginId, Point2, ProjectDocument, RoadEdge, Roof,
-    RoofKind, Room, RoomId, RoomKind, Site, SiteRegulations, Stair, StairId, StairKind,
-    SwingDirection, SwingSide, Wall, WallId, WallRole,
+    ALL_DESIGN_PRINCIPLE_AXES, AiActivityItem, AiActivityKind, AiActivityStatus,
+    AiChatMessageRecord, AiSessionRecord, Column, ColumnId, ColumnKind, ConstructionMethod,
+    DesignBrief, DesignPrincipleAxis, Floor, FloorId, LockTarget, MaterialRefId, Mm, ModuleGrid,
+    Opening, OpeningId, OpeningKind, PluginId, Point2, ProjectDocument, RoadEdge, Roof, RoofKind,
+    Room, RoomId, RoomKind, Site, SiteRegulations, Stair, StairId, StairKind, SwingDirection,
+    SwingSide, Wall, WallId, WallRole,
 };
 use hap_plugin_api::{PluginError, PluginExtensionPatch, PluginHost};
 use hap_storage::{
     AssetPayload, StorageError, load_project, save_project, write_live_scene_snapshot,
 };
-pub use hap_validator::{ValidationConfig, ValidationProfile, ValidationReport, validate_document};
+pub use hap_validator::{
+    PlanQualityDeduction, PlanQualityScore, ValidationConfig, ValidationProfile, ValidationReport,
+    score_floorplan_quality, validate_document,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::watch;
@@ -392,6 +401,10 @@ pub struct ViewModel {
     pub active_session_id: String,
     pub ai_sessions: Vec<AiSessionSummaryDto>,
     pub vault_status: VaultStatusMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design_brief: Option<DesignBrief>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality_score: Option<PlanQualityScore>,
 }
 
 /// Core からの通知イベント。
@@ -469,6 +482,9 @@ pub enum AppError {
     #[error("no active AI provider profile is configured")]
     NoActiveAiProfile,
 
+    #[error("review precondition failed: {0}")]
+    ReviewPrecondition(String),
+
     #[error("managed credential store is not configured")]
     CredentialStoreNotManaged,
 
@@ -506,9 +522,29 @@ impl PreparedAiExecution {
     }
 }
 
+/// ロック外で別 AI レビューを実行するための準備済みコンテキスト。
+pub struct PreparedAiReviewExecution {
+    session_id: String,
+    input: DetachedReviewInput,
+    designer_provider: Arc<dyn LlmProvider>,
+    reviewer_provider: Arc<dyn LlmProvider>,
+    cancel_rx: watch::Receiver<bool>,
+}
+
+impl PreparedAiReviewExecution {
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    pub fn run_id(&self) -> &str {
+        &self.input.pending_proposal.run_id
+    }
+}
+
 struct AiSessionRuntime {
     record: AiSessionRecord,
     ai: AiOrchestrator,
+    review_in_flight: bool,
 }
 
 const DEFAULT_SESSION_ID: &str = "default";
@@ -539,7 +575,14 @@ fn build_session_pool_from_doc(
         let mut ai = AiOrchestrator::new(credential_store.clone());
         let _ = ai.set_max_retries(max_retries);
         let id = rec.session_id.clone();
-        sessions.insert(id.clone(), AiSessionRuntime { record: rec, ai });
+        sessions.insert(
+            id.clone(),
+            AiSessionRuntime {
+                record: rec,
+                ai,
+                review_in_flight: false,
+            },
+        );
         order.push(id.clone());
         return (sessions, order, id);
     }
@@ -556,6 +599,7 @@ fn build_session_pool_from_doc(
             AiSessionRuntime {
                 record: rec.clone(),
                 ai,
+                review_in_flight: false,
             },
         );
         order.push(id);
@@ -605,6 +649,7 @@ pub struct AppController {
     assets: Vec<AssetPayload>,
     last_report: ValidationReport,
     last_estimate: Option<EstimateSummary>,
+    last_quality_score: Option<PlanQualityScore>,
     lock_op_seq: u64,
     saved_revision: Option<u64>,
     plugin_dirty: bool,
@@ -685,6 +730,7 @@ impl AppController {
             assets: Vec::new(),
             last_report: ValidationReport::default(),
             last_estimate: None,
+            last_quality_score: None,
             lock_op_seq: 0,
             saved_revision: Some(initial_rev),
             plugin_dirty: false,
@@ -809,6 +855,7 @@ impl AppController {
                     messages: Vec::new(),
                 },
                 ai,
+                review_in_flight: false,
             },
         );
         self.session_order.push(session_id.clone());
@@ -858,7 +905,14 @@ impl AppController {
             self.session_order.push(rec.session_id.clone());
             self.active_session_id = rec.session_id.clone();
             self.sessions
-                .insert(rec.session_id.clone(), AiSessionRuntime { record: rec, ai });
+                .insert(
+                    rec.session_id.clone(),
+                    AiSessionRuntime {
+                        record: rec,
+                        ai,
+                        review_in_flight: false,
+                    },
+                );
         } else if self.active_session_id == session_id {
             self.active_session_id = self
                 .session_order
@@ -1098,6 +1152,7 @@ impl AppController {
                 let res = self.engine.apply(&batch)?;
                 self.last_report = res.report;
                 self.last_estimate = estimate_project(self.engine.document()).ok();
+                self.recompute_quality_score();
                 self.normalize_active_floor_and_selection();
                 events.push(DomainEvent::DocumentUpdated {
                     revision: res.revision,
@@ -1182,6 +1237,7 @@ impl AppController {
                 };
                 self.last_report = res.report;
                 self.last_estimate = estimate_project(self.engine.document()).ok();
+                self.recompute_quality_score();
                 self.normalize_active_floor_and_selection();
                 self.record_ai_outcome_update_in_session(&target_sid, &run_id, "applied");
                 events.push(DomainEvent::AiStateChanged {
@@ -1335,12 +1391,32 @@ impl AppController {
         model_name: String,
         thinking_effort: ThinkingEffort,
     ) -> Result<(PreparedAiExecution, AiCancelHandle), AppError> {
+        let auto_reviewer = if self.ai_settings.reviewer_enabled
+            && let Some(ref rev_pid) = self.ai_settings.reviewer_profile_id
+            && let Some(rev_profile) = self
+                .ai_settings
+                .profiles
+                .iter()
+                .find(|p| &p.id == rev_pid)
+                .cloned()
+        {
+            ProviderFactory::build(&rev_profile, self.credential_store.clone())
+                .ok()
+                .map(|rev_provider| ReviewerConfig {
+                    provider: rev_provider,
+                    model_name: rev_profile.model_name,
+                    max_rounds: self.ai_settings.reviewer_max_rounds,
+                    secrets: self.credential_store.all_secret_values(),
+                })
+        } else {
+            None
+        };
         let engine_ref = &self.engine;
         let sess = self
             .sessions
             .get_mut(session_id)
             .ok_or_else(|| AppError::NotFound(format!("ai session {session_id}")))?;
-        if is_session_running(&sess.ai) {
+        if is_session_running(&sess.ai) || sess.review_in_flight {
             return Err(AppError::AiBusy);
         }
         let history: Vec<ChatTurn> = sess
@@ -1352,13 +1428,14 @@ impl AppController {
                 content: m.text.clone(),
             })
             .collect();
-        let input = sess.ai.prepare_detached_run_with_history_and_effort(
+        let mut input = sess.ai.prepare_detached_run_with_history_and_effort(
             engine_ref,
             model_name,
             &prompt,
             history,
             thinking_effort,
         );
+        input.reviewer = auto_reviewer;
         if sess.record.messages.is_empty()
             && (sess.record.title == DEFAULT_SESSION_TITLE
                 || sess.record.title.starts_with("チャット "))
@@ -1475,6 +1552,222 @@ impl AppController {
             DomainEvent::AiStateChanged {
                 session_id: Some(session_id.to_string()),
                 state_name: next_state_label,
+            },
+            DomainEvent::AiSessionsUpdated,
+        ])
+    }
+
+    /// 手動トリガーの別 AI レビュー Stage 1 準備（4 条件の実行前提ガードを厳格検証）。
+    pub fn begin_ai_review(
+        &mut self,
+        session_id: &str,
+    ) -> Result<(PreparedAiReviewExecution, AiCancelHandle), AppError> {
+        let rev_profile_id = self
+            .ai_settings
+            .reviewer_profile_id
+            .clone()
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| {
+                AppError::ReviewPrecondition("レビュー AI プロファイルが設定されていません。".to_string())
+            })?;
+        let rev_profile = self
+            .ai_settings
+            .profiles
+            .iter()
+            .find(|p| p.id == rev_profile_id)
+            .cloned()
+            .ok_or_else(|| {
+                AppError::ReviewPrecondition(format!(
+                    "指定されたレビュー AI プロファイル '{rev_profile_id}' が見つかりません。"
+                ))
+            })?;
+        let sess_profile = self
+            .sessions
+            .get(session_id)
+            .ok_or_else(|| AppError::NotFound(format!("ai session {session_id}")))?
+            .record
+            .profile_id
+            .clone();
+        let designer_profile_id = sess_profile
+            .or_else(|| self.ai_settings.active_profile_id.clone())
+            .ok_or(AppError::NoActiveAiProfile)?;
+        let designer_profile = self
+            .ai_settings
+            .profiles
+            .iter()
+            .find(|p| p.id == designer_profile_id)
+            .cloned()
+            .ok_or(AppError::NoActiveAiProfile)?;
+        let designer_provider =
+            ProviderFactory::build(&designer_profile, self.credential_store.clone())?;
+        let reviewer_provider =
+            ProviderFactory::build(&rev_profile, self.credential_store.clone())?;
+        self.begin_ai_review_with_providers(
+            session_id,
+            designer_provider,
+            designer_profile.model_name,
+            reviewer_provider,
+            rev_profile.model_name,
+        )
+    }
+
+    /// テストおよび明示プロバイダ指定用の手動レビュー Stage 1 準備メソッド。
+    pub fn begin_ai_review_with_providers(
+        &mut self,
+        session_id: &str,
+        designer_provider: Arc<dyn LlmProvider>,
+        designer_model_name: String,
+        reviewer_provider: Arc<dyn LlmProvider>,
+        reviewer_model_name: String,
+    ) -> Result<(PreparedAiReviewExecution, AiCancelHandle), AppError> {
+        let rev_pid = self
+            .ai_settings
+            .reviewer_profile_id
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| {
+                AppError::ReviewPrecondition("レビュー AI プロファイルが設定されていません。".to_string())
+            })?;
+        if !self.ai_settings.profiles.iter().any(|p| p.id == rev_pid) {
+            return Err(AppError::ReviewPrecondition(format!(
+                "指定されたレビュー AI プロファイル '{rev_pid}' が見つかりません。"
+            )));
+        }
+
+        let current_rev = self.engine.document().revision;
+        let engine_snapshot = self.engine.clone();
+        let secrets = self.credential_store.all_secret_values();
+        let sess = self
+            .sessions
+            .get_mut(session_id)
+            .ok_or_else(|| AppError::NotFound(format!("ai session {session_id}")))?;
+        if is_session_running(&sess.ai) || sess.review_in_flight {
+            return Err(AppError::AiBusy);
+        }
+        let pending = match sess.ai.state() {
+            AiWorkflowState::WaitingForApproval(p) => p.clone(),
+            _ => {
+                return Err(AppError::ReviewPrecondition(
+                    "承認待ちの提案がないためレビューを開始できません。".to_string(),
+                ));
+            }
+        };
+        if pending.base_revision != current_rev {
+            return Err(AppError::ReviewPrecondition(format!(
+                "提案の基準リビジョン (rev.{}) が現在の図面 (rev.{current_rev}) と一致しません。",
+                pending.base_revision
+            )));
+        }
+        let has_floorplan_ops = pending
+            .batch
+            .operations
+            .iter()
+            .any(|op| !matches!(op, PatchOp::UpdateDesignBrief { .. }));
+        if !has_floorplan_ops {
+            return Err(AppError::ReviewPrecondition(
+                "設計方針（DesignBrief）単独の更新提案は別 AI レビューの対象外です。".to_string(),
+            ));
+        }
+
+        sess.review_in_flight = true;
+        let thinking_effort = sess.record.thinking_effort;
+        let (tx, cancel_rx) = watch::channel(false);
+        Ok((
+            PreparedAiReviewExecution {
+                session_id: session_id.to_string(),
+                input: DetachedReviewInput {
+                    session_id: session_id.to_string(),
+                    engine_snapshot,
+                    pending_proposal: pending,
+                    designer_model_name,
+                    reviewer_model_name,
+                    thinking_effort,
+                    secrets,
+                },
+                designer_provider,
+                reviewer_provider,
+                cancel_rx,
+            },
+            AiCancelHandle { tx },
+        ))
+    }
+
+    /// ロック外で手動レビュー（1 ラウンド）を実行する。
+    pub async fn execute_ai_review_detached_with_activities(
+        prepared: PreparedAiReviewExecution,
+        activity_tx: tokio::sync::mpsc::UnboundedSender<AiActivityEvent>,
+    ) -> DetachedReviewOutcome {
+        execute_detached_review_with_activities(
+            &prepared.input,
+            prepared.designer_provider.as_ref(),
+            prepared.reviewer_provider.as_ref(),
+            prepared.cancel_rx,
+            Some(activity_tx),
+        )
+        .await
+    }
+
+    /// 手動レビュー中断時に直前の承認待ち提案を破壊せず復帰させる。
+    pub fn abort_ai_review_in_session(&mut self, session_id: &str) -> Vec<DomainEvent> {
+        let Some(sess) = self.sessions.get_mut(session_id) else {
+            return Vec::new();
+        };
+        if !sess.review_in_flight {
+            return Vec::new();
+        }
+        sess.review_in_flight = false;
+        vec![
+            DomainEvent::AiStateChanged {
+                session_id: Some(session_id.to_string()),
+                state_name: ai_state_label(sess.ai.state()).to_string(),
+            },
+            DomainEvent::AiSessionsUpdated,
+        ]
+    }
+
+    /// 手動レビュー結果を短時間ロック内でセッションへ反映する。
+    pub fn finish_ai_review_for_session(
+        &mut self,
+        session_id: &str,
+        outcome: DetachedReviewOutcome,
+    ) -> Result<Vec<DomainEvent>, AppError> {
+        let Some(sess) = self.sessions.get_mut(session_id) else {
+            return Ok(Vec::new());
+        };
+        sess.review_in_flight = false;
+        if outcome.replaced && !outcome.cancelled {
+            let _ = sess
+                .ai
+                .replace_pending_proposal(&outcome.original_run_id, outcome.final_proposal.clone());
+        }
+        let mut activities = outcome.activities;
+        hap_model::clamp_ai_activities(&mut activities);
+        sess.record.updated_at = now_timestamp_string();
+        sess.record.messages.push(AiChatMessageRecord {
+            id: FloorId::new_v4().to_string(),
+            role: "assistant".to_string(),
+            text: outcome.summary_message,
+            run_id: Some(outcome.final_proposal.run_id.clone()),
+            outcome: Some(
+                if outcome.cancelled {
+                    "review_cancelled"
+                } else if outcome.replaced {
+                    "review_revised"
+                } else {
+                    "review_kept"
+                }
+                .to_string(),
+            ),
+            diagnostics: Vec::new(),
+            questions: Vec::new(),
+            activities,
+            timestamp: now_timestamp_string(),
+        });
+        let state_name = ai_state_label(sess.ai.state()).to_string();
+        Ok(vec![
+            DomainEvent::AiStateChanged {
+                session_id: Some(session_id.to_string()),
+                state_name,
             },
             DomainEvent::AiSessionsUpdated,
         ])
@@ -1721,6 +2014,8 @@ impl AppController {
             active_session_id: self.active_session_id.clone(),
             ai_sessions,
             vault_status: self.vault_status(),
+            design_brief: doc.design_brief.clone(),
+            quality_score: self.last_quality_score.clone(),
         }
     }
 
@@ -1939,10 +2234,26 @@ impl AppController {
         }
     }
 
+    fn recompute_quality_score(&mut self) {
+        let doc = self.engine.document();
+        let has_rooms = doc.building.floors.iter().any(|f| !f.rooms.is_empty());
+        self.last_quality_score = if has_rooms {
+            let human_cfg = ValidationConfig {
+                profile: ValidationProfile::HumanDraft,
+                ..self.engine.validation_config().clone()
+            };
+            let human_rep = validate_document(doc, &human_cfg);
+            Some(score_floorplan_quality(doc, &human_rep))
+        } else {
+            None
+        };
+    }
+
     fn recompute_derived(&mut self) {
         let doc = self.engine.document();
         self.last_report = validate_document(doc, self.engine.validation_config());
         self.last_estimate = estimate_project(doc).ok();
+        self.recompute_quality_score();
     }
 
     fn sync_live_scene_if_configured(&self, events: &mut Vec<DomainEvent>) -> Result<(), AppError> {

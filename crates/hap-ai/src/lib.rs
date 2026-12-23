@@ -764,6 +764,23 @@ impl AiOrchestrator {
         true
     }
 
+    /// 承認待ち提案（`expected_orig_run_id` 一致時）をレビュー改善版へ安全に差し替える。
+    pub fn replace_pending_proposal(
+        &mut self,
+        expected_orig_run_id: &str,
+        new_proposal: PendingProposal,
+    ) -> bool {
+        if matches!(
+            &self.state,
+            AiWorkflowState::WaitingForApproval(p) if p.run_id == expected_orig_run_id
+        ) {
+            self.state = AiWorkflowState::WaitingForApproval(new_proposal);
+            true
+        } else {
+            false
+        }
+    }
+
     /// ロック外で実行された AI 結果を検証し、状態機械と直近トレースを更新する。
     pub fn finish_detached_run(
         &mut self,
