@@ -69,27 +69,36 @@ export function TopToolbar({
       </div>
 
       <div className="toolbar-group">
-        <label htmlFor="floor-selector">階:</label>
-        <select
-          id="floor-selector"
-          value={properties.active_floor_id ?? ""}
-          onChange={(e) => {
-            if (e.target.value) onSelectFloor(e.target.value);
-          }}
+        <div
+          className="floor-segment-group"
+          role="group"
+          aria-label="階切替"
         >
-          {floorplan.floors.map((f) => (
-            <option key={f.id} value={f.id}>
-              {f.name} ({f.floor_index}F)
-            </option>
-          ))}
-        </select>
-        <button
-          type="button"
-          title="新しい階を追加"
-          onClick={onAddFloor}
-        >
-          +階追加
-        </button>
+          {floorplan.floors.map((f) => {
+            const active = f.id === properties.active_floor_id;
+            return (
+              <button
+                key={f.id}
+                type="button"
+                className={`floor-segment-btn ${active ? "active" : ""}`}
+                aria-pressed={active}
+                title={`${f.name} (${f.floor_index}F)`}
+                onClick={() => onSelectFloor(f.id)}
+              >
+                {f.floor_index}F
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            className="floor-segment-btn floor-segment-add"
+            aria-label="新しい階を追加"
+            title="新しい階を追加"
+            onClick={onAddFloor}
+          >
+            +
+          </button>
+        </div>
 
         <button
           type="button"

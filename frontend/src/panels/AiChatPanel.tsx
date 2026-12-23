@@ -1,13 +1,54 @@
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 import type {
   AiSessionSummaryDto,
+  AiSettings,
   QuestionCard,
+  SelectedElementProperties,
   ThinkingEffort,
   ViewModel,
 } from "../api/types";
 import { useUiStore } from "../store/uiStore";
 import { AiActivityGroup } from "../components/AiActivityGroup";
 import { AiDiffPreviewCard } from "./AiDiffPreviewCard";
+import { ReviewModelPickerModal } from "./ReviewModelPickerModal";
+
+function formatSelectedBadgeLabel(
+  sel: SelectedElementProperties | null,
+  viewModel: ViewModel,
+): string | null {
+  if (!sel) return null;
+  const floorNameOf = (fid: string) =>
+    viewModel.floorplan.floors.find((f) => f.id === fid)?.name ?? "";
+  switch (sel.kind) {
+    case "room": {
+      const pts = sel.room.polygon;
+      let area = 0;
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[i];
+        const b = pts[(i + 1) % pts.length];
+        area += a.x * b.y - b.x * a.y;
+      }
+      const tatami = Math.abs(area) / 2_000_000 / 1.6562;
+      return `${floorNameOf(sel.floor_id)} ${sel.room.name} (${tatami.toFixed(1)}畳)`;
+    }
+    case "wall":
+      return `${floorNameOf(sel.floor_id)} 壁`;
+    case "opening":
+      return `${floorNameOf(sel.floor_id)} 建具`;
+    case "stair":
+      return `${floorNameOf(sel.floor_id)} 階段`;
+    case "column":
+      return `${floorNameOf(sel.floor_id)} 柱`;
+    case "floor":
+      return sel.name;
+    case "site":
+      return "敷地";
+    case "roof":
+      return "屋根";
+    default:
+      return null;
+  }
+}
 
 function sessionStatusBadge(session: AiSessionSummaryDto): {
   label: string;
@@ -35,6 +76,7 @@ interface AiChatPanelProps {
     prompt: string,
     sessionId?: string,
     profileId?: string | null,
+    includeSelection?: boolean,
   ) => void;
   onCancelPrompt: (sessionId?: string) => void;
   onCreateSession?: () => void;
@@ -51,8 +93,9 @@ interface AiChatPanelProps {
     idempotencyKey: string,
     expectedBaseRevision: number,
   ) => void;
-  onRejectProposal: (runId: string) => void;
-  onRequestReview?: (sessionId: string) => void;
+  onRejectProposal: (runId: string, reason?: string) => void;
+  onRequestReview?: (sessionId: string, reviewerProfileId?: string | null) => void;
+  onUpdateAiSettings?: (settings: AiSettings) => Promise<void>;
   onOpenSettings: () => void;
   thinkingEffort?: ThinkingEffort;
   onChangeThinkingEffort?: (effort: ThinkingEffort) => void;
@@ -140,11 +183,18 @@ export function AiChatPanel({
   onApproveProposal,
   onRejectProposal,
   onRequestReview,
+  onUpdateAiSettings,
   onOpenSettings,
   thinkingEffort = "medium",
   onChangeThinkingEffort,
 }: AiChatPanelProps) {
   const [prompt, setPrompt] = useState("");
+  const [reviewPickerOpen, setReviewPickerOpen] = useState(false);
+  const [selectionExcludedForKey, setSelectionExcludedForKey] = useState<
+    string | null
+  >(null);
+  const diffPreviewMode = useUiStore((s) => s.diffPreviewMode);
+  const setDiffPreviewMode = useUiStore((s) => s.setDiffPreviewMode);
   const [selectedAnswers, setSelectedAnswers] = useState<
     Record<string, Record<string, string[]>>
   >({});
@@ -241,10 +291,21 @@ export function AiChatPanel({
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
   }, [prompt]);
 
+  const selectedKey = JSON.stringify(viewModel.properties.selection);
+  const selectedBadgeLabel =
+    selectionExcludedForKey === selectedKey
+      ? null
+      : formatSelectedBadgeLabel(
+          viewModel.properties.selected_properties,
+          viewModel,
+        );
+
   const submitCurrentPrompt = () => {
     const trimmed = prompt.trim();
     if (!trimmed || isActiveSessionRunning) return;
-    onSubmitPrompt(trimmed, activeSessionId, activeProfile?.id ?? null);
+    const includeSel =
+      Boolean(selectedBadgeLabel) && selectionExcludedForKey !== selectedKey;
+    onSubmitPrompt(trimmed, activeSessionId, activeProfile?.id ?? null, includeSel);
     setPrompt("");
   };
 
@@ -583,13 +644,48 @@ export function AiChatPanel({
           currentDesignBrief={viewModel.design_brief ?? null}
           busy={proposalBusy}
           reviewBusy={isActiveSessionRunning}
-          canRequestReview={Boolean(ai_settings.reviewer_profile_id)}
+          canRequestReview={ai_settings.profiles.length > 0}
+          diffPreviewMode={diffPreviewMode}
+          onChangeDiffPreviewMode={setDiffPreviewMode}
           onApprove={onApproveProposal}
           onReject={onRejectProposal}
           onRequestReview={
-            onRequestReview ? () => onRequestReview(activeSessionId) : undefined
+            onRequestReview ? () => setReviewPickerOpen(true) : undefined
           }
         />
+      )}
+
+      <ReviewModelPickerModal
+        open={reviewPickerOpen && Boolean(pending_ai_diff)}
+        profiles={ai_settings.profiles}
+        designerProfileId={
+          pending_ai_diff?.designer_profile_id ?? effectiveProfileId ?? null
+        }
+        defaultReviewerProfileId={ai_settings.reviewer_profile_id ?? null}
+        onCancel={() => setReviewPickerOpen(false)}
+        onConfirm={(selectedId, saveAsDefault) => {
+          setReviewPickerOpen(false);
+          if (saveAsDefault && onUpdateAiSettings) {
+            void onUpdateAiSettings({
+              ...ai_settings,
+              reviewer_profile_id: selectedId,
+            });
+          }
+          onRequestReview?.(activeSessionId, selectedId);
+        }}
+      />
+
+      {selectedBadgeLabel && (
+        <div className="ai-selection-badge" data-testid="ai-selection-badge">
+          <span>選択中: {selectedBadgeLabel}</span>
+          <button
+            type="button"
+            aria-label="選択要素コンテキストを解除"
+            onClick={() => setSelectionExcludedForKey(selectedKey)}
+          >
+            ×
+          </button>
+        </div>
       )}
 
       <form

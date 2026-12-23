@@ -190,10 +190,12 @@ export function FloorplanCanvas({
   const columnPreset = useUiStore((s) => s.columnPreset);
   const stairPreset = useUiStore((s) => s.stairPreset);
   const previewFloorId = useUiStore((s) => s.previewFloorId);
+  const diffPreviewMode = useUiStore((s) => s.diffPreviewMode);
   const setViewport = useUiStore((s) => s.setViewport);
   const setGhostPreview = useUiStore((s) => s.setGhostPreview);
   const setStatusMessage = useUiStore((s) => s.setStatusMessage);
   const setPreviewFloorId = useUiStore((s) => s.setPreviewFloorId);
+  const setDiffPreviewMode = useUiStore((s) => s.setDiffPreviewMode);
 
   // 実測コンテナサイズと SVG viewBox を同期し、クリック座標・パン倍率のズレを防ぐ
   useEffect(() => {
@@ -256,7 +258,8 @@ export function FloorplanCanvas({
   const pendingRunId = viewModel.pending_ai_diff?.run_id ?? null;
   useEffect(() => {
     setPreviewFloorId(null);
-  }, [pendingRunId, setPreviewFloorId]);
+    setDiffPreviewMode("after");
+  }, [pendingRunId, setPreviewFloorId, setDiffPreviewMode]);
 
   const effectivePreviewFloorId =
     (viewModel.pending_ai_diff && previewFloorId) || activeFloor?.id || null;
@@ -1284,7 +1287,7 @@ export function FloorplanCanvas({
         </g>
 
         {/* Layer 8: AI 差分ビジュアルオーバーレイ */}
-        {viewModel.pending_ai_diff && (
+        {viewModel.pending_ai_diff && diffPreviewMode === "after" && (
           <g data-layer="ai-diff-overlay">
             {viewModel.pending_ai_diff.operations.map((op, idx) => {
               if (op.op === "add_floor") {
@@ -1723,6 +1726,23 @@ export function FloorplanCanvas({
               {tab.label}
             </button>
           ))}
+          <span className="diff-bar-sep" aria-hidden="true">|</span>
+          <button
+            type="button"
+            className={diffPreviewMode === "before" ? "active" : ""}
+            aria-pressed={diffPreviewMode === "before"}
+            onClick={() => setDiffPreviewMode("before")}
+          >
+            変更前
+          </button>
+          <button
+            type="button"
+            className={diffPreviewMode === "after" ? "active" : ""}
+            aria-pressed={diffPreviewMode === "after"}
+            onClick={() => setDiffPreviewMode("after")}
+          >
+            変更後
+          </button>
         </div>
       )}
       {activeTool === "place_stair" && viewModel.floorplan.floors.length < 2 && (

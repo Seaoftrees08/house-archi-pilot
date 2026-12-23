@@ -82,6 +82,7 @@ interface UiState {
   columnPreset: ColumnKind;
   stairPreset: StairPreset;
   previewFloorId: string | null;
+  diffPreviewMode: "after" | "before";
   aiActivitiesBySession: Record<string, AiActivityItem[]>;
 
   setActiveTool: (tool: ActiveTool) => void;
@@ -110,6 +111,7 @@ interface UiState {
   setColumnPreset: (kind: ColumnKind) => void;
   setStairPreset: (preset: StairPreset) => void;
   setPreviewFloorId: (floorId: string | null) => void;
+  setDiffPreviewMode: (mode: "after" | "before") => void;
   upsertAiActivity: (item: AiActivityItem, sessionId?: string) => void;
   clearAiActivities: (sessionId?: string) => void;
 }
@@ -155,6 +157,7 @@ export const useUiStore = create<UiState>((set) => ({
   columnPreset: "post",
   stairPreset: { kind: "straight", createVoidOnToFloor: true },
   previewFloorId: null,
+  diffPreviewMode: "after",
   aiActivitiesBySession: {},
 
   setActiveTool: (activeTool) => set({ activeTool }),
@@ -189,6 +192,7 @@ export const useUiStore = create<UiState>((set) => ({
   setColumnPreset: (columnPreset) => set({ columnPreset }),
   setStairPreset: (stairPreset) => set({ stairPreset }),
   setPreviewFloorId: (previewFloorId) => set({ previewFloorId }),
+  setDiffPreviewMode: (diffPreviewMode) => set({ diffPreviewMode }),
   upsertAiActivity: (item, sessionId = "default") =>
     set((s) => {
       const prev = s.aiActivitiesBySession[sessionId] ?? [];

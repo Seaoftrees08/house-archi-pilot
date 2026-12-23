@@ -5,18 +5,27 @@ import {
   type PendingAiDiffViewModel,
 } from "../api/types";
 
+const REJECT_REASON_CHIPS = [
+  "部屋が狭い",
+  "動線が悪い",
+  "要望と違う",
+  "収納が足りない",
+];
+
 interface AiDiffPreviewCardProps {
   pending: PendingAiDiffViewModel;
   currentDesignBrief?: DesignBrief | null;
   busy?: boolean;
   reviewBusy?: boolean;
   canRequestReview?: boolean;
+  diffPreviewMode?: "after" | "before";
+  onChangeDiffPreviewMode?: (mode: "after" | "before") => void;
   onApprove: (
     runId: string,
     idempotencyKey: string,
     expectedBaseRevision: number,
   ) => void;
-  onReject: (runId: string) => void;
+  onReject: (runId: string, reason?: string) => void;
   onRequestReview?: () => void;
 }
 
@@ -51,6 +60,8 @@ export function AiDiffPreviewCard({
   busy = false,
   reviewBusy = false,
   canRequestReview = false,
+  diffPreviewMode = "after",
+  onChangeDiffPreviewMode,
   onApprove,
   onReject,
   onRequestReview,
@@ -175,17 +186,121 @@ export function AiDiffPreviewCard({
     );
   }
 
+  const summary = pending.summary ?? null;
+  const scoreDelta =
+    summary && summary.score_before !== null && summary.score_after !== null
+      ? summary.score_after - summary.score_before
+      : null;
+
   return (
     <div className="diff-card" data-testid="ai-diff-preview-card">
       <div className="diff-card-header">
         <strong>AI提案の承認待ち (rev.{pending.base_revision}基準)</strong>
+        {onChangeDiffPreviewMode && (
+          <div className="diff-mode-toggle" role="group" aria-label="差分表示切替">
+            <button
+              type="button"
+              className={diffPreviewMode === "before" ? "active" : ""}
+              aria-pressed={diffPreviewMode === "before"}
+              onClick={() => onChangeDiffPreviewMode("before")}
+            >
+              変更前
+            </button>
+            <button
+              type="button"
+              className={diffPreviewMode === "after" ? "active" : ""}
+              aria-pressed={diffPreviewMode === "after"}
+              onClick={() => onChangeDiffPreviewMode("after")}
+            >
+              変更後
+            </button>
+          </div>
+        )}
       </div>
       <p className="diff-rationale">{pending.rationale}</p>
-      <ul className="diff-op-list">
-        {pending.operations.map((op, idx) => (
-          <li key={`${pending.run_id}-${idx}`}>{summarizePatchOp(op)}</li>
-        ))}
-      </ul>
+
+      {summary && (
+        <div className="diff-summary-box" data-testid="diff-summary-box">
+          <div className="diff-summary-metrics">
+            <span>
+              延床: {summary.total_tsubo_before.toFixed(1)}坪 →{" "}
+              <strong>{summary.total_tsubo_after.toFixed(1)}坪</strong>
+            </span>
+            {summary.score_before !== null && summary.score_after !== null && (
+              <span>
+                スコア: {summary.score_before} →{" "}
+                <strong>{summary.score_after}点</strong>
+                {scoreDelta !== null && (
+                  <> ({scoreDelta >= 0 ? `+${scoreDelta}` : scoreDelta})</>
+                )}
+              </span>
+            )}
+            <span>
+              診断: 解消{summary.resolved_diagnostics_count} / 新規
+              {summary.new_diagnostics_count}
+            </span>
+          </div>
+
+          {summary.room_area_changes.length > 0 && (
+            <ul className="diff-room-changes">
+              {summary.room_area_changes.map((c, idx) => (
+                <li key={`${c.floor_name}-${c.room_name}-${idx}`}>
+                  {c.floor_name} {c.room_name}:{" "}
+                  {c.before_tatami === null
+                    ? `新規 (${c.after_tatami?.toFixed(1)}畳)`
+                    : c.after_tatami === null
+                      ? `削除 (${c.before_tatami.toFixed(1)}畳)`
+                      : `${c.before_tatami.toFixed(1)}畳 → ${c.after_tatami.toFixed(1)}畳 (${c.delta_tatami >= 0 ? "+" : ""}${c.delta_tatami.toFixed(1)}畳)`}
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {summary.must_have_checks.length > 0 && (
+            <div className="diff-must-haves">
+              <strong>必須要望チェック:</strong>
+              <ul>
+                {summary.must_have_checks.map((item, idx) => {
+                  const icon = !item.verified_by_rust
+                    ? "?"
+                    : item.satisfied
+                      ? "✓"
+                      : "✗";
+                  const tone = !item.verified_by_rust
+                    ? "check-ai"
+                    : item.satisfied
+                      ? "check-ok"
+                      : "check-missing";
+                  return (
+                    <li key={`${item.requirement}-${idx}`} className={tone}>
+                      <span className="must-have-icon" aria-hidden="true">
+                        {icon}
+                      </span>{" "}
+                      <span>{item.requirement}</span>{" "}
+                      <span className="muted-text">
+                        ({item.verified_by_rust ? "Rust確証" : "AI未検証"}:{" "}
+                        {item.evidence})
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+
+      {pending.operations.length > 0 && (
+        <details className="diff-ops-details" open={!summary}>
+          <summary>操作詳細 ({pending.operations.length}件)</summary>
+          <ul className="diff-op-list">
+            {pending.operations.map((op, idx) => (
+              <li key={`${pending.run_id}-${idx}`}>{summarizePatchOp(op)}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+
       <div className="diff-actions">
         <button
           type="button"
@@ -208,8 +323,8 @@ export function AiDiffPreviewCard({
             disabled={busy || reviewBusy || !canRequestReview}
             title={
               canRequestReview
-                ? "別AIに客観レビューを依頼して改善を検討します"
-                : "BYOK設定でレビューAIプロファイルを選択してください"
+                ? "レビュー用モデルを選んで客観レビューを依頼します"
+                : "設定画面で AI モデルを登録してください"
             }
             onClick={onRequestReview}
           >
@@ -224,6 +339,21 @@ export function AiDiffPreviewCard({
         >
           却下
         </button>
+      </div>
+
+      <div className="diff-reject-chips" aria-label="却下理由ショートカット">
+        <span className="muted-text">理由付きで却下:</span>
+        {REJECT_REASON_CHIPS.map((chip) => (
+          <button
+            key={chip}
+            type="button"
+            className="reject-chip-btn"
+            disabled={busy || reviewBusy}
+            onClick={() => onReject(pending.run_id, chip)}
+          >
+            {chip}
+          </button>
+        ))}
       </div>
     </div>
   );
