@@ -875,13 +875,9 @@ async fn t_st_05_manual_review_uses_stage3_blueprint_retries_once_and_updates_so
     };
 
     let bp1 = make_bp(4);
-    let compiled1 = hap_ai::compile_floorplan_blueprint(
-        &engine,
-        &bp1,
-        None,
-        engine.validation_config(),
-    )
-    .expect("bp1 compiles");
+    let compiled1 =
+        hap_ai::compile_floorplan_blueprint(&engine, &bp1, None, engine.validation_config())
+            .expect("bp1 compiles");
     let proposal1 = PendingProposal {
         run_id: "run-bp1".to_string(),
         base_revision: engine.document().revision,
@@ -965,14 +961,9 @@ async fn t_st_05_manual_review_uses_stage3_blueprint_retries_once_and_updates_so
         secrets: vec![],
     };
     let (_tx, rx) = tokio::sync::watch::channel(false);
-    let out = execute_detached_review_with_activities(
-        &input,
-        &designer,
-        &revise_reviewer(),
-        rx,
-        None,
-    )
-    .await;
+    let out =
+        execute_detached_review_with_activities(&input, &designer, &revise_reviewer(), rx, None)
+            .await;
     assert!(out.replaced, "stage3 retry should succeed and adopt bp2");
     assert_eq!(designer.call_count(), 2, "must retry exactly once");
     assert_eq!(

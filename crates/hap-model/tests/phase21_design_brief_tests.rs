@@ -2,8 +2,7 @@ use hap_model::fixtures::empty_project;
 use hap_model::{
     ALL_DESIGN_PRINCIPLE_AXES, CoreError, DesignBrief, DesignPrincipleAxis,
     MAX_DESIGN_BRIEF_AVOIDS, MAX_DESIGN_BRIEF_ITEM_CHARS, MAX_DESIGN_BRIEF_MUST_HAVES,
-    MAX_DESIGN_BRIEF_TRADEOFF_CHARS,
-    ModuleGrid, ProjectDocument,
+    MAX_DESIGN_BRIEF_TRADEOFF_CHARS, ModuleGrid, ProjectDocument,
 };
 
 fn valid_brief() -> DesignBrief {

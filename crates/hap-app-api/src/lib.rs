@@ -2423,9 +2423,8 @@ impl AppController {
                     .find(|f| f.id == floor_id)
                     .map(|f| f.name.as_str())
                     .unwrap_or("?");
-                let len_mm = (((wall.end.x.0 - wall.start.x.0) as f64).hypot(
-                    (wall.end.y.0 - wall.start.y.0) as f64,
-                ))
+                let len_mm = (((wall.end.x.0 - wall.start.x.0) as f64)
+                    .hypot((wall.end.y.0 - wall.start.y.0) as f64))
                 .round() as i64;
                 Some(serde_json::json!({
                     "kind": "wall",

@@ -78,7 +78,7 @@ describe("Phase 18-D: Cline式BYOK UI・VS Code準拠マルチセッション・
     const dummyToken = ["dummy", "gem", "token", "xyz"].join("-");
     const apiKeyInput = screen.getByLabelText("APIキー値") as HTMLInputElement;
     await user.type(apiKeyInput, dummyToken);
-    await user.click(screen.getByRole("button", { name: "保存して有効化" }));
+    await user.click(screen.getByRole("button", { name: "モデルを追加" }));
 
     await waitFor(() => expect(storeSpy).toHaveBeenCalled());
     expect(storeSpy).toHaveBeenCalledWith("gemini_key", dummyToken);
@@ -95,15 +95,14 @@ describe("Phase 18-D: Cline式BYOK UI・VS Code準拠マルチセッション・
     await waitFor(() =>
       expect(fetchSpy).toHaveBeenCalledWith("antigravity", null, null, null),
     );
-    await user.click(screen.getByRole("button", { name: "保存して有効化" }));
+    await user.click(screen.getByRole("button", { name: "モデルを追加" }));
 
     await waitFor(() => {
       expect(updateSpy).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          active_profile_id: "antigravity-default",
           profiles: expect.arrayContaining([
             expect.objectContaining({
-              id: "antigravity-default",
+              id: expect.stringMatching(/^antigravity:/),
               kind: "antigravity",
               endpoint_url: null,
               cli_command: "agy",

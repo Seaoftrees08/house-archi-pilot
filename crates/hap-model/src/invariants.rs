@@ -3,8 +3,8 @@ use std::collections::BTreeSet;
 use crate::{
     ALL_DESIGN_PRINCIPLE_AXES, ColumnId, CoreError, DesignPrincipleAxis, FloorId,
     MAX_DESIGN_BRIEF_AVOIDS, MAX_DESIGN_BRIEF_ITEM_CHARS, MAX_DESIGN_BRIEF_MUST_HAVES,
-    MAX_DESIGN_BRIEF_TRADEOFF_CHARS,
-    ModuleGrid, OpeningId, ProjectDocument, RoofKind, RoomId, StairId, WallId,
+    MAX_DESIGN_BRIEF_TRADEOFF_CHARS, ModuleGrid, OpeningId, ProjectDocument, RoofKind, RoomId,
+    StairId, WallId,
 };
 
 impl ProjectDocument {

@@ -286,8 +286,10 @@ fn road_side_labels(doc: &ProjectDocument) -> BTreeSet<&'static str> {
     let cx = cx / n;
     let cy = cy / n;
     for edge in &doc.site.road_edges {
-        if let (Some(a), Some(c)) = (b.get(edge.edge_index), b.get((edge.edge_index + 1) % b.len()))
-        {
+        if let (Some(a), Some(c)) = (
+            b.get(edge.edge_index),
+            b.get((edge.edge_index + 1) % b.len()),
+        ) {
             let mx = (a.x.0 as i128 + c.x.0 as i128) / 2;
             let my = (a.y.0 as i128 + c.y.0 as i128) / 2;
             let dx = mx - cx;
@@ -435,8 +437,7 @@ fn render_doc_floor_ascii(doc: &ProjectDocument, floor: &hap_model::Floor) -> St
 
     let push_h_border = |out: &mut String, row_edge: usize| {
         out.push_str("    +");
-        for x in 0..cols {
-            let ch = h_edges[row_edge][x];
+        for &ch in h_edges[row_edge].iter().take(cols) {
             if ch == 'D' || ch == 'W' {
                 out.push(ch);
                 out.push(ch);
@@ -1163,20 +1164,21 @@ pub(crate) async fn run_auto_review_rounds(
                 .find(|c| c.name == "compile_floorplan_blueprint")
                 .map(|c| c.arguments_json.as_str())
                 .unwrap_or("");
-            let parsed_bp: CompileFloorplanBlueprintArgs =
-                match serde_json::from_str(strip_markdown_json_fence(raw_bp)) {
-                    Ok(b) => b,
-                    Err(err) => {
-                        let safe_err = sanitize_secrets(&err.to_string(), all_secrets);
-                        last_failure_detail = Some(format!(
-                            "修正 Blueprint の JSON 形式が不正だったため最良案を保持しました: {safe_err}"
-                        ));
-                        retry_feedback = format!(
-                            "Previous compile_floorplan_blueprint JSON failed to parse: {safe_err}\nFix the JSON and call compile_floorplan_blueprint again."
-                        );
-                        continue;
-                    }
-                };
+            let parsed_bp: CompileFloorplanBlueprintArgs = match serde_json::from_str(
+                strip_markdown_json_fence(raw_bp),
+            ) {
+                Ok(b) => b,
+                Err(err) => {
+                    let safe_err = sanitize_secrets(&err.to_string(), all_secrets);
+                    last_failure_detail = Some(format!(
+                        "修正 Blueprint の JSON 形式が不正だったため最良案を保持しました: {safe_err}"
+                    ));
+                    retry_feedback = format!(
+                        "Previous compile_floorplan_blueprint JSON failed to parse: {safe_err}\nFix the JSON and call compile_floorplan_blueprint again."
+                    );
+                    continue;
+                }
+            };
 
             let compiled = match compile_floorplan_blueprint(
                 ctx.base_engine,
@@ -1202,18 +1204,21 @@ pub(crate) async fn run_auto_review_rounds(
             let mut rev_batch = compiled.batch;
             let new_idempotency = Uuid::new_v4().to_string();
             rev_batch.idempotency_key = new_idempotency;
-            let (rev_doc, rev_rep, rev_score) =
-                match evaluate_staged_proposal(ctx.base_engine, &rev_batch, &cfg) {
-                    Ok(v) => v,
-                    Err(err) => {
-                        let safe_err = sanitize_secrets(&err, all_secrets);
-                        last_failure_detail = Some(safe_err.clone());
-                        retry_feedback = format!(
-                            "BlueprintFull validation failed: {safe_err}\nFix and call compile_floorplan_blueprint again."
-                        );
-                        continue;
-                    }
-                };
+            let (rev_doc, rev_rep, rev_score) = match evaluate_staged_proposal(
+                ctx.base_engine,
+                &rev_batch,
+                &cfg,
+            ) {
+                Ok(v) => v,
+                Err(err) => {
+                    let safe_err = sanitize_secrets(&err, all_secrets);
+                    last_failure_detail = Some(safe_err.clone());
+                    retry_feedback = format!(
+                        "BlueprintFull validation failed: {safe_err}\nFix and call compile_floorplan_blueprint again."
+                    );
+                    continue;
+                }
+            };
 
             if rev_score.total + 3 < baseline_score {
                 last_failure_detail = Some(format!(
@@ -1516,16 +1521,22 @@ pub async fn execute_detached_review_with_activities(
 
     // 手動レビューで source_blueprint があり対象階がロックされていない場合は Stage3Blueprint 再コンパイル（最大1回リトライ）
     let baseline_score = orig.baseline_score_total.unwrap_or(best_score.total);
-    let any_floor_locked = input.engine_snapshot.document().building.floors.iter().any(|f| {
-        input
-            .engine_snapshot
-            .document()
-            .locks
-            .is_effectively_locked(
-                input.engine_snapshot.document(),
-                &hap_model::LockTarget::Floor(f.id),
-            )
-    });
+    let any_floor_locked = input
+        .engine_snapshot
+        .document()
+        .building
+        .floors
+        .iter()
+        .any(|f| {
+            input
+                .engine_snapshot
+                .document()
+                .locks
+                .is_effectively_locked(
+                    input.engine_snapshot.document(),
+                    &hap_model::LockTarget::Floor(f.id),
+                )
+        });
     if let Some(prev_bp) = orig.source_blueprint.clone()
         && !any_floor_locked
     {
@@ -1574,7 +1585,8 @@ pub async fn execute_detached_review_with_activities(
                     review_report: Some(review_report),
                     token_usage: usage,
                     activities: recorder.finish(),
-                    summary_message: "レビュー修正中にキャンセルしました（元の提案を維持）。".to_string(),
+                    summary_message: "レビュー修正中にキャンセルしました（元の提案を維持）。"
+                        .to_string(),
                 };
             };
             let rev_resp = match rev_resp_res {
@@ -1593,17 +1605,18 @@ pub async fn execute_detached_review_with_activities(
                 .find(|c| c.name == "compile_floorplan_blueprint")
                 .map(|c| c.arguments_json.as_str())
                 .unwrap_or("");
-            let parsed_bp: CompileFloorplanBlueprintArgs =
-                match serde_json::from_str(strip_markdown_json_fence(raw_bp)) {
-                    Ok(b) => b,
-                    Err(err) => {
-                        last_err_msg = sanitize_secrets(&err.to_string(), &input.secrets);
-                        retry_feedback = format!(
-                            "Previous compile_floorplan_blueprint JSON failed to parse: {last_err_msg}\nFix the JSON and call compile_floorplan_blueprint again."
-                        );
-                        continue;
-                    }
-                };
+            let parsed_bp: CompileFloorplanBlueprintArgs = match serde_json::from_str(
+                strip_markdown_json_fence(raw_bp),
+            ) {
+                Ok(b) => b,
+                Err(err) => {
+                    last_err_msg = sanitize_secrets(&err.to_string(), &input.secrets);
+                    retry_feedback = format!(
+                        "Previous compile_floorplan_blueprint JSON failed to parse: {last_err_msg}\nFix the JSON and call compile_floorplan_blueprint again."
+                    );
+                    continue;
+                }
+            };
             let compiled = match compile_floorplan_blueprint(
                 &input.engine_snapshot,
                 &parsed_bp,
@@ -1623,17 +1636,20 @@ pub async fn execute_detached_review_with_activities(
 
             let mut rev_batch = compiled.batch;
             rev_batch.idempotency_key = Uuid::new_v4().to_string();
-            let (_, rev_rep, rev_score) =
-                match evaluate_staged_proposal(&input.engine_snapshot, &rev_batch, &cfg) {
-                    Ok(v) => v,
-                    Err(err) => {
-                        last_err_msg = sanitize_secrets(&err, &input.secrets);
-                        retry_feedback = format!(
-                            "BlueprintFull validation failed: {last_err_msg}\nFix and call compile_floorplan_blueprint again."
-                        );
-                        continue;
-                    }
-                };
+            let (_, rev_rep, rev_score) = match evaluate_staged_proposal(
+                &input.engine_snapshot,
+                &rev_batch,
+                &cfg,
+            ) {
+                Ok(v) => v,
+                Err(err) => {
+                    last_err_msg = sanitize_secrets(&err, &input.secrets);
+                    retry_feedback = format!(
+                        "BlueprintFull validation failed: {last_err_msg}\nFix and call compile_floorplan_blueprint again."
+                    );
+                    continue;
+                }
+            };
 
             if rev_score.total + 3 < baseline_score {
                 let keep_id = recorder.next_id("review-keep");

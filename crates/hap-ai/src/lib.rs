@@ -529,6 +529,7 @@ pub struct PendingProposal {
 }
 
 /// アプリ内 AI ワークフロー状態機械。
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AiWorkflowState {
@@ -1412,14 +1413,22 @@ const DESIGN_BRIEF_CONTEXT_CHAR_LIMIT: usize = 1_200;
 fn trim_design_brief_for_context(brief: &hap_model::DesignBrief) -> hap_model::DesignBrief {
     let mut trimmed = brief.clone();
     let total_chars = |b: &hap_model::DesignBrief| -> usize {
-        b.must_haves.iter().map(|s| s.chars().count()).sum::<usize>()
-            + b.avoid_list.iter().map(|s| s.chars().count()).sum::<usize>()
+        b.must_haves
+            .iter()
+            .map(|s| s.chars().count())
+            .sum::<usize>()
+            + b.avoid_list
+                .iter()
+                .map(|s| s.chars().count())
+                .sum::<usize>()
             + b.tradeoff_summary.chars().count()
     };
-    while total_chars(&trimmed) > DESIGN_BRIEF_CONTEXT_CHAR_LIMIT && !trimmed.avoid_list.is_empty() {
+    while total_chars(&trimmed) > DESIGN_BRIEF_CONTEXT_CHAR_LIMIT && !trimmed.avoid_list.is_empty()
+    {
         trimmed.avoid_list.pop();
     }
-    while total_chars(&trimmed) > DESIGN_BRIEF_CONTEXT_CHAR_LIMIT && !trimmed.must_haves.is_empty() {
+    while total_chars(&trimmed) > DESIGN_BRIEF_CONTEXT_CHAR_LIMIT && !trimmed.must_haves.is_empty()
+    {
         trimmed.must_haves.pop();
     }
     if total_chars(&trimmed) > DESIGN_BRIEF_CONTEXT_CHAR_LIMIT {

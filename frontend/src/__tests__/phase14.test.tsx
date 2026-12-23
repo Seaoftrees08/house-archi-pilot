@@ -86,7 +86,7 @@ describe("Phase 14: 初期1F・階追加・オートフィット・ショート�
     );
 
     render(<App client={client} />);
-    const addFloorBtn = await screen.findByRole("button", { name: "+階追加" });
+    const addFloorBtn = await screen.findByRole("button", { name: "新しい階を追加" });
     await user.click(addFloorBtn);
 
     await waitFor(() => {
