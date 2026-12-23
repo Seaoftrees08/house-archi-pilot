@@ -563,7 +563,7 @@ pub(crate) async fn run_auto_review_rounds(
                     kind: AiActivityKind::Review,
                     status: AiActivityStatus::Failed,
                     summary: "レビュー結果の形式不正のため最良案を維持".to_string(),
-                    detail: Some(sanitize_secrets(&err, ctx.secrets)),
+                    detail: Some(sanitize_secrets(&err, all_secrets)),
                     duration_ms: None,
                     badge: Some("最良案維持".to_string()),
                 });
