@@ -753,5 +753,120 @@ async fn t_aiui_02_review_override_without_default_reviewer_and_diff_summary_and
     let (p_next, _) = ctrl
         .begin_ai_prompt_for_session_with_options(&sid, "再提案".to_string(), None, None, true)
         .unwrap();
+    assert_eq!(p_next.last_rejection_feedback(), Some("動線が悪い"));
+    assert!(
+        p_next
+            .selected_element_context()
+            .is_some_and(|v| v["name"] == "LDK")
+    );
     ctrl.abort_ai_prompt_in_session(&sid, p_next.run_id());
+
+    // 次のターンでは last_rejection_feedback が消費済み (None) になること
+    let (p_next2, _) = ctrl
+        .begin_ai_prompt_for_session_with_options(&sid, "さらに相談".to_string(), None, None, false)
+        .unwrap();
+    assert_eq!(p_next2.last_rejection_feedback(), None);
+    assert!(p_next2.selected_element_context().is_none());
+    ctrl.abort_ai_prompt_in_session(&sid, p_next2.run_id());
+}
+
+#[tokio::test]
+async fn t_diff_summary_pairs_blueprint_recompiled_room_by_name_and_kind() {
+    let (mut ctrl, f1_id) = setup_controller_with_1f();
+    let sid = ctrl.active_session_id().to_string();
+    ctrl.set_validation_profile(hap_app_api::ValidationProfile::CoreGeometryOnly);
+
+    let old_ldk_id = RoomId::new_v4();
+    ctrl.dispatch_sync(UiCommand::ApplyHumanPatch {
+        batch: PatchBatch {
+            idempotency_key: "init-ldk-15".to_string(),
+            source: ChangeSource::Human,
+            description: "add LDK".to_string(),
+            operations: vec![PatchOp::AddRoom {
+                floor_id: f1_id,
+                room: hap_app_api::Room {
+                    id: old_ldk_id,
+                    name: "LDK".to_string(),
+                    kind: hap_app_api::RoomKind::Living,
+                    polygon: rect(0, 0, 4, 4),
+                    ceiling_height_override: None,
+                    is_void: false,
+                    finish_ref_id: None,
+                    notes: String::new(),
+                },
+            }],
+        },
+    })
+    .unwrap();
+
+    // Blueprint 再コンパイル相当: RemoveRoom(old_ldk_id) + AddRoom(new UUID, 同名 LDK 拡張)
+    let new_ldk_id = RoomId::new_v4();
+    let designer_mock = Arc::new(MockLlmProvider::new(
+        "d",
+        vec![Ok(hap_ai::LlmResponse {
+            raw_tool_json: String::new(),
+            token_usage: TokenUsage::default(),
+            assistant_message: None,
+            raw_questions_json: None,
+            tool_calls: vec![hap_ai::LlmToolCall {
+                name: "propose_layout_patch".to_string(),
+                arguments_json: serde_json::json!({
+                    "patches": [
+                        {
+                            "op": "remove_room",
+                            "floor_id": f1_id,
+                            "room_id": old_ldk_id
+                        },
+                        {
+                            "op": "add_room",
+                            "floor_id": f1_id,
+                            "room": {
+                                "id": new_ldk_id,
+                                "name": "LDK",
+                                "kind": "living",
+                                "polygon": rect(0, 0, 6, 4),
+                                "ceiling_height_override": null,
+                                "is_void": false,
+                                "finish_ref_id": null,
+                                "notes": ""
+                            }
+                        }
+                    ],
+                    "idempotency_key": "bp-recompile-ldk",
+                    "rationale": "LDK拡張（Blueprint再コンパイル相当）"
+                })
+                .to_string(),
+            }],
+            thinking_summary: None,
+        })],
+    ));
+    let (prepared, _) = ctrl
+        .begin_ai_prompt_for_session_with_provider(
+            &sid,
+            "LDKを拡張".to_string(),
+            designer_mock,
+            "d-model".to_string(),
+            ThinkingEffort::Medium,
+        )
+        .unwrap();
+    let outcome = AppController::execute_ai_prompt_detached(prepared).await;
+    ctrl.finish_ai_prompt_for_session(&sid, outcome).unwrap();
+
+    let summary = ctrl
+        .view_model()
+        .pending_ai_diff
+        .expect("pending_ai_diff")
+        .summary
+        .expect("summary");
+    assert_eq!(
+        summary.room_area_changes.len(),
+        1,
+        "must pair removed+added room with same floor/name/kind instead of splitting: {:?}",
+        summary.room_area_changes
+    );
+    let ch = &summary.room_area_changes[0];
+    assert_eq!(ch.room_name, "LDK");
+    assert!(ch.before_tatami.is_some());
+    assert!(ch.after_tatami.is_some());
+    assert!(ch.delta_tatami > 0.0);
 }

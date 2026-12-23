@@ -1317,6 +1317,33 @@ pub(crate) fn stage_pipeline_system_instruction() -> &'static str {
     )
 }
 
+pub(crate) fn floor_has_any_locked_element(
+    doc: &ProjectDocument,
+    floor: &hap_model::Floor,
+) -> bool {
+    doc.locks.locked_floors.contains(&floor.id)
+        || floor
+            .rooms
+            .iter()
+            .any(|r| doc.locks.locked_rooms.contains(&r.id))
+        || floor
+            .walls
+            .iter()
+            .any(|w| doc.locks.locked_walls.contains(&w.id))
+        || floor
+            .columns
+            .iter()
+            .any(|c| doc.locks.locked_columns.contains(&c.id))
+        || floor
+            .openings
+            .iter()
+            .any(|o| doc.locks.locked_openings.contains(&o.id))
+        || floor
+            .stairs
+            .iter()
+            .any(|s| doc.locks.locked_stairs.contains(&s.id))
+}
+
 fn build_existing_floors_grid_context(doc: &ProjectDocument) -> Vec<serde_json::Value> {
     let pitch_mm = doc.building.module_grid.pitch_mm().0.max(1);
     let floor_bounds = |f: &hap_model::Floor| -> Option<(i64, i64, i64, i64)> {
@@ -1349,22 +1376,7 @@ fn build_existing_floors_grid_context(doc: &ProjectDocument) -> Vec<serde_json::
         .floors
         .iter()
         .map(|f| {
-            let is_locked = doc.locks.locked_floors.contains(&f.id)
-                || f.rooms
-                    .iter()
-                    .any(|r| doc.locks.locked_rooms.contains(&r.id))
-                || f.walls
-                    .iter()
-                    .any(|w| doc.locks.locked_walls.contains(&w.id))
-                || f.columns
-                    .iter()
-                    .any(|c| doc.locks.locked_columns.contains(&c.id))
-                || f.openings
-                    .iter()
-                    .any(|o| doc.locks.locked_openings.contains(&o.id))
-                || f.stairs
-                    .iter()
-                    .any(|s| doc.locks.locked_stairs.contains(&s.id));
+            let is_locked = floor_has_any_locked_element(doc, f);
             let existing_grid_bounds = floor_bounds(f).map(|(min_x, min_y, max_x, max_y)| {
                 serde_json::json!({
                     "cols": (max_x - min_x) / pitch_mm,
@@ -3072,12 +3084,18 @@ async fn execute_three_stage_pipeline(
         })
         .collect();
     let has_locked_floor = !locked_floor_indices.is_empty();
-    let budget_json = sanitize_secrets(
+    let budget_json_raw = sanitize_secrets(
         &serde_json::json!({
             "area_budget": budget,
             "existing_floors": existing_floors,
         })
         .to_string(),
+        &input.secrets,
+    );
+    let budget_json = enrich_context_json_str(
+        &budget_json_raw,
+        input.selected_element_context.as_ref(),
+        input.last_rejection_feedback.as_deref(),
         &input.secrets,
     );
 
@@ -3292,7 +3310,7 @@ async fn execute_three_stage_pipeline(
     };
 
     // Stage 3: 非対称 Blueprint コンパイル (compile_floorplan_blueprint)
-    let stage3_ctx = sanitize_secrets(
+    let stage3_ctx_raw = sanitize_secrets(
         &serde_json::json!({
             "area_budget": budget,
             "zoning_plan": zoning,
@@ -3300,6 +3318,12 @@ async fn execute_three_stage_pipeline(
             "existing_floors": existing_floors,
         })
         .to_string(),
+        &input.secrets,
+    );
+    let stage3_ctx = enrich_context_json_str(
+        &stage3_ctx_raw,
+        input.selected_element_context.as_ref(),
+        input.last_rejection_feedback.as_deref(),
         &input.secrets,
     );
     let floor_only_guidance = if has_locked_floor {
@@ -3738,6 +3762,12 @@ async fn execute_incremental_patch_fallback(
             recorder.finish(),
         );
     }
+    let fallback_ctx = enrich_context_json_str(
+        &input.context_str,
+        input.selected_element_context.as_ref(),
+        input.last_rejection_feedback.as_deref(),
+        &input.secrets,
+    );
     let req = LlmRequest {
         model_name: input.model_name.clone(),
         system_instruction: core_v2_system_instruction().to_string(),
@@ -3745,7 +3775,7 @@ async fn execute_incremental_patch_fallback(
             "全体要望:\n{}\n\n※{reason_note} ロック済み要素に触れずに `propose_layout_patch` で差分を提案してください。",
             input.safe_prompt
         ),
-        context_json: input.context_str.clone(),
+        context_json: fallback_ctx,
         feedback_diagnostics: None,
         attempt: 0,
         conversation_history: input.conversation_history.clone(),

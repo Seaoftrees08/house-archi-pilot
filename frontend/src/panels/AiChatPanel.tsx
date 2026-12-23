@@ -663,13 +663,17 @@ export function AiChatPanel({
         }
         defaultReviewerProfileId={ai_settings.reviewer_profile_id ?? null}
         onCancel={() => setReviewPickerOpen(false)}
-        onConfirm={(selectedId, saveAsDefault) => {
+        onConfirm={async (selectedId, saveAsDefault) => {
           setReviewPickerOpen(false);
           if (saveAsDefault && onUpdateAiSettings) {
-            void onUpdateAiSettings({
-              ...ai_settings,
-              reviewer_profile_id: selectedId,
-            });
+            try {
+              await onUpdateAiSettings({
+                ...ai_settings,
+                reviewer_profile_id: selectedId,
+              });
+            } catch {
+              // 既定候補の保存に失敗しても今回分のレビュー実行は続行
+            }
           }
           onRequestReview?.(activeSessionId, selectedId);
         }}

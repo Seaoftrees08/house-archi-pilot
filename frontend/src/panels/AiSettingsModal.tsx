@@ -209,9 +209,7 @@ export function AiSettingsModal({
   const [activeTab, setActiveTab] = useState<ModalTab>("providers");
   const [kind, setKind] = useState<ProviderKind>(initialKind);
   const [apiKeyInput, setApiKeyInput] = useState("");
-  const [displayName, setDisplayName] = useState(
-    initialPreset.defaultDisplayName,
-  );
+  const [displayName, setDisplayName] = useState("");
   const [modelName, setModelName] = useState(
     activeProfile?.model_name ?? initialPreset.recommendedModels[0],
   );
@@ -325,7 +323,7 @@ export function AiSettingsModal({
     const nextPreset = PROVIDER_PRESETS[nextKind];
     setKind(nextKind);
     setModelSearch("");
-    setDisplayName(nextPreset.defaultDisplayName);
+    setDisplayName("");
     setModelName(nextPreset.recommendedModels[0] ?? "");
     setEndpointUrl(nextPreset.defaultEndpoint);
     setCliCommand(nextPreset.defaultCliCommand);
@@ -621,6 +619,7 @@ export function AiSettingsModal({
                         Math.max(0, Math.round(maxRetries)),
                       ),
                     });
+                    setDisplayName("");
                     setFeedback(
                       `モデル '${newProfile.display_name}' (${newProfile.model_name}) を登録しました。`,
                     );
@@ -758,7 +757,7 @@ export function AiSettingsModal({
                     type="text"
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
-                    placeholder="例: Gemini Helium"
+                    placeholder={`未入力時は「${preset.defaultDisplayName} / ${modelName.trim() || "モデル名"}」`}
                   />
                 </div>
 
@@ -1019,10 +1018,6 @@ export function AiSettingsModal({
                     try {
                       await onUpdateSettings({
                         ...aiSettings,
-                        max_retries: Math.min(
-                          2,
-                          Math.max(0, Math.round(maxRetries)),
-                        ),
                         reviewer_enabled: reviewerEnabled,
                         reviewer_profile_id: reviewerProfileId.trim() || null,
                         reviewer_max_rounds: reviewerMaxRounds === 2 ? 2 : 1,
@@ -1063,6 +1058,40 @@ export function AiSettingsModal({
                     onChange={(e) => setMaxRetries(Number(e.target.value))}
                   />
                 </label>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  disabled={saving}
+                  onClick={async () => {
+                    const clampedTimeout = Math.min(
+                      600,
+                      Math.max(10, Math.round(timeoutSecs)),
+                    );
+                    const clampedRetries = Math.min(
+                      2,
+                      Math.max(0, Math.round(maxRetries)),
+                    );
+                    setSaving(true);
+                    setFeedback(null);
+                    try {
+                      await onUpdateSettings({
+                        ...aiSettings,
+                        max_retries: clampedRetries,
+                        profiles: aiSettings.profiles.map((p) => ({
+                          ...p,
+                          timeout_secs: clampedTimeout,
+                        })),
+                      });
+                      setFeedback("詳細設定（タイムアウト・リトライ回数）を保存しました。");
+                    } catch (err) {
+                      setFeedback(`詳細設定保存エラー: ${String(err)}`);
+                    } finally {
+                      setSaving(false);
+                    }
+                  }}
+                >
+                  詳細設定を保存
+                </button>
               </div>
 
               {onSetVaultPassphrase && vaultStatus !== "unavailable" && (

@@ -428,6 +428,13 @@ fn render_doc_floor_ascii(doc: &ProjectDocument, floor: &hap_model::Floor) -> St
         "[{} ASCII Grid (cell={pitch}mm, {cols}x{rows})]\n",
         floor.name
     ));
+    let road_order: Vec<&str> = ["N", "E", "S", "W"]
+        .into_iter()
+        .filter(|s| roads.contains(s))
+        .collect();
+    if !road_order.is_empty() {
+        out.push_str(&format!("Road Sides: {}\n", road_order.join(", ")));
+    }
     out.push_str(&format!("        {}\n", side_hdr("N")));
     out.push_str("    ");
     for x in 0..cols {
@@ -452,12 +459,16 @@ fn render_doc_floor_ascii(doc: &ProjectDocument, floor: &hap_model::Floor) -> St
 
     push_h_border(&mut out, rows);
     for y in (0..rows).rev() {
-        let left_lbl = if y == rows / 2 && roads.contains("W") {
-            "W"
+        let left_lbl = if y == rows / 2 {
+            side_hdr("W")
         } else {
-            " "
+            String::new()
         };
-        out.push_str(&format!("{left_lbl}{y:>2} "));
+        if left_lbl.is_empty() {
+            out.push_str(&format!(" {y:>2} "));
+        } else {
+            out.push_str(&format!("{left_lbl} {y:>2} "));
+        }
         for x in 0..cols {
             let vch = v_edges[y][x];
             let show_v = vch == 'D'
@@ -520,6 +531,17 @@ pub fn evaluate_must_have_checks(doc: &ProjectDocument) -> Vec<RequirementCheckI
         "設けない",
         "禁止",
     ];
+    const UPPER_BOUND_TOKENS: &[&str] = &["以下", "以内", "未満", "最大", "抑え"];
+    const NON_FLOOR_AREA_TOKENS: &[&str] = &[
+        "敷地",
+        "土地",
+        "庭",
+        "駐車場",
+        "駐車",
+        "ガレージ",
+        "バルコニー",
+        "ベランダ",
+    ];
     let total_m2: f64 = doc
         .building
         .floors
@@ -556,6 +578,14 @@ pub fn evaluate_must_have_checks(doc: &ProjectDocument) -> Vec<RequirementCheckI
 
             // 1. 部屋面積数値目標（例: LDK 16畳以上 / 主寝室8畳以上）
             if let Some(target_tatami) = extract_number_before(trimmed, &["畳", "帖"]) {
+                if UPPER_BOUND_TOKENS.iter().any(|tok| trimmed.contains(tok)) {
+                    return RequirementCheckItem {
+                        requirement: trimmed.to_string(),
+                        verified_by_rust: false,
+                        satisfied: None,
+                        evidence: "上限・条件表現を含むためAIレビュー判定対象".to_string(),
+                    };
+                }
                 let target_kind = if lower.contains("ldk") || trimmed.contains("リビング") {
                     Some(RoomKind::Living)
                 } else if trimmed.contains("主寝室") || trimmed.contains("寝室") {
@@ -582,9 +612,26 @@ pub fn evaluate_must_have_checks(doc: &ProjectDocument) -> Vec<RequirementCheckI
                 }
             }
 
-            // 2. 延床坪数目標
+            // 2. 延床坪数目標（敷地・土地等および上限表現は誤爆防止のため AI 判定へ倒す）
             if let Some(target_tsubo) = extract_number_before(trimmed, &["坪"]) {
-                let ok = (total_tsubo - target_tsubo).abs() <= 2.0 || total_tsubo >= target_tsubo;
+                if NON_FLOOR_AREA_TOKENS
+                    .iter()
+                    .any(|tok| trimmed.contains(tok))
+                    || UPPER_BOUND_TOKENS.iter().any(|tok| trimmed.contains(tok))
+                {
+                    return RequirementCheckItem {
+                        requirement: trimmed.to_string(),
+                        verified_by_rust: false,
+                        satisfied: None,
+                        evidence: "敷地・上限等の条件付き坪数表現のためAIレビュー判定対象"
+                            .to_string(),
+                    };
+                }
+                let ok = if trimmed.contains("以上") {
+                    total_tsubo + 0.05 >= target_tsubo
+                } else {
+                    (total_tsubo - target_tsubo).abs() <= 2.0
+                };
                 return RequirementCheckItem {
                     requirement: trimmed.to_string(),
                     verified_by_rust: true,
@@ -1383,6 +1430,8 @@ pub async fn execute_detached_review_with_activities(
                         std::future::pending::<()>().await;
                     }
                 }
+            } else {
+                std::future::pending::<()>().await;
             }
         } => None,
     };
@@ -1519,24 +1568,14 @@ pub async fn execute_detached_review_with_activities(
         };
     }
 
-    // 手動レビューで source_blueprint があり対象階がロックされていない場合は Stage3Blueprint 再コンパイル（最大1回リトライ）
+    // 手動レビューで source_blueprint がありいずれの階・要素もロックされていない場合は Stage3Blueprint 再コンパイル（最大1回リトライ）
     let baseline_score = orig.baseline_score_total.unwrap_or(best_score.total);
-    let any_floor_locked = input
-        .engine_snapshot
-        .document()
+    let doc_for_lock = input.engine_snapshot.document();
+    let any_floor_locked = doc_for_lock
         .building
         .floors
         .iter()
-        .any(|f| {
-            input
-                .engine_snapshot
-                .document()
-                .locks
-                .is_effectively_locked(
-                    input.engine_snapshot.document(),
-                    &hap_model::LockTarget::Floor(f.id),
-                )
-        });
+        .any(|f| crate::floor_has_any_locked_element(doc_for_lock, f));
     if let Some(prev_bp) = orig.source_blueprint.clone()
         && !any_floor_locked
     {
@@ -1572,6 +1611,8 @@ pub async fn execute_detached_review_with_activities(
                                 std::future::pending::<()>().await;
                             }
                         }
+                    } else {
+                        std::future::pending::<()>().await;
                     }
                 } => None,
             };
@@ -1775,6 +1816,8 @@ pub async fn execute_detached_review_with_activities(
                         std::future::pending::<()>().await;
                     }
                 }
+            } else {
+                std::future::pending::<()>().await;
             }
         } => None,
     };

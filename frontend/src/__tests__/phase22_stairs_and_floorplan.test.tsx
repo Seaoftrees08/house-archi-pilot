@@ -80,7 +80,7 @@ describe("Phase 22 Slice A: 複数モデル登録・レビュー選択ダイア�
       />,
     );
 
-    // 同じキーで 3 件目のモデルを追加
+    // 同じキーで 3 件目のモデルを追加（表示名未入力時は「プロバイダ名 / モデル名」が自動命名される）
     await user.selectOptions(screen.getByLabelText("プロバイダ種別"), "gemini");
     const customModel = screen.getByLabelText("モデル名（自由入力）");
     await user.clear(customModel);
@@ -93,6 +93,7 @@ describe("Phase 22 Slice A: 複数モデル登録・レビュー選択ダイア�
           profiles: expect.arrayContaining([
             expect.objectContaining({
               id: "gemini:gemini-4-neon",
+              display_name: "Google Gemini / gemini-4-neon",
               secret_ref: { key_id: "gemini_key" },
             }),
           ]),
@@ -112,6 +113,21 @@ describe("Phase 22 Slice A: 複数モデル登録・レビュー選択ダイア�
     ).not.toBeInTheDocument();
     await user.click(screen.getByLabelText("自動壁打ちレビューを有効化"));
     expect(screen.getByLabelText("レビュー用プロファイル")).toBeInTheDocument();
+
+    // 詳細設定のタイムアウト秒数が「詳細設定を保存」ボタンで保存される
+    const timeoutInput = screen.getByLabelText(/タイムアウト秒数/);
+    await user.clear(timeoutInput);
+    await user.type(timeoutInput, "240");
+    await user.click(screen.getByRole("button", { name: "詳細設定を保存" }));
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          profiles: expect.arrayContaining([
+            expect.objectContaining({ timeout_secs: 240 }),
+          ]),
+        }),
+      );
+    });
 
     // API キー削除時は参照中モデル一覧が警告ダイアログに表示され、確認後にのみ削除される
     rerender(
@@ -225,20 +241,22 @@ describe("Phase 22 Slice A: 複数モデル登録・レビュー選択ダイア�
       floor_index: 2,
       name: "2F",
     });
+    const ldkPoly = [
+      { x: 0, y: 0 },
+      { x: 5460, y: 0 },
+      { x: 5460, y: 4550 },
+      { x: 0, y: 4550 },
+    ];
     vm.floorplan.floors[0].rooms = [
       {
         id: roomId,
         name: "LDK",
         kind: "living",
-        polygon: [
-          { x: 0, y: 0 },
-          { x: 5460, y: 0 },
-          { x: 5460, y: 4550 },
-          { x: 0, y: 4550 },
-        ],
-        ceiling_height_override: null,
+        polygon: ldkPoly,
+        ceiling_height_override_mm: null,
         is_void: false,
         finish_ref_id: null,
+        is_locked: false,
         notes: "",
       },
     ];
@@ -246,7 +264,16 @@ describe("Phase 22 Slice A: 複数モデル登録・レビュー選択ダイア�
     vm.properties.selected_properties = {
       kind: "room",
       floor_id: f1Id,
-      room: vm.floorplan.floors[0].rooms[0],
+      room: {
+        id: roomId,
+        name: "LDK",
+        kind: "living",
+        polygon: ldkPoly,
+        ceiling_height_override: null,
+        is_void: false,
+        finish_ref_id: null,
+        notes: "",
+      },
       is_effectively_locked: false,
     };
 
@@ -325,7 +352,11 @@ describe("Phase 22 Slice A: 複数モデル登録・レビュー選択ダイア�
     expect(summaryBox).toHaveTextContent("Rust確証");
     expect(summaryBox).toHaveTextContent("AI未検証");
 
+    // 単一階提案でもキャンバス上の「変更前 / 変更後」トグルバーが表示されること
+    const canvasDiffBar = screen.getByLabelText("差分プレビュー階切替");
+    expect(canvasDiffBar).toBeInTheDocument();
     const beforeBtns = screen.getAllByRole("button", { name: "変更前" });
+    expect(beforeBtns.length).toBeGreaterThanOrEqual(2);
     fireEvent.click(beforeBtns[0]);
     await waitFor(() => {
       expect(useUiStore.getState().diffPreviewMode).toBe("before");

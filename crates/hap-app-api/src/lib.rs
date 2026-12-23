@@ -565,6 +565,14 @@ impl PreparedAiExecution {
     pub fn run_id(&self) -> &str {
         &self.input.run_id
     }
+
+    pub fn selected_element_context(&self) -> Option<&serde_json::Value> {
+        self.input.selected_element_context.as_ref()
+    }
+
+    pub fn last_rejection_feedback(&self) -> Option<&str> {
+        self.input.last_rejection_feedback.as_deref()
+    }
 }
 
 /// ロック外で別 AI レビューを実行するための準備済みコンテキスト。
@@ -2527,75 +2535,137 @@ impl AppController {
             let mut candidate = self.engine.clone();
             if let Ok(res) = candidate.apply_with_profile(&pending.batch, profile) {
                 staged = candidate;
-                apply_res_opt = Some(res);
+                apply_res_opt = Some((profile, res));
                 break;
             }
         }
-        let apply_res = apply_res_opt?;
+        let (used_profile, apply_res) = apply_res_opt?;
         let after_doc = staged.document();
 
-        let mut before_rooms: BTreeMap<RoomId, (String, String, f64)> = BTreeMap::new();
-        for f in &before_doc.building.floors {
-            for r in &f.rooms {
-                before_rooms.insert(
-                    r.id,
-                    (
-                        f.name.clone(),
-                        r.name.clone(),
-                        room_polygon_area_m2(&r.polygon) / 1.6562,
-                    ),
-                );
-            }
+        #[derive(Clone)]
+        struct RoomAreaEntry {
+            id: RoomId,
+            floor_name: String,
+            room_name: String,
+            kind: RoomKind,
+            tatami: f64,
         }
-        let mut after_rooms: BTreeMap<RoomId, (String, String, f64)> = BTreeMap::new();
-        for f in &after_doc.building.floors {
-            for r in &f.rooms {
-                after_rooms.insert(
-                    r.id,
-                    (
-                        f.name.clone(),
-                        r.name.clone(),
-                        room_polygon_area_m2(&r.polygon) / 1.6562,
-                    ),
-                );
+
+        let collect_entries = |doc: &ProjectDocument| -> Vec<RoomAreaEntry> {
+            let mut entries = Vec::new();
+            for f in &doc.building.floors {
+                for r in &f.rooms {
+                    entries.push(RoomAreaEntry {
+                        id: r.id,
+                        floor_name: f.name.clone(),
+                        room_name: r.name.clone(),
+                        kind: r.kind,
+                        tatami: room_polygon_area_m2(&r.polygon) / 1.6562,
+                    });
+                }
             }
-        }
+            entries
+        };
+
+        let before_entries = collect_entries(before_doc);
+        let after_entries = collect_entries(after_doc);
+        let mut before_used = vec![false; before_entries.len()];
+        let mut after_used = vec![false; after_entries.len()];
 
         let round1 = |v: f64| (v * 10.0).round() / 10.0;
         let mut room_area_changes = Vec::new();
-        for (id, (fname, rname, a_tatami)) in &after_rooms {
-            match before_rooms.get(id) {
-                Some((_, _, b_tatami)) => {
-                    let delta = a_tatami - b_tatami;
-                    if delta.abs() >= 0.05 {
-                        room_area_changes.push(RoomAreaDeltaDto {
-                            floor_name: fname.clone(),
-                            room_name: rname.clone(),
-                            before_tatami: Some(round1(*b_tatami)),
-                            after_tatami: Some(round1(*a_tatami)),
-                            delta_tatami: round1(delta),
-                        });
-                    }
-                }
-                None => {
+
+        // 第1段階: RoomId 一致でペアリング
+        for (ai, a) in after_entries.iter().enumerate() {
+            if let Some((bi, b)) = before_entries
+                .iter()
+                .enumerate()
+                .find(|(bi, b)| !before_used[*bi] && b.id == a.id)
+            {
+                before_used[bi] = true;
+                after_used[ai] = true;
+                let delta = a.tatami - b.tatami;
+                if delta.abs() >= 0.05 {
                     room_area_changes.push(RoomAreaDeltaDto {
-                        floor_name: fname.clone(),
-                        room_name: rname.clone(),
-                        before_tatami: None,
-                        after_tatami: Some(round1(*a_tatami)),
-                        delta_tatami: round1(*a_tatami),
+                        floor_name: a.floor_name.clone(),
+                        room_name: a.room_name.clone(),
+                        before_tatami: Some(round1(b.tatami)),
+                        after_tatami: Some(round1(a.tatami)),
+                        delta_tatami: round1(delta),
                     });
                 }
             }
         }
-        for (id, (fname, rname, b_tatami)) in &before_rooms {
-            if !after_rooms.contains_key(id) {
+
+        // 第2段階(a): Blueprint再コンパイル相当の UUID 採番し直し向けに (floor_name, room_name, kind) で 1対1 照合
+        for (ai, a) in after_entries.iter().enumerate() {
+            if after_used[ai] {
+                continue;
+            }
+            if let Some((bi, b)) = before_entries.iter().enumerate().find(|(bi, b)| {
+                !before_used[*bi]
+                    && b.floor_name == a.floor_name
+                    && b.room_name == a.room_name
+                    && b.kind == a.kind
+            }) {
+                before_used[bi] = true;
+                after_used[ai] = true;
+                let delta = a.tatami - b.tatami;
+                if delta.abs() >= 0.05 {
+                    room_area_changes.push(RoomAreaDeltaDto {
+                        floor_name: a.floor_name.clone(),
+                        room_name: a.room_name.clone(),
+                        before_tatami: Some(round1(b.tatami)),
+                        after_tatami: Some(round1(a.tatami)),
+                        delta_tatami: round1(delta),
+                    });
+                }
+            }
+        }
+
+        // 第2段階(b): 残った未マッチ同士を (floor_name, room_name) で 1対1 照合
+        for (ai, a) in after_entries.iter().enumerate() {
+            if after_used[ai] {
+                continue;
+            }
+            if let Some((bi, b)) = before_entries.iter().enumerate().find(|(bi, b)| {
+                !before_used[*bi] && b.floor_name == a.floor_name && b.room_name == a.room_name
+            }) {
+                before_used[bi] = true;
+                after_used[ai] = true;
+                let delta = a.tatami - b.tatami;
+                if delta.abs() >= 0.05 {
+                    room_area_changes.push(RoomAreaDeltaDto {
+                        floor_name: a.floor_name.clone(),
+                        room_name: a.room_name.clone(),
+                        before_tatami: Some(round1(b.tatami)),
+                        after_tatami: Some(round1(a.tatami)),
+                        delta_tatami: round1(delta),
+                    });
+                }
+            }
+        }
+
+        // 未マッチの after は新規、before は削除
+        for (ai, a) in after_entries.iter().enumerate() {
+            if !after_used[ai] {
                 room_area_changes.push(RoomAreaDeltaDto {
-                    floor_name: fname.clone(),
-                    room_name: rname.clone(),
-                    before_tatami: Some(round1(*b_tatami)),
+                    floor_name: a.floor_name.clone(),
+                    room_name: a.room_name.clone(),
+                    before_tatami: None,
+                    after_tatami: Some(round1(a.tatami)),
+                    delta_tatami: round1(a.tatami),
+                });
+            }
+        }
+        for (bi, b) in before_entries.iter().enumerate() {
+            if !before_used[bi] {
+                room_area_changes.push(RoomAreaDeltaDto {
+                    floor_name: b.floor_name.clone(),
+                    room_name: b.room_name.clone(),
+                    before_tatami: Some(round1(b.tatami)),
                     after_tatami: None,
-                    delta_tatami: round1(-*b_tatami),
+                    delta_tatami: round1(-b.tatami),
                 });
             }
         }
@@ -2611,15 +2681,16 @@ impl AppController {
             .map(|e| e.tsubo)
             .unwrap_or(total_tsubo_before);
 
-        let score_before = self
-            .last_quality_score
-            .as_ref()
-            .map(|s| s.total)
-            .or_else(|| Some(score_floorplan_quality(before_doc, &self.last_report).total));
+        // 変更前も同一 ValidationProfile で検証し、スコア・診断増減のプロファイル不一致を防ぐ
+        let same_cfg = ValidationConfig {
+            profile: used_profile,
+            ..self.engine.validation_config().clone()
+        };
+        let before_same_report = validate_document(before_doc, &same_cfg);
+        let score_before = Some(score_floorplan_quality(before_doc, &before_same_report).total);
         let score_after = Some(score_floorplan_quality(after_doc, &apply_res.report).total);
 
-        let before_diag_keys: std::collections::BTreeSet<(String, String)> = self
-            .last_report
+        let before_diag_keys: std::collections::BTreeSet<(String, String)> = before_same_report
             .diagnostics
             .iter()
             .map(|d| (d.rule_id.clone(), d.message.clone()))
