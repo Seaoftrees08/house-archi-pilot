@@ -579,4 +579,101 @@ describe("Phase 22 Slice A: 複数モデル登録・レビュー選択ダイア�
       ).not.toBeNull();
     });
   });
+
+  it("Slice B-2: 動線表示オーバーレイ・設計方針動線設定・診断平易説明とAI修正依頼", async () => {
+    const user = userEvent.setup();
+    const vm = createDefaultMockViewModel();
+    const f1 = vm.floorplan.floors[0];
+    vm.floorplan.circulation = {
+      edges: [
+        {
+          floor_id: f1.id,
+          from: { x: 0, y: 0 },
+          to: { x: 1820, y: 1820 },
+          kind: "exterior_door",
+        },
+      ],
+      blocked_points: [{ x: 3640, y: 3640 }],
+      unreachable_room_ids: [],
+      lifestyle_goal_results: [
+        {
+          goal_id: "return_handwash",
+          template_id: "return_handwash",
+          name: "帰宅ただいま手洗い",
+          priority: "prefer",
+          status: "satisfied",
+          intermediate_rooms: 1,
+          distance_mm: 2730,
+          detail: "経由1室で接続されています",
+        },
+      ],
+    };
+    vm.diagnostics = {
+      report: {
+        diagnostics: [
+          {
+            rule_id: "LAW-002",
+            severity: "warning",
+            floor_id: f1.id,
+            target_ids: ["r1"],
+            location: { x: 910, y: 910 },
+            message: "居室 'LDK' の窓面積が床面積の1/7目安を下回っています",
+            expected: ">= 1/7",
+            actual: "0.0m²",
+          },
+        ],
+      },
+      explanations: {
+        "LAW-002": "採光確保のため床面積の1/7以上の窓面積が目安です（採光補正係数=1.0）。",
+      },
+    };
+    vm.properties.circulation_preferences = {
+      allow_separate_bath_and_washroom: false,
+      strict_toilet_isolation: false,
+      lifestyle_goals: [],
+    };
+
+    const baseClient = createInMemoryMockClient(vm);
+    const submitSpy = vi.fn(async (prompt: string) =>
+      baseClient.submitAiPrompt(prompt),
+    );
+    const client: HapClient = { ...baseClient, submitAiPrompt: submitSpy };
+    render(<App client={client} />);
+
+    // 動線表示トグル ON -> Layer 6.5 表示
+    const circBtn = await screen.findByRole("button", { name: "動線表示" });
+    await user.click(circBtn);
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("floorplan-svg").querySelector('[data-layer="circulation"]'),
+      ).not.toBeNull();
+    });
+
+    // DiagnosticsPanel の平易説明 & 生活動線達成状況 & AI に修正依頼
+    expect(screen.getByText(/なぜ問題か: 採光確保のため/)).toBeInTheDocument();
+    expect(screen.getByTestId("lifestyle-goals-summary")).toHaveTextContent(
+      "帰宅ただいま手洗い",
+    );
+    await user.click(screen.getByRole("button", { name: "AI に修正依頼" }));
+    await waitFor(() => {
+      expect(submitSpy).toHaveBeenCalledWith(
+        expect.stringContaining("LAW-002"),
+        expect.any(String),
+      );
+    });
+
+    // DesignBriefPanel 動線方針タブ
+    await user.click(screen.getByRole("tab", { name: "設計方針" }));
+    expect(
+      await screen.findByTestId("circulation-preferences-section"),
+    ).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: "+ 帰宅ただいま手洗い" }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByLabelText("帰宅ただいま手洗いの優先度"),
+      ).toBeInTheDocument();
+    });
+  });
 });

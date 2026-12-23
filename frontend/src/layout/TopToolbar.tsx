@@ -30,6 +30,8 @@ export function TopToolbar({
   const setShowDimensions = useUiStore((s) => s.setShowDimensions);
   const showUnderlay = useUiStore((s) => s.showUnderlay);
   const setShowUnderlay = useUiStore((s) => s.setShowUnderlay);
+  const showCirculation = useUiStore((s) => s.showCirculation);
+  const setShowCirculation = useUiStore((s) => s.setShowCirculation);
   const rightSidebarOpen = useUiStore((s) => s.rightSidebarOpen);
   const setRightSidebarOpen = useUiStore((s) => s.setRightSidebarOpen);
   const bottomPanelOpen = useUiStore((s) => s.bottomPanelOpen);
@@ -136,6 +138,16 @@ export function TopToolbar({
           title="2F以上で下階の壁・水回り・階段を透かし表示"
         >
           下階透かし
+        </button>
+
+        <button
+          type="button"
+          className={showCirculation ? "toggle-on" : ""}
+          aria-pressed={showCirculation}
+          onClick={() => setShowCirculation(!showCirculation)}
+          title="全館の静的動線グラフと到達不能室を表示"
+        >
+          動線表示
         </button>
 
         <label htmlFor="area-unit-selector">単位:</label>

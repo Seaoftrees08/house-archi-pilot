@@ -358,7 +358,11 @@ export type PatchOp =
   | { op: "update_stair"; floor_id: string; stair: Stair }
   | { op: "remove_stair"; floor_id: string; stair_id: string }
   | { op: "set_lock"; target: LockTarget; locked: boolean }
-  | { op: "update_design_brief"; brief: DesignBrief | null };
+  | { op: "update_design_brief"; brief: DesignBrief | null }
+  | {
+      op: "update_circulation_preferences";
+      preferences: CirculationPreferences;
+    };
 
 export interface PatchBatch {
   idempotency_key: string;
@@ -541,11 +545,77 @@ export interface FloorViewDto {
   is_locked: boolean;
 }
 
+export type CirculationTemplateId =
+  | "return_handwash"
+  | "toilet_to_washroom"
+  | "grocery_to_pantry"
+  | "laundry_flow"
+  | "guest_separation"
+  | "one_floor_aging";
+
+export type CirculationGoalPriority = "must" | "prefer";
+
+export interface LifestyleCirculationGoal {
+  id: string;
+  template_id: CirculationTemplateId;
+  name: string;
+  max_intermediate_rooms: number;
+  max_distance_mm?: number | null;
+  priority: CirculationGoalPriority;
+  rationale: string;
+}
+
+export interface CirculationPreferences {
+  allow_separate_bath_and_washroom: boolean;
+  strict_toilet_isolation: boolean;
+  lifestyle_goals: LifestyleCirculationGoal[];
+}
+
+export type CirculationEdgeKind =
+  | "exterior_door"
+  | "exterior_sweep_window"
+  | "door"
+  | "open_passage"
+  | "stair_entry"
+  | "stair_exit";
+
+export interface CirculationOverlayEdge {
+  floor_id: string;
+  from: Point2;
+  to: Point2;
+  kind: CirculationEdgeKind;
+}
+
+export type LifestyleGoalStatus =
+  | "satisfied"
+  | "exceeded"
+  | "unreachable"
+  | "not_applicable";
+
+export interface LifestyleGoalResult {
+  goal_id: string;
+  template_id: CirculationTemplateId;
+  name: string;
+  priority: CirculationGoalPriority;
+  status: LifestyleGoalStatus;
+  intermediate_rooms?: number | null;
+  distance_mm?: number | null;
+  detail: string;
+}
+
+export interface BuildingCirculationAnalysis {
+  edges: CirculationOverlayEdge[];
+  blocked_points: Point2[];
+  unreachable_room_ids: string[];
+  lifestyle_goal_results: LifestyleGoalResult[];
+}
+
 export interface FloorplanViewModel {
   floors: FloorViewDto[];
   site: SiteViewDto;
   roof: RoofViewDto;
   building_footprint_offset: Point2;
+  circulation?: BuildingCirculationAnalysis | null;
 }
 
 export interface PropertiesViewModel {
@@ -562,6 +632,7 @@ export interface PropertiesViewModel {
   active_floor_id: string | null;
   selection: SelectionTarget;
   selected_properties: SelectedElementProperties | null;
+  circulation_preferences?: CirculationPreferences;
 }
 
 type boolOrNever = boolean;
@@ -585,6 +656,7 @@ export interface ValidationReport {
 
 export interface DiagnosticsViewModel {
   report: ValidationReport;
+  explanations?: Record<string, string>;
 }
 
 export interface RoomEstimate {

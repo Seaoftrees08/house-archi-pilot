@@ -91,6 +91,7 @@ interface UiState {
   diffPreviewMode: "after" | "before";
   showUnderlay: boolean;
   showDimensions: boolean;
+  showCirculation: boolean;
   aiActivitiesBySession: Record<string, AiActivityItem[]>;
 
   setActiveTool: (tool: ActiveTool) => void;
@@ -122,6 +123,7 @@ interface UiState {
   setDiffPreviewMode: (mode: "after" | "before") => void;
   setShowUnderlay: (show: boolean) => void;
   setShowDimensions: (show: boolean) => void;
+  setShowCirculation: (show: boolean) => void;
   upsertAiActivity: (item: AiActivityItem, sessionId?: string) => void;
   clearAiActivities: (sessionId?: string) => void;
 }
@@ -176,6 +178,7 @@ export const useUiStore = create<UiState>((set) => ({
   diffPreviewMode: "after",
   showUnderlay: false,
   showDimensions: true,
+  showCirculation: false,
   aiActivitiesBySession: {},
 
   setActiveTool: (activeTool) => set({ activeTool }),
@@ -213,6 +216,7 @@ export const useUiStore = create<UiState>((set) => ({
   setDiffPreviewMode: (diffPreviewMode) => set({ diffPreviewMode }),
   setShowUnderlay: (showUnderlay) => set({ showUnderlay }),
   setShowDimensions: (showDimensions) => set({ showDimensions }),
+  setShowCirculation: (showCirculation) => set({ showCirculation }),
   upsertAiActivity: (item, sessionId = "default") =>
     set((s) => {
       const prev = s.aiActivitiesBySession[sessionId] ?? [];

@@ -344,6 +344,10 @@ export function createInMemoryMockClient(initial?: ViewModel): HapClient {
           for (const op of command.batch.operations) {
             if (op.op === "update_design_brief") {
               vm.design_brief = op.brief ? structuredClone(op.brief) : null;
+            } else if (op.op === "update_circulation_preferences") {
+              vm.properties.circulation_preferences = structuredClone(
+                op.preferences,
+              );
             }
           }
           vm.properties.revision += 1;

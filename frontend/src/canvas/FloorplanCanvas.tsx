@@ -196,6 +196,7 @@ export function FloorplanCanvas({
   const diffPreviewMode = useUiStore((s) => s.diffPreviewMode);
   const showUnderlay = useUiStore((s) => s.showUnderlay);
   const showDimensions = useUiStore((s) => s.showDimensions);
+  const showCirculation = useUiStore((s) => s.showCirculation);
   const setViewport = useUiStore((s) => s.setViewport);
   const setGhostPreview = useUiStore((s) => s.setGhostPreview);
   const setStatusMessage = useUiStore((s) => s.setStatusMessage);
@@ -1528,6 +1529,79 @@ export function FloorplanCanvas({
             );
           })}
         </g>
+
+        {/* Layer 6.5: 全館静的動線オーバーレイ */}
+        {showCirculation &&
+          displayFloor &&
+          viewModel.floorplan.circulation && (
+            <g data-layer="circulation" pointerEvents="none">
+              {viewModel.floorplan.circulation.edges
+                .filter((e) => e.floor_id === displayFloor.id)
+                .map((e, idx) => {
+                  const a = mmToScreen(e.from, viewport);
+                  const b = mmToScreen(e.to, viewport);
+                  const stroke =
+                    e.kind === "exterior_door"
+                      ? "#f59e0b"
+                      : e.kind === "exterior_sweep_window"
+                        ? "#38bdf8"
+                        : e.kind === "stair_entry" || e.kind === "stair_exit"
+                          ? "#a855f7"
+                          : e.kind === "open_passage"
+                            ? "#10b981"
+                            : "#22c55e";
+                  return (
+                    <line
+                      key={`circ-edge-${idx}`}
+                      x1={a.sx}
+                      y1={a.sy}
+                      x2={b.sx}
+                      y2={b.sy}
+                      stroke={stroke}
+                      strokeWidth={e.kind === "exterior_door" ? 3 : 2}
+                      strokeDasharray={
+                        e.kind === "exterior_sweep_window" ? "6 4" : undefined
+                      }
+                      opacity={0.85}
+                    />
+                  );
+                })}
+              {displayFloor.rooms
+                .filter((r) =>
+                  viewModel.floorplan.circulation!.unreachable_room_ids.includes(
+                    r.id,
+                  ),
+                )
+                .map((r) => {
+                  const pts = r.polygon
+                    .map((p) => {
+                      const sp = mmToScreen(p, viewport);
+                      return `${sp.sx},${sp.sy}`;
+                    })
+                    .join(" ");
+                  return (
+                    <polygon
+                      key={`circ-unreach-${r.id}`}
+                      points={pts}
+                      fill="rgba(239, 68, 68, 0.14)"
+                      stroke="#ef4444"
+                      strokeWidth={2}
+                      strokeDasharray="6 4"
+                    />
+                  );
+                })}
+              {viewModel.floorplan.circulation.blocked_points.map((pt, idx) => {
+                const sp = mmToScreen(pt, viewport);
+                return (
+                  <g key={`circ-block-${idx}`} transform={`translate(${sp.sx},${sp.sy})`}>
+                    <circle r={7} fill="#ef4444" opacity={0.9} />
+                    <line x1={-3.5} y1={-3.5} x2={3.5} y2={3.5} stroke="#fff" strokeWidth={1.6} />
+                    <line x1={3.5} y1={-3.5} x2={-3.5} y2={3.5} stroke="#fff" strokeWidth={1.6} />
+                  </g>
+                );
+              })}
+            </g>
+          )}
 
         {/* Layer 6.8: 外周寸法線 */}
         {showDimensions && (displayFloor?.outer_dimensions ?? []).length > 0 && (
