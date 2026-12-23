@@ -96,7 +96,6 @@ async fn t_r06_ai_chat_history_persisted_in_hap_savefile() {
         token_usage: TokenUsage::default(),
         assistant_message: Some("何帖のLDKをご希望ですか？".to_string()),
         raw_questions_json: None,
-        raw_plan_json: None,
         tool_calls: Vec::new(),
         thinking_summary: None,
     };

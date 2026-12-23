@@ -166,7 +166,6 @@ async fn t_u02_headless_e2e_lifecycle_via_app_controller() {
             },
             assistant_message: None,
             raw_questions_json: None,
-            raw_plan_json: None,
             tool_calls: Vec::new(),
             thinking_summary: None,
         })],

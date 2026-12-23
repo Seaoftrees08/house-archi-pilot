@@ -69,7 +69,6 @@ impl LlmProvider for DelayedMockProvider {
                 },
                 assistant_message: None,
                 raw_questions_json: None,
-                raw_plan_json: None,
                 tool_calls: Vec::new(),
                 thinking_summary: None,
             })
@@ -238,6 +237,7 @@ async fn t_18_04_parallel_sessions_optimistic_lock_and_legacy_migration() {
         outcome: None,
         diagnostics: vec![],
         questions: vec![],
+        activities: vec![],
         timestamp: "12:00".to_string(),
     });
     save_project(&legacy_path, &legacy_doc, &[]).unwrap();
@@ -278,4 +278,85 @@ async fn t_18_04_parallel_sessions_optimistic_lock_and_legacy_migration() {
             .iter()
             .any(|s| s.session_id == s2_id && s.title == "2F比較")
     );
+}
+
+#[test]
+fn t_20_persists_activities_and_applies_final_defense_clamp() {
+    use hap_ai::{AiRunTrace, DetachedAiOutcome};
+    use hap_model::{
+        AiActivityItem, AiActivityKind, AiActivityStatus, MAX_AI_ACTIVITIES_PER_MESSAGE,
+        MAX_AI_ACTIVITY_DETAIL_CHARS,
+    };
+
+    let mut ctrl = AppController::new_empty("ActivityTest", ModuleGrid::Shaku910 {}, None);
+    let base_rev = ctrl.view_model().properties.revision;
+    let provider = Arc::new(DelayedMockProvider {
+        id: "openai".to_string(),
+        delay: Duration::from_millis(0),
+        tool_json: String::new(),
+    });
+    let (prepared, _cancel) = ctrl
+        .begin_ai_prompt_with_provider("テスト".to_string(), provider, "gpt-test".to_string())
+        .unwrap();
+    let run_id = prepared.run_id().to_string();
+
+    let activities: Vec<AiActivityItem> = (0..40)
+        .map(|i| AiActivityItem {
+            id: format!("a-{i}"),
+            kind: AiActivityKind::ToolCall,
+            status: AiActivityStatus::Completed,
+            summary: format!("step {i}"),
+            detail: (i == 0).then(|| "長文".repeat(1500)),
+            duration_ms: Some(100),
+            badge: None,
+        })
+        .collect();
+
+    let outcome = DetachedAiOutcome {
+        run_id: run_id.clone(),
+        base_revision: base_rev,
+        next_state: AiWorkflowState::Idle,
+        trace: AiRunTrace {
+            run_id,
+            provider_id: "openai".to_string(),
+            model_name: "gpt-test".to_string(),
+            prompt_version: "core-v2".to_string(),
+            tool_calls: vec![],
+            retry_count: 0,
+            validation_reports: vec![],
+            token_usage: Default::default(),
+            stop_reason: "assistant_reply".to_string(),
+            latency_ms: 100,
+        },
+        cancelled: false,
+        assistant_message: Some("完了しました。".to_string()),
+        questions: vec![],
+        activities,
+    };
+    ctrl.finish_ai_prompt(outcome).unwrap();
+
+    let vm = ctrl.view_model();
+    let assistant_msg = vm
+        .ai_chat_history
+        .iter()
+        .rev()
+        .find(|m| m.role == "assistant")
+        .expect("assistant message must exist");
+    assert_eq!(
+        assistant_msg.activities.len(),
+        MAX_AI_ACTIVITIES_PER_MESSAGE
+    );
+    assert_eq!(assistant_msg.activities[0].id, "a-0");
+    assert!(
+        assistant_msg.activities[0]
+            .detail
+            .as_deref()
+            .unwrap()
+            .chars()
+            .count()
+            <= MAX_AI_ACTIVITY_DETAIL_CHARS
+    );
+    assert_eq!(assistant_msg.activities[4].id, "omitted");
+    assert_eq!(assistant_msg.activities[4].summary, "... 9件を省略");
+    assert_eq!(assistant_msg.activities[31].id, "a-39");
 }

@@ -305,10 +305,8 @@ describe("Phase 17: AIチャットUI・Layer 8建具/複数階プレビュー", 
     await user.keyboard("{Enter}");
 
     const stopBtn = await screen.findByRole("button", { name: "■ 生成を停止" });
-    expect(screen.getByText(/思考中\.\.\. · \d+s/)).toBeInTheDocument();
-    expect(
-      screen.getByText(/設計コンテキスト・ロック情報を収集/),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/間取りを設計中\.\.\. \d+s/)).toBeInTheDocument();
+    expect(screen.getByText(/Thinking for \d+s/)).toBeInTheDocument();
     await user.click(stopBtn);
     await waitFor(() => expect(cancelSpy).toHaveBeenCalledTimes(1));
   });

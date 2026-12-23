@@ -8,10 +8,13 @@ pub mod site;
 pub mod units;
 
 pub use document::{
-    AiChatMessageRecord, AiSessionRecord, Building, Column, ColumnKind, ConstructionMethod,
-    EstimateGrade, EstimateProfile, Floor, Opening, OpeningKind, ProjectDocument, ProjectMetadata,
+    AiActivityItem, AiActivityKind, AiActivityStatus, AiChatMessageRecord, AiSessionRecord,
+    Building, Column, ColumnKind, ConstructionMethod, EstimateGrade, EstimateProfile, Floor,
+    MAX_AI_ACTIVITIES_PER_MESSAGE, MAX_AI_ACTIVITY_BADGE_CHARS, MAX_AI_ACTIVITY_DETAIL_CHARS,
+    MAX_AI_ACTIVITY_SUMMARY_CHARS, Opening, OpeningKind, ProjectDocument, ProjectMetadata,
     QuestionCard, QuestionOption, Roof, RoofKind, Room, RoomKind, SCHEMA_VERSION, Stair, StairKind,
-    SwingDirection, SwingSide, ThinkingEffort, Wall, WallRole,
+    SwingDirection, SwingSide, ThinkingEffort, Wall, WallRole, clamp_ai_activities,
+    clamp_ai_activity_item,
 };
 pub use error::CoreError;
 pub use id::{

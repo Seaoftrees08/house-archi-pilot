@@ -163,7 +163,6 @@ impl LlmProvider for AnthropicProvider {
 
         let mut raw_tool_json = None;
         let mut raw_questions_json = None;
-        let mut raw_plan_json = None;
         let mut tool_calls = Vec::new();
         let mut text_parts = Vec::new();
         let mut thinking_parts = Vec::new();
@@ -189,8 +188,6 @@ impl LlmProvider for AnthropicProvider {
                             raw_tool_json = Some(args_str);
                         } else if name == "ask_user_questions" && raw_questions_json.is_none() {
                             raw_questions_json = Some(args_str);
-                        } else if name == "plan_layout_steps" && raw_plan_json.is_none() {
-                            raw_plan_json = Some(args_str);
                         }
                     }
                 }
@@ -207,25 +204,23 @@ impl LlmProvider for AnthropicProvider {
         } else {
             Some(sanitize_secrets(&thinking_parts.join("\n"), &secrets))
         };
-        let (raw_tool_json, assistant_message, raw_questions_json, raw_plan_json) =
-            if !tool_calls.is_empty() {
-                (
-                    raw_tool_json.unwrap_or_default(),
-                    if text_parts.is_empty() {
-                        None
-                    } else {
-                        Some(text_parts.join("\n"))
-                    },
-                    raw_questions_json,
-                    raw_plan_json,
-                )
-            } else if !text_parts.is_empty() {
-                (String::new(), Some(text_parts.join("\n")), None, None)
-            } else {
-                return Err(AiProviderError::Other(
-                    "Anthropic response missing tool_use and text".to_string(),
-                ));
-            };
+        let (raw_tool_json, assistant_message, raw_questions_json) = if !tool_calls.is_empty() {
+            (
+                raw_tool_json.unwrap_or_default(),
+                if text_parts.is_empty() {
+                    None
+                } else {
+                    Some(text_parts.join("\n"))
+                },
+                raw_questions_json,
+            )
+        } else if !text_parts.is_empty() {
+            (String::new(), Some(text_parts.join("\n")), None)
+        } else {
+            return Err(AiProviderError::Other(
+                "Anthropic response missing tool_use and text".to_string(),
+            ));
+        };
 
         let input_tokens = parsed
             .pointer("/usage/input_tokens")
@@ -244,7 +239,6 @@ impl LlmProvider for AnthropicProvider {
             },
             assistant_message,
             raw_questions_json,
-            raw_plan_json,
             tool_calls,
             thinking_summary,
         })

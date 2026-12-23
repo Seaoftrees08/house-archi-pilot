@@ -948,52 +948,6 @@ dialog.modal-dialog::backdrop {
   }
 }
 
-.ai-thinking-card {
-  padding: 8px 10px;
-  border-radius: 6px;
-  border: 1px solid var(--border-color);
-  background: rgba(30, 41, 59, 0.7);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: 13px;
-}
-
-.ai-thinking-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 600;
-  color: #93c5fd;
-}
-
-.ai-thinking-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #60a5fa;
-  animation: hap-pulse 1.2s ease-in-out infinite;
-}
-
-.ai-thinking-steps {
-  margin: 0;
-  padding-left: 14px;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
-.ai-thinking-steps .step-done {
-  color: #86efac;
-}
-
-.ai-thinking-steps .step-active {
-  color: var(--text-primary);
-}
-
 .ai-chat-msg.user {
   background: rgba(59, 130, 246, 0.14);
 }
@@ -1376,4 +1330,136 @@ dialog.modal-dialog::backdrop {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+/* Phase 1.5a-2: VS Code / Antigravity 風 折りたたみアクティビティ UI */
+.ai-activity-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.ai-activity-group.is-running {
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: rgba(30, 41, 59, 0.55);
+}
+
+.ai-activity-parent {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ai-activity-parent:hover {
+  color: var(--text-primary);
+}
+
+.ai-activity-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: 12px;
+  border-left: 1px solid rgba(148, 163, 184, 0.25);
+  margin-left: 6px;
+}
+
+.ai-activity-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ai-activity-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  text-align: left;
+}
+
+.ai-activity-row.is-clickable {
+  cursor: pointer;
+}
+
+.ai-activity-row.is-clickable:hover {
+  color: var(--text-primary);
+}
+
+.ai-activity-row.status-failed {
+  color: #fca5a5;
+}
+
+.ai-activity-status-icon {
+  font-size: 11px;
+  width: 12px;
+  text-align: center;
+  color: var(--text-muted);
+}
+
+.ai-activity-row.status-completed .ai-activity-status-icon {
+  color: #86efac;
+}
+
+.ai-activity-row.status-failed .ai-activity-status-icon {
+  color: #fca5a5;
+}
+
+.ai-activity-spinner {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #60a5fa;
+  flex-shrink: 0;
+  animation: hap-pulse 1.2s ease-in-out infinite;
+}
+
+.ai-activity-summary {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ai-activity-badge {
+  padding: 0 6px;
+  border-radius: 10px;
+  font-size: 10px;
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.ai-activity-chevron {
+  font-size: 12px;
+  opacity: 0.75;
+}
+
+.ai-activity-detail {
+  margin: 2px 0 4px 18px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  color: var(--text-primary);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 220px;
+  overflow-y: auto;
 }

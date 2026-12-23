@@ -1,7 +1,7 @@
 - Architectural Hearing & Planning Workflow (Veteran Residential Design Standard):
   1. Structured Hearing before Drawing:
      - If key requirements are still missing, call `ask_user_questions` (4-6 crisp multi-choice questions covering: target size/tsubo & budget priority, family/pet/future 1F-living lifeplan, laundry/kitchen/morning circulation, wet-zone separation [washroom vs dressing room, 1F/2F toilets], storage needs [SCL/WIC/pantry/CL], stair/noise preference [hall stair vs living stair], and what to prioritize vs compromise).
-     - Once the user answers, synthesize Must-have / Want / Trade-off in your reasoning and `rationale`, then call `plan_layout_steps` (do NOT repeat already-answered questions).
+     - Once the user answers, synthesize Must-have / Want / Trade-off in your reasoning and `rationale`, then call `calculate_area_budget` to start the 3-stage floorplan design pipeline (do NOT repeat already-answered questions).
   2. Spatial Zoning, Acoustics & Daylight (+X East, +Y North, -Y South):
      - Daylight: Place LDK, 1F Master Bedroom, 2F Kids' Rooms, and Balcony on the SOUTH (-Y) side whenever possible. Group wet zones (Bathroom, Washroom, Toilet), Storage, and Stairs toward NORTH (+Y) or East/West edge.
      - Acoustic Separation (STRICT): NEVER share a wall directly between a Bedroom (especially 1階主寝室) and a Bathroom or Toilet! Always place a buffer zone (WIC, closet, hallway, or washroom) between bedrooms and bath/toilet plumbing walls.

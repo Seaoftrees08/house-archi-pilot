@@ -63,8 +63,8 @@ export function App({ client: providedClient }: AppProps) {
   const panToMm = useUiStore((s) => s.panToMm);
   const setHighlightedTargetId = useUiStore((s) => s.setHighlightedTargetId);
   const setStatusMessage = useUiStore((s) => s.setStatusMessage);
-  const pushAiProgressStep = useUiStore((s) => s.pushAiProgressStep);
-  const clearAiProgressSteps = useUiStore((s) => s.clearAiProgressSteps);
+  const upsertAiActivity = useUiStore((s) => s.upsertAiActivity);
+  const clearAiActivities = useUiStore((s) => s.clearAiActivities);
 
   const applyLatestViewModel = useCallback((vm: ViewModel, seq: number) => {
     if (!mountedRef.current || seq < vmSeqRef.current) {
@@ -93,8 +93,8 @@ export function App({ client: providedClient }: AppProps) {
     void client
       .listenDomainEvents((ev) => {
         if (!mountedRef.current) return;
-        if (ev.event === "ai_progress") {
-          pushAiProgressStep(ev.detail, ev.session_id ?? "default");
+        if (ev.event === "ai_activity_updated") {
+          upsertAiActivity(ev.item, ev.session_id);
           return;
         }
         if (ev.event === "error_occurred") {
@@ -118,7 +118,7 @@ export function App({ client: providedClient }: AppProps) {
       mountedRef.current = false;
       if (unlisten) unlisten();
     };
-  }, [client, pushAiProgressStep, refreshViewModel, setStatusMessage]);
+  }, [client, upsertAiActivity, refreshViewModel, setStatusMessage]);
 
   const sendCommand = useCallback(
     async (command: UiCommand, rethrow = false) => {
@@ -198,7 +198,7 @@ export function App({ client: providedClient }: AppProps) {
       const targetSid =
         sessionId ?? viewModel?.active_session_id ?? "default";
       const seq = ++vmSeqRef.current;
-      clearAiProgressSteps(targetSid);
+      clearAiActivities(targetSid);
       setRunningSessionIds((prev) => ({ ...prev, [targetSid]: true }));
       setAiError(null);
       try {
@@ -224,13 +224,13 @@ export function App({ client: providedClient }: AppProps) {
             delete next[targetSid];
             return next;
           });
-          clearAiProgressSteps(targetSid);
+          clearAiActivities(targetSid);
         }
       }
     },
     [
       applyLatestViewModel,
-      clearAiProgressSteps,
+      clearAiActivities,
       client,
       thinkingEffort,
       viewModel?.active_session_id,

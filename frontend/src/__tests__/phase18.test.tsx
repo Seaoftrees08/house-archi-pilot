@@ -24,7 +24,7 @@ describe("Phase 18-D: Cline式BYOK UI・VS Code準拠マルチセッション・
       rightSidebarTab: "ai_chat",
       bottomPanelTab: "diagnostics",
       settingsOpen: false,
-      aiProgressStepsBySession: {},
+      aiActivitiesBySession: {},
     });
   });
 
