@@ -148,14 +148,21 @@ pub struct CirculationPreferences {
    - 固定 1 例のみの `architectural_guide.md` に加え、Stage 1 算出の「接道方位 × 階数 × 規模」に応じた **代表 5 パターン（南接道総2階・北接道総2階・東西接道2階・部分2階・平屋）のうち該当 1 パターンのみ** の黄金比グリッド骨格を Stage 2/3 へ動的注入する（トークン増を抑えつつ初手品質を安定化）。
 
 ### 4.4 既存 `reviewer.rs` 強化（リッチ ASCII・実寸・要望照合・VLM 画像レビュー・条件付き Best-of-N）
-1. **短期即効（Slice A）：リッチ ASCII 図＆各室実寸・アスペクト比＆施主要望チェックリスト**:
+1. **短期即効（Slice A）：リッチ ASCII 図＆各室実寸・アスペクト比＆`must_haves` 充足表（Rust 検証＋未検証分離）**:
    - 現行 `render_doc_floor_ascii` が `&BTreeSet::new()` でドア・窓を省略している欠陥を修正し、**ドア（`D`）・窓（`W`）・階段乗降口（`UP`/`DN`）・接道方位ラベル** を埋め込んだ ASCII 図を生成する。
    - 各室サマリに畳数だけでなく **幅×奥行（mm）・アスペクト比・最大内接矩形寸法** を明記する。
-   - 直近ヒアリング回答および `DesignBrief.must_haves` を要望チェックリストとして渡し、`FloorplanReviewReport` に `#[serde(default)] pub requirement_checks: Vec<RequirementCheckItem>`（`Satisfied | Partial | Unmet`）を追加する。
-2. **中核連携（Slice B）：新設メトリクスのレポート追記**:
+   - **`must_haves` 充足表（`RequirementCheckItem`）**: `DesignBrief.must_haves`（上限を 12→20 件へ緩和し、家族構成・家電等の事実も格納して長期会話の記憶抜けを防止）および直近ヒアリング回答を対象に、以下の 2 層で明確に判定を分離する：
+     - **Rust 決定論判定（`verified_by_rust: true`）**: 部屋存在（パントリー / WIC / SCL / 1F 主寝室 / 2F トイレ等）、目標坪数、生活動線目標、対面キッチン設備など機械判定できる項目を `Satisfied | Unmet` で確証出力。
+     - **AI 自己申告／レビュー判定（`verified_by_rust: false`、「未検証」タグ付き）**: 機械判定できない定性要件のみを分離表示。
+   - レビュー AI のプロンプトでは **必須要望（`must_haves`）の未充足を `ReviewIssueSeverity::Critical`** として扱うよう明示し、要望の黙殺を確実に弾く。
+2. **選択中要素コンテキスト注入 & 却下理由フィードバック（Slice A）**:
+   - キャンバスで部屋・階段・壁・開口を選択した状態でチャット送信した場合、`AppController` が `selected_element_context`（ID・種別・名称・階・現在寸法）を AI コンテキストへ自動添付し、「ここを広くして」等の指示の曖昧さを解消する（変更範囲の強制ロックは行わず既存ロック機構に委ねる）。
+   - 提案却下時にワンクリック理由チップ（`廊下が広い` / `LDKが狭い` / `動線が不自然` / `収納不足` / `階段位置` / `その他`）を任意選択でき、選択理由を次ターンの AI フィードバックへ引き継ぐ（過度な自動好み学習・別台帳は作らない）。
+3. **中核連携（Slice B）：新設メトリクスのレポート追記 & 診断メッセージの施主向け平易化**:
    - 階段仕様（コーナー形式・向き・回り段 300mm 踏面）、主要設備＆家具クリアランス（`PLAN-009`）、バルコニー 2m（`LAW-001`）・採光 1/7（`LAW-002`）・2F 水回り直下（`PLAN-008`）・子ども部屋公平性（`PLAN-006`）・目標坪数差分（`PLAN-007`）、動的提案された `LifestyleCirculationGoal` 達成一覧を追記する。
-3. **視覚レビュー（Slice C）：Rust Core 簡易 PNG 生成によるマルチモーダル VLM レビュー**:
+   - `hap-validator::Diagnostic`（または `DiagnosticsViewModel` のルール説明テーブル）に、各ルール ID ごとの **施主向け平易な説明と「なぜ問題か」の 1 文** を Rust 側で一元定義し、UI の「AI に修正依頼」ボタンへ直結させる。
+4. **視覚レビュー（Slice C）：Rust Core 簡易 PNG 生成によるマルチモーダル VLM レビュー**:
    - 純 Rust の軽量 2D ラスタライザ（例：`tiny-skia` または SVG→`resvg` 等、Tauri 非依存で GPUI 完全互換）で 1F/2F の簡易平面図 PNG（800×600px 程度）をメモリ内生成し、`LlmRequest.image_attachments` 経由で画像対応レビューモデル（Gemini / Anthropic / OpenAI）へ渡す（非対応プロバイダはテキスト＋リッチ ASCII へ自動フォールバック）。
-4. **Best-of-N（Slice C・Evals ゲート付き条件採用）**:
+5. **Best-of-N（Slice C・Evals ゲート付き条件採用）**:
    - BYOK のトークンコスト増を防ぐため既定 OFF（1 案生成）を維持する。Slice B 完了後の `phase19_evals_live_bench.rs` 実測で初手局所解の頭打ちが確認された場合のみ、既存 `ZoningPlanSet` を活用した **任意 ON の「じっくり 2 案比較生成」モード**（廊下階段型 vs リビング階段型など 2 案生成→決定論スコア選抜）を追加する。
-5. **非退行判定（`hap-engine`）**: `FloorPlanMetrics` に `stair_spec_violations` / `missing_floor_stair_links` / `circulation_rule_violations` を追加し、`IncrementalPatch` で退行のみ厳格拒否する。
+6. **非退行判定（`hap-engine`）**: `FloorPlanMetrics` に `stair_spec_violations` / `missing_floor_stair_links` / `circulation_rule_violations` を追加し、`IncrementalPatch` で退行のみ厳格拒否する。

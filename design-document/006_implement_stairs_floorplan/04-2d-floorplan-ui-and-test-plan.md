@@ -62,6 +62,14 @@ pub struct FurnitureGuideViewDto {
 - `PropertiesViewModel.circulation_preferences: CirculationPreferences`（既存 `DesignBriefPanel.tsx` 内の動線方針セクションと同期）。
 - `PatchOp::UpdateCirculationPreferences` 経由の `ApplyHumanPatch`（人間編集時は即時適用＋Undo/Redo、AI 提案時は既存の `WaitingForApproval` 承認カードを通過）。
 
+### 1.5 意味のある差分プレビュー要約 ViewModel（`DiffSummaryDto`・Slice A）
+現行の `PendingAiDiffViewModel` は生の `operations: Vec<PatchOp>` と `rationale` のみであり、承認判断材料が不足している。Rust Core（`hap-app-api`）が dry-run 結果から以下を算出して `PendingAiDiffViewModel.summary: Option<DiffSummaryDto>` へ格納する：
+- `room_area_changes: Vec<RoomAreaDeltaDto>`（例：`LDK: 15.0畳 → 18.0畳 (+3.0畳)`、新規追加・削除部屋も含む）
+- `total_tsubo_before` / `total_tsubo_after`（延床坪数の前後差）
+- `score_before` / `score_after`（`PlanQualityScore` 総合点および主要変化軸の前後差）
+- `resolved_diagnostics_count` / `new_diagnostics_count`（解消した診断と新たに出た診断）
+- `must_have_checks: Vec<RequirementCheckItem>`（Rust 確証済み / AI 未検証を分離した要望充足表）
+
 ---
 
 ## 2. 2D 建築図面描画仕様（`frontend/src/canvas/FloorplanCanvas.tsx`）
@@ -120,7 +128,15 @@ pub struct FurnitureGuideViewDto {
   - **階切替のセグメントボタン化（Slice A 先行対応）**: 現行の `<select id="floor-selector">`（2 クリック必要）を廃止し、同位置へ **`[1F] [2F] [+]` のセグメントボタングループ**（`aria-pressed` 付き、選択中階をハイライト、`+` で階追加）を配置して **1 クリック即切替** できるようにする（5 階以上時は横スクロール対応）。併せて入力フォーカス外での `Alt+1` / `Alt+2`（または `PageUp` / `PageDown`）キーボード切替にも対応する。
   - 表示トグル群（Slice B）：`設備表示` トグル（既定 **ON**）、`家具目安` トグル（既定 **ON**）、`寸法線` トグル（既定 **ON**）、`下階透かし` トグル（2F 以上表示時有効、既定 **OFF**）、`動線表示` トグル（既定 **OFF**）。
 - **`StatusBar.tsx`**: 従来の延床・概算表示に加え、**階別坪数（例：`1F 20.5坪 / 2F 12.0坪`）** および **建ぺい率・容積率（例：`建ぺい 48%/60%・容積 82%/200%`、上限超過時は赤強調）** を常時 1 行表示する。
-- **`DiagnosticsPanel.tsx`**: 診断一覧に加え、生活動線シナリオ達成結果（経由室数・距離・経路名・未達理由）を表示。
+- **`AiDiffPreviewCard.tsx` & `FloorplanCanvas.tsx`（Slice A）**:
+  - 差分プレビューカードに `DiffSummaryDto`（部屋別畳数変化・延床坪数差・スコア前後差・診断増減・`must_haves` 充足表〔Rust 検証済み vs AI 未検証バッジ〕）を分かりやすく表示する。
+  - キャンバス上に **`変更前 / 変更後` 切替トグル** を設け、変化した部屋をハイライトして比較できるようにする。
+  - 却下操作時にワンクリック理由チップ（`廊下が広い` / `LDKが狭い` / `動線が不自然` / `収納不足` / `階段位置` / `その他`）を任意選択でき、次回生成へ引き継ぐ。
+- **`AiChatPanel.tsx`（Slice A）**:
+  - キャンバス上で部屋・階段・壁・開口を選択中の場合、入力欄上部に **`選択中: 1F LDK (15.0畳)`** バッジを表示し、送信時に選択対象コンテキストを AI へ自動添付する（`×` で解除可）。
+- **`DiagnosticsPanel.tsx`（Slice B）**:
+  - 各診断行に、Rust 側定義の **施主向け平易な説明（「なぜ問題か」）** と **`AI に修正依頼`** ワンクリックボタン（該当診断を対象にした修正プロンプトをチャットへ投入）を追加。
+  - 生活動線シナリオ達成結果（経由室数・距離・経路名・未達理由）を一覧表示。
 
 ---
 

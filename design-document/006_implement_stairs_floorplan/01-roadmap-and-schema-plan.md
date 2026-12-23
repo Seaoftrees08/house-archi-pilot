@@ -57,8 +57,8 @@ Milestone 1.5（1.5a-1 / 1.5a-2 / 1.5b）により AI パイプライン・進�
 
 ```mermaid
 flowchart TD
-    SA["Slice A (最速即効・レビュー覚醒＆設定/操作UX)\n1APIキー複数モデル登録・レビュー時モデル選択ダイアログ・階切替ボタン化\n手動レビューStage3Blueprint化(リトライ1回/-3点許容)\nリッチASCII図・各室実寸/アスペクト比・施主要望チェックリスト"]
-    SB["Slice B (本丸・図面＆建築品質コア)\n階段5種コーナー・2D図面(階段/開口/設備/家具目安/下階透かし/寸法線)\n全館静的動線・生活動線動的提案・法規ルール(LAW/PLAN)\nStage 1 坪数矛盾解消・Rustコンパイラ自動補正・条件別骨格Few-shot"]
+    SA["Slice A (最速即効・レビュー覚醒＆設定/操作UX)\n1APIキー複数モデル登録・レビューモデル選択・階切替ボタン化\n手動レビューStage3Blueprint化・リッチASCII/実寸・must_haves充足表\n意味のある差分プレビュー(面積/スコア差・前後切替)・選択要素AI連携・却下理由チップ"]
+    SB["Slice B (本丸・図面＆建築品質コア)\n階段5種コーナー・2D図面(階段/開口/設備/家具目安/下階透かし/寸法線)\n全館静的動線・生活動線動的提案・法規ルール(LAW/PLAN)・診断平易化＆AI修正ボタン\nStage 1 坪数矛盾解消・Rustコンパイラ自動補正・条件別骨格Few-shot"]
     SC["Slice C (空間構成の飛躍)\nRust側1F/2F簡易PNG生成によるマルチモーダルVLMレビュー\n[Evalsゲート条件採用] 任意2案比較生成モード(Best-of-N・既定OFF)"]
     SD["Slice D (外部最新情報参照)\nAIチャットWeb検索・URL取得・SSRF/インジェクション隔離・引用UI"]
 
@@ -69,15 +69,20 @@ flowchart TD
 
 | スライス | 想定ブランチ / 対象クレート | 詳細設計書 | 完了ゲート |
 | :--- | :--- | :--- | :--- |
-| **Slice A** | `app/slice-a-review-ux-and-blueprint-revise`<br>`hap-ai`, `hap-app-api`, `hap-tauri`, `frontend` | [06](./06-ai-model-settings-and-review-dialog.md), [03 §4.2〜4.4](./03-static-circulation-and-stair-validation.md), [04 §3.3](./04-2d-floorplan-ui-and-test-plan.md) | 1 API キー複数モデル登録 ＋ レビュー時モデル選択ダイアログ ＋ 階切替セグメントボタン ＋ 手動レビュー Blueprint 再コンパイル ＋ リッチ ASCII / 要望チェックテスト |
-| **Slice B** | `app/slice-b-stairs-fixtures-circulation`<br>`hap-model`, `hap-geometry`, `hap-storage`, `hap-estimator`, `hap-validator`, `hap-engine`, `hap-ai`, `hap-app-api`, `frontend` | [02](./02-stair-model-and-geometry-engine.md), [03 §1〜4](./03-static-circulation-and-stair-validation.md), [04](./04-2d-floorplan-ui-and-test-plan.md) | `SCHEMA_VERSION=3`（v1/v2透過互換）＋ 階段/開口/設備/家具目安/下階透かし/寸法線 ＋ 全館・生活動線・法規 ＋ Stage 1 矛盾解消・Rust 自動補正 ＋ 決定論/実測 Evals 非劣化確認 |
+| **Slice A** | `app/slice-a-review-ux-and-blueprint-revise`<br>`hap-ai`, `hap-app-api`, `hap-tauri`, `frontend` | [06](./06-ai-model-settings-and-review-dialog.md), [03 §4.2〜4.4](./03-static-circulation-and-stair-validation.md), [04 §1.5, §3.3](./04-2d-floorplan-ui-and-test-plan.md) | 1 API キー複数モデル登録 ＋ レビューモデル選択ダイアログ ＋ 階切替ボタン ＋ 手動レビュー Blueprint 化 ＋ リッチ ASCII / `must_haves` 充足表 ＋ 差分プレビュー要約・前後切替 ＋ 選択要素連携・却下理由チップ |
+| **Slice B** | `app/slice-b-stairs-fixtures-circulation`<br>`hap-model`, `hap-geometry`, `hap-storage`, `hap-estimator`, `hap-validator`, `hap-engine`, `hap-ai`, `hap-app-api`, `frontend` | [02](./02-stair-model-and-geometry-engine.md), [03 §1〜4](./03-static-circulation-and-stair-validation.md), [04](./04-2d-floorplan-ui-and-test-plan.md) | `SCHEMA_VERSION=3`（v1/v2透過互換）＋ 階段/開口/設備/家具目安/下階透かし/寸法線 ＋ 全館・生活動線・法規 ＋ 診断平易化＆「AI に修正依頼」ボタン ＋ Stage 1 矛盾解消・Rust 自動補正 ＋ 決定論/実測 Evals 非劣化確認 |
 | **Slice C** | `app/slice-c-vlm-review-and-evals`<br>`hap-geometry`, `hap-ai`, `hap-app-api`, `frontend` | [03 §4.3〜4.4](./03-static-circulation-and-stair-validation.md) | Rust 簡易 PNG 生成＋マルチモーダル VLM レビュー（非対応プロバイダフォールバック）。※ Best-of-N は Slice B 実測 Evals で初手局所解の課題が確認された場合のみ任意（既定 OFF）モードとして導入 |
 | **Slice D** | `app/slice-d-ai-web-search`<br>`hap-ai`, `hap-app-api`, `frontend` | [05](./05-ai-web-search-and-browser-design.md) | ネイティブ検索 / BYOK 検索 / `web_fetch` SSRF・インジェクション隔離テスト ＋ `AiActivityItem` / 引用 UI 確認 |
 
 ※ 先行設計 [005_plan-milestone1-5-ai-floorplan-quality](../005_plan-milestone1-5-ai-floorplan-quality/02-validator-profiles-and-plan-rules.md) §3.2 の「`Stair` スキーマ不変」は `AGENTS.md` §1 の新番号優先ルールに従い、本設計 `006_` で正式拡張する。
 
-### 計画上の意図的な不採用・条件付き採用（過剰設計の回避）
-- **常時デフォルトの Best-of-N（毎回 2〜3 案並列生成）は不採用**: BYOK 運用で API コストと待ち時間が 2〜3 倍になるため、既定は 1 案生成＋高速リトライ/レビュー維持とする。Slice B 完了後の実測 Evals で初手局所解による頭打ちが定量確認された場合のみ、Slice C で **任意 ON の「じっくり 2 案比較生成」モード** として導入する。
+### 計画上の意図的な不採用・条件付き採用（過剰設計・スコープ膨張の回避）
+- **常時デフォルトの Best-of-N（毎回 2〜3 案並列生成）は不採用**: BYOK 運用で API コストと待ち時間が 2〜3 倍になるため既定は 1 案生成を維持する。Slice B 後の実測 Evals で初手局所解による頭打ちが定量確認された場合のみ、Slice C で任意 ON の「じっくり 2 案比較生成」モードとして導入する。
+- **別スキーマ「要件台帳」＋履歴自動要約 LLM 圧縮は不採用**: `DesignBrief`（`must_haves` / `avoid_list` / `tradeoff_summary`）および `CirculationPreferences.lifestyle_goals` との状態二重管理・毎ターン追加コストを避けるため新設せず、既存 `DesignBrief.must_haves` の上限緩和（12→20 件）とヒアリング時の確実な反映で代替する。
+- **Stage 2 / Stage 3 ごとのモデル・思考深度マトリクス設定は不採用**: 設定画面のシンプル化（`06`）に逆行するため、「作成モデル（チャット選択）＋レビューモデル（レビュー時選択）」の 2 軸に絞る。
+- **アプリ UI からの失敗案 Eval エクスポートは不採用**: 施主向け UI へ開発者専用機能を混在させず、既存 `.hap-savefile` / AI トレースから開発側でフィクスチャ化する。
+- **プロジェクト内の案 A / B / C 並列分岐管理は本計画対象外**: `.hap-savefile`・Undo/Redo・ロック・セッション紐付けへ波及する独立大型機能のため、単一案の品質向上を優先し将来 Milestone へ分離する。
+- **参考図面・手描きスケッチ画像からのゾーニング生成は Slice C 後続へ分離**: まず Slice C の VLM レビューで `LlmRequest.image_attachments` 基盤を安定させた後、独立 PR として検討する。
 
 ---
 
