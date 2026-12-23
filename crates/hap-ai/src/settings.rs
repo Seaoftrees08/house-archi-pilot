@@ -340,7 +340,8 @@ impl AiSettings {
             return Err(AiSettingsError::UnknownActiveProfile(active_id.clone()));
         }
 
-        if !(MIN_REVIEWER_MAX_ROUNDS..=MAX_REVIEWER_MAX_ROUNDS).contains(&self.reviewer_max_rounds) {
+        if !(MIN_REVIEWER_MAX_ROUNDS..=MAX_REVIEWER_MAX_ROUNDS).contains(&self.reviewer_max_rounds)
+        {
             return Err(AiSettingsError::InvalidReviewerMaxRounds(
                 self.reviewer_max_rounds,
             ));
@@ -349,9 +350,7 @@ impl AiSettings {
         if let Some(reviewer_id) = &self.reviewer_profile_id
             && !profile_ids.contains(reviewer_id.as_str())
         {
-            return Err(AiSettingsError::UnknownReviewerProfile(
-                reviewer_id.clone(),
-            ));
+            return Err(AiSettingsError::UnknownReviewerProfile(reviewer_id.clone()));
         }
 
         let mut secret_keys = HashSet::new();

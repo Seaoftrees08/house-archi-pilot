@@ -8,8 +8,8 @@ use hap_engine::{ChangeSource, PatchBatch, PatchOp};
 use hap_model::fixtures::empty_project;
 use hap_model::{
     ALL_DESIGN_PRINCIPLE_AXES, DesignBrief, DesignPrincipleAxis, Floor, FloorId, Mm, ModuleGrid,
-    Opening, OpeningId, OpeningKind, Point2, RoomId, SwingDirection, SwingSide,
-    ThinkingEffort, Wall, WallId, WallRole,
+    Opening, OpeningId, OpeningKind, Point2, RoomId, SwingDirection, SwingSide, ThinkingEffort,
+    Wall, WallId, WallRole,
 };
 
 const P: i64 = 910;
@@ -139,11 +139,7 @@ async fn t21_03_propose_design_brief_requires_approval_and_supports_undo() {
     })
     .unwrap();
     assert_eq!(
-        ctrl.view_model()
-            .design_brief
-            .as_ref()
-            .unwrap()
-            .must_haves,
+        ctrl.view_model().design_brief.as_ref().unwrap().must_haves,
         vec!["パントリー", "シューズクローク"]
     );
 
@@ -438,8 +434,7 @@ async fn t21_review_preconditions_cancel_and_replace() {
         )
         .unwrap();
     let (atx, _arx) = tokio::sync::mpsc::unbounded_channel();
-    let rev_out =
-        AppController::execute_ai_review_detached_with_activities(rev_prep2, atx).await;
+    let rev_out = AppController::execute_ai_review_detached_with_activities(rev_prep2, atx).await;
     assert!(rev_out.replaced);
     ctrl.finish_ai_review_for_session(&sid, rev_out).unwrap();
 
@@ -527,24 +522,28 @@ async fn t21_review_preconditions_cancel_and_replace() {
     );
     assert!(matches!(stale_err, Err(AppError::ReviewPrecondition(_))));
 
-    let _ = (DesignPrincipleAxis::PassiveSite, Opening {
-        id: OpeningId::new_v4(),
-        wall_id: w_south,
-        kind: OpeningKind::Window,
-        offset_from_start: Mm(0),
-        width: Mm(100),
-        height: Mm(100),
-        sill_height: Mm(0),
-        swing_side: SwingSide::Left,
-        swing_direction: SwingDirection::None,
-    }, Wall {
-        id: w_south,
-        start: Point2::new(0, 0),
-        end: Point2::new(100, 0),
-        thickness: Mm(150),
-        height: Mm(2_900),
-        role: WallRole::Exterior,
-        is_load_bearing: false,
-        material_ref_id: None,
-    });
+    let _ = (
+        DesignPrincipleAxis::PassiveSite,
+        Opening {
+            id: OpeningId::new_v4(),
+            wall_id: w_south,
+            kind: OpeningKind::Window,
+            offset_from_start: Mm(0),
+            width: Mm(100),
+            height: Mm(100),
+            sill_height: Mm(0),
+            swing_side: SwingSide::Left,
+            swing_direction: SwingDirection::None,
+        },
+        Wall {
+            id: w_south,
+            start: Point2::new(0, 0),
+            end: Point2::new(100, 0),
+            thickness: Mm(150),
+            height: Mm(2_900),
+            role: WallRole::Exterior,
+            is_load_bearing: false,
+            material_ref_id: None,
+        },
+    );
 }

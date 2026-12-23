@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use hap_geometry::{abs_double_area, is_valid_simple_polygon, wall_segments_covered_within_tolerance};
+use hap_geometry::{
+    abs_double_area, is_valid_simple_polygon, wall_segments_covered_within_tolerance,
+};
 use hap_model::{
     ALL_DESIGN_PRINCIPLE_AXES, DesignPrincipleAxis, Floor, FloorId, Mm, Opening, OpeningKind,
     Point2, ProjectDocument, Room, RoomId, RoomKind, StairId, Wall, WallRole,
@@ -1675,8 +1677,14 @@ fn count_exterior_corners(floor: &Floor) -> usize {
     let mut corners = 0usize;
     for (&p, nbrs) in &adj {
         if nbrs.len() == 2 {
-            let v1 = (nbrs[0].0 as i128 - p.0 as i128, nbrs[0].1 as i128 - p.1 as i128);
-            let v2 = (nbrs[1].0 as i128 - p.0 as i128, nbrs[1].1 as i128 - p.1 as i128);
+            let v1 = (
+                nbrs[0].0 as i128 - p.0 as i128,
+                nbrs[0].1 as i128 - p.1 as i128,
+            );
+            let v2 = (
+                nbrs[1].0 as i128 - p.0 as i128,
+                nbrs[1].1 as i128 - p.1 as i128,
+            );
             if v1.0 * v2.1 - v1.1 * v2.0 != 0 {
                 corners += 1;
             }
@@ -1809,7 +1817,11 @@ pub fn score_floorplan_quality(
                     pts = pts.saturating_mul(2);
                 }
                 score -= pts as i32;
-                deduct_axis(&mut axis_scores, DesignPrincipleAxis::StructureCost, pts as i32);
+                deduct_axis(
+                    &mut axis_scores,
+                    DesignPrincipleAxis::StructureCost,
+                    pts as i32,
+                );
                 deductions.push(PlanQualityDeduction {
                     rule_id: "SCORE-HALLWAY".to_string(),
                     axis: Some(DesignPrincipleAxis::StructureCost),
@@ -1821,7 +1833,11 @@ pub fn score_floorplan_quality(
         let corners = count_exterior_corners(floor);
         if corners > 4 {
             let extra = (corners - 4) as i32;
-            let pen = if struct_priority { extra * 4 } else { extra * 2 };
+            let pen = if struct_priority {
+                extra * 4
+            } else {
+                extra * 2
+            };
             deduct_axis(&mut axis_scores, DesignPrincipleAxis::StructureCost, pen);
         }
     }
@@ -1849,9 +1865,9 @@ pub fn score_floorplan_quality(
             doc.building.floors.iter().any(|f| {
                 f.rooms.iter().any(|r| {
                     r.kind == target_kind
-                        && f.rooms.iter().any(|s| {
-                            s.kind == RoomKind::Storage && rooms_share_wall(r, s, 300.0)
-                        })
+                        && f.rooms
+                            .iter()
+                            .any(|s| s.kind == RoomKind::Storage && rooms_share_wall(r, s, 300.0))
                 })
             })
         };
@@ -1917,9 +1933,11 @@ pub fn score_floorplan_quality(
     }
 
     // 6. FutureFlexibility: 1F 居室有無 & 主要ドア幅
-    let has_1f_bedroom = doc.building.floors.iter().any(|f| {
-        f.floor_index == 1 && f.rooms.iter().any(|r| r.kind == RoomKind::Bedroom)
-    });
+    let has_1f_bedroom = doc
+        .building
+        .floors
+        .iter()
+        .any(|f| f.floor_index == 1 && f.rooms.iter().any(|r| r.kind == RoomKind::Bedroom));
     if !doc.building.floors.is_empty() && !has_1f_bedroom {
         deduct_axis(
             &mut axis_scores,

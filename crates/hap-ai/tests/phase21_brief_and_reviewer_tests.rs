@@ -259,7 +259,8 @@ async fn t21_04_propose_design_brief_routes_to_waiting_for_approval() {
     let engine = PatchEngine::new(doc);
     let store = Arc::new(InMemoryCredentialStore::default());
     let mut orch = hap_ai::AiOrchestrator::new(store);
-    let input = orch.prepare_detached_run(&engine, "gpt-mock", "収納と動線を重視して方針を提案して");
+    let input =
+        orch.prepare_detached_run(&engine, "gpt-mock", "収納と動線を重視して方針を提案して");
 
     let args = serde_json::json!({
         "priority_ranking": ALL_DESIGN_PRINCIPLE_AXES,
@@ -319,32 +320,37 @@ async fn t21_04_manual_review_approve_fail_keep_and_adopt_and_secret_mask() {
     };
 
     // 1. Approve -> 元の run_id / idempotency_key を維持
-    let approve_reviewer = MockLlmProvider::new("mock-reviewer", vec![Ok(LlmResponse {
-        raw_tool_json: String::new(),
-        token_usage: TokenUsage::default(),
-        assistant_message: None,
-        raw_questions_json: None,
-        tool_calls: vec![LlmToolCall {
-            name: "review_floorplan".to_string(),
-            arguments_json: serde_json::json!({
-                "verdict": "approve",
-                "summary": format!("良好です (leak={secret})"),
-                "actionable_issues": []
-            })
-            .to_string(),
-        }],
-        thinking_summary: None,
-    })]);
+    let approve_reviewer = MockLlmProvider::new(
+        "mock-reviewer",
+        vec![Ok(LlmResponse {
+            raw_tool_json: String::new(),
+            token_usage: TokenUsage::default(),
+            assistant_message: None,
+            raw_questions_json: None,
+            tool_calls: vec![LlmToolCall {
+                name: "review_floorplan".to_string(),
+                arguments_json: serde_json::json!({
+                    "verdict": "approve",
+                    "summary": format!("良好です (leak={secret})"),
+                    "actionable_issues": []
+                })
+                .to_string(),
+            }],
+            thinking_summary: None,
+        })],
+    );
     let idle_designer = MockLlmProvider::new("mock-designer", vec![]);
-    let out_ok =
-        execute_detached_review_with_activities(&input, &idle_designer, &approve_reviewer, rx.clone(), None)
-            .await;
+    let out_ok = execute_detached_review_with_activities(
+        &input,
+        &idle_designer,
+        &approve_reviewer,
+        rx.clone(),
+        None,
+    )
+    .await;
     assert!(!out_ok.replaced);
     assert_eq!(out_ok.final_proposal.run_id, "run-orig");
-    assert_eq!(
-        out_ok.final_proposal.batch.idempotency_key,
-        "orig-idem-key"
-    );
+    assert_eq!(out_ok.final_proposal.batch.idempotency_key, "orig-idem-key");
     assert_eq!(idle_designer.call_count(), 0);
     // secret が Review アクティビティ詳細からマスクされている
     for a in &out_ok.activities {
@@ -357,60 +363,66 @@ async fn t21_04_manual_review_approve_fail_keep_and_adopt_and_secret_mask() {
 
     // 2. Revise だが設計 AI が BlueprintFull 失敗パッチを返す -> best_proposal 維持
     let revise_reviewer = || {
-        MockLlmProvider::new("mock-reviewer", vec![Ok(LlmResponse {
+        MockLlmProvider::new(
+            "mock-reviewer",
+            vec![Ok(LlmResponse {
+                raw_tool_json: String::new(),
+                token_usage: TokenUsage::default(),
+                assistant_message: None,
+                raw_questions_json: None,
+                tool_calls: vec![LlmToolCall {
+                    name: "review_floorplan".to_string(),
+                    arguments_json: serde_json::json!({
+                        "verdict": "revise",
+                        "summary": "南側採光窓を追加してください",
+                        "actionable_issues": [{
+                            "severity": "major",
+                            "floor_index": 1,
+                            "room_keys": ["LDK"],
+                            "principle_axis": "passive_site",
+                            "description": "LDKに窓がありません",
+                            "suggestion": "南側外壁に窓を追加"
+                        }]
+                    })
+                    .to_string(),
+                }],
+                thinking_summary: None,
+            })],
+        )
+    };
+    let bad_designer = MockLlmProvider::new(
+        "mock-designer",
+        vec![Ok(LlmResponse {
             raw_tool_json: String::new(),
             token_usage: TokenUsage::default(),
             assistant_message: None,
             raw_questions_json: None,
             tool_calls: vec![LlmToolCall {
-                name: "review_floorplan".to_string(),
+                name: "propose_layout_patch".to_string(),
                 arguments_json: serde_json::json!({
-                    "verdict": "revise",
-                    "summary": "南側採光窓を追加してください",
-                    "actionable_issues": [{
-                        "severity": "major",
-                        "floor_index": 1,
-                        "room_keys": ["LDK"],
-                        "principle_axis": "passive_site",
-                        "description": "LDKに窓がありません",
-                        "suggestion": "南側外壁に窓を追加"
-                    }]
+                    "patches": [{
+                        "op": "add_opening",
+                        "floor_id": f1_id,
+                        "opening": {
+                            "id": uuid::Uuid::new_v4(),
+                            "wall_id": w_south,
+                            "kind": "window",
+                            "offset_from_start": 99999,
+                            "width": 1650,
+                            "height": 1100,
+                            "sill_height": 900,
+                            "swing_side": "left",
+                            "swing_direction": "none"
+                        }
+                    }],
+                    "idempotency_key": "bad-rev",
+                    "rationale": "out of bounds window"
                 })
                 .to_string(),
             }],
             thinking_summary: None,
-        })])
-    };
-    let bad_designer = MockLlmProvider::new("mock-designer", vec![Ok(LlmResponse {
-        raw_tool_json: String::new(),
-        token_usage: TokenUsage::default(),
-        assistant_message: None,
-        raw_questions_json: None,
-        tool_calls: vec![LlmToolCall {
-            name: "propose_layout_patch".to_string(),
-            arguments_json: serde_json::json!({
-                "patches": [{
-                    "op": "add_opening",
-                    "floor_id": f1_id,
-                    "opening": {
-                        "id": uuid::Uuid::new_v4(),
-                        "wall_id": w_south,
-                        "kind": "window",
-                        "offset_from_start": 99999,
-                        "width": 1650,
-                        "height": 1100,
-                        "sill_height": 900,
-                        "swing_side": "left",
-                        "swing_direction": "none"
-                    }
-                }],
-                "idempotency_key": "bad-rev",
-                "rationale": "out of bounds window"
-            })
-            .to_string(),
-        }],
-        thinking_summary: None,
-    })]);
+        })],
+    );
     let out_keep = execute_detached_review_with_activities(
         &input,
         &bad_designer,
@@ -433,36 +445,39 @@ async fn t21_04_manual_review_approve_fail_keep_and_adopt_and_secret_mask() {
     );
 
     // 3. Revise で設計 AI が有効な窓追加パッチを返す（非退行・スコア改善）-> 新 run_id / 新 idempotency_key
-    let good_designer = MockLlmProvider::new("mock-designer", vec![Ok(LlmResponse {
-        raw_tool_json: String::new(),
-        token_usage: TokenUsage::default(),
-        assistant_message: None,
-        raw_questions_json: None,
-        tool_calls: vec![LlmToolCall {
-            name: "propose_layout_patch".to_string(),
-            arguments_json: serde_json::json!({
-                "patches": [{
-                    "op": "add_opening",
-                    "floor_id": f1_id,
-                    "opening": {
-                        "id": uuid::Uuid::new_v4(),
-                        "wall_id": w_south,
-                        "kind": "window",
-                        "offset_from_start": 910,
-                        "width": 1650,
-                        "height": 1100,
-                        "sill_height": 900,
-                        "swing_side": "left",
-                        "swing_direction": "none"
-                    }
-                }],
-                "idempotency_key": "good-rev",
-                "rationale": "LDK南側窓を追加"
-            })
-            .to_string(),
-        }],
-        thinking_summary: None,
-    })]);
+    let good_designer = MockLlmProvider::new(
+        "mock-designer",
+        vec![Ok(LlmResponse {
+            raw_tool_json: String::new(),
+            token_usage: TokenUsage::default(),
+            assistant_message: None,
+            raw_questions_json: None,
+            tool_calls: vec![LlmToolCall {
+                name: "propose_layout_patch".to_string(),
+                arguments_json: serde_json::json!({
+                    "patches": [{
+                        "op": "add_opening",
+                        "floor_id": f1_id,
+                        "opening": {
+                            "id": uuid::Uuid::new_v4(),
+                            "wall_id": w_south,
+                            "kind": "window",
+                            "offset_from_start": 910,
+                            "width": 1650,
+                            "height": 1100,
+                            "sill_height": 900,
+                            "swing_side": "left",
+                            "swing_direction": "none"
+                        }
+                    }],
+                    "idempotency_key": "good-rev",
+                    "rationale": "LDK南側窓を追加"
+                })
+                .to_string(),
+            }],
+            thinking_summary: None,
+        })],
+    );
     let out_adopt = execute_detached_review_with_activities(
         &input,
         &good_designer,
@@ -477,7 +492,10 @@ async fn t21_04_manual_review_approve_fail_keep_and_adopt_and_secret_mask() {
         out_adopt.final_proposal.batch.idempotency_key,
         "orig-idem-key"
     );
-    assert_eq!(out_adopt.final_proposal.base_revision, proposal.base_revision);
+    assert_eq!(
+        out_adopt.final_proposal.base_revision,
+        proposal.base_revision
+    );
 }
 
 #[tokio::test]
@@ -514,74 +532,80 @@ async fn t21_04_manual_review_discards_valid_but_regressed_revision() {
     // 設計 AI が BlueprintFull 合格するが、主寝室を浴室に変えて LDK との騒音隣接等あるいは
     // 無窓化＋LDKに不要な居室追加ではなく、主寝室を 2x2 の浴室+収納に変える -> 騒音隣接 Warning でスコア退行
     // （ここでは LDK と主寝室の既存部屋を UpdateRoom で主寝室→浴室、収納不足のまま騒音隣接 Warning を増やす）
-    let regressed_designer = MockLlmProvider::new("mock-designer", vec![Ok(LlmResponse {
-        raw_tool_json: String::new(),
-        token_usage: TokenUsage::default(),
-        assistant_message: None,
-        raw_questions_json: None,
-        tool_calls: vec![LlmToolCall {
-            name: "propose_layout_patch".to_string(),
-            arguments_json: serde_json::json!({
-                "patches": [
-                    {
-                        "op": "update_room",
-                        "floor_id": f1_id,
-                        "room": {
-                            "id": bed_id,
-                            "name": "浴室",
-                            "kind": "bathroom",
-                            "polygon": rect(4, 0, 8, 4),
-                            "ceiling_height_override": null,
-                            "is_void": false,
-                            "finish_ref_id": null,
-                            "notes": ""
+    let regressed_designer = MockLlmProvider::new(
+        "mock-designer",
+        vec![Ok(LlmResponse {
+            raw_tool_json: String::new(),
+            token_usage: TokenUsage::default(),
+            assistant_message: None,
+            raw_questions_json: None,
+            tool_calls: vec![LlmToolCall {
+                name: "propose_layout_patch".to_string(),
+                arguments_json: serde_json::json!({
+                    "patches": [
+                        {
+                            "op": "update_room",
+                            "floor_id": f1_id,
+                            "room": {
+                                "id": bed_id,
+                                "name": "浴室",
+                                "kind": "bathroom",
+                                "polygon": rect(4, 0, 8, 4),
+                                "ceiling_height_override": null,
+                                "is_void": false,
+                                "finish_ref_id": null,
+                                "notes": ""
+                            }
+                        },
+                        {
+                            "op": "update_room",
+                            "floor_id": f1_id,
+                            "room": {
+                                "id": ldk_id,
+                                "name": "寝室",
+                                "kind": "bedroom",
+                                "polygon": rect(0, 0, 4, 4),
+                                "ceiling_height_override": null,
+                                "is_void": false,
+                                "finish_ref_id": null,
+                                "notes": ""
+                            }
                         }
-                    },
-                    {
-                        "op": "update_room",
-                        "floor_id": f1_id,
-                        "room": {
-                            "id": ldk_id,
-                            "name": "寝室",
-                            "kind": "bedroom",
-                            "polygon": rect(0, 0, 4, 4),
-                            "ceiling_height_override": null,
-                            "is_void": false,
-                            "finish_ref_id": null,
-                            "notes": ""
-                        }
-                    }
-                ],
-                "idempotency_key": "regressed-rev",
-                "rationale": "意図的な品質退行案（寝室と浴室を直接隣接）"
-            })
-            .to_string(),
-        }],
-        thinking_summary: None,
-    })]);
-    let revise_reviewer = MockLlmProvider::new("mock-reviewer", vec![Ok(LlmResponse {
-        raw_tool_json: String::new(),
-        token_usage: TokenUsage::default(),
-        assistant_message: None,
-        raw_questions_json: None,
-        tool_calls: vec![LlmToolCall {
-            name: "review_floorplan".to_string(),
-            arguments_json: serde_json::json!({
-                "verdict": "revise",
-                "summary": "配置を見直してください",
-                "actionable_issues": [{
-                    "severity": "major",
-                    "floor_index": 1,
-                    "room_keys": ["LDK"],
-                    "principle_axis": "zoning_acoustics",
-                    "description": "音分離を改善してください",
-                    "suggestion": "ゾーニング変更"
-                }]
-            })
-            .to_string(),
-        }],
-        thinking_summary: None,
-    })]);
+                    ],
+                    "idempotency_key": "regressed-rev",
+                    "rationale": "意図的な品質退行案（寝室と浴室を直接隣接）"
+                })
+                .to_string(),
+            }],
+            thinking_summary: None,
+        })],
+    );
+    let revise_reviewer = MockLlmProvider::new(
+        "mock-reviewer",
+        vec![Ok(LlmResponse {
+            raw_tool_json: String::new(),
+            token_usage: TokenUsage::default(),
+            assistant_message: None,
+            raw_questions_json: None,
+            tool_calls: vec![LlmToolCall {
+                name: "review_floorplan".to_string(),
+                arguments_json: serde_json::json!({
+                    "verdict": "revise",
+                    "summary": "配置を見直してください",
+                    "actionable_issues": [{
+                        "severity": "major",
+                        "floor_index": 1,
+                        "room_keys": ["LDK"],
+                        "principle_axis": "zoning_acoustics",
+                        "description": "音分離を改善してください",
+                        "suggestion": "ゾーニング変更"
+                    }]
+                })
+                .to_string(),
+            }],
+            thinking_summary: None,
+        })],
+    );
 
     let input = DetachedReviewInput {
         session_id: "default".to_string(),

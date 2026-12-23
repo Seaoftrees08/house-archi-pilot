@@ -904,15 +904,14 @@ impl AppController {
             let rec = make_default_session_record(Vec::new());
             self.session_order.push(rec.session_id.clone());
             self.active_session_id = rec.session_id.clone();
-            self.sessions
-                .insert(
-                    rec.session_id.clone(),
-                    AiSessionRuntime {
-                        record: rec,
-                        ai,
-                        review_in_flight: false,
-                    },
-                );
+            self.sessions.insert(
+                rec.session_id.clone(),
+                AiSessionRuntime {
+                    record: rec,
+                    ai,
+                    review_in_flight: false,
+                },
+            );
         } else if self.active_session_id == session_id {
             self.active_session_id = self
                 .session_order
@@ -1568,7 +1567,9 @@ impl AppController {
             .clone()
             .filter(|id| !id.trim().is_empty())
             .ok_or_else(|| {
-                AppError::ReviewPrecondition("レビュー AI プロファイルが設定されていません。".to_string())
+                AppError::ReviewPrecondition(
+                    "レビュー AI プロファイルが設定されていません。".to_string(),
+                )
             })?;
         let rev_profile = self
             .ai_settings
@@ -1626,7 +1627,9 @@ impl AppController {
             .as_deref()
             .filter(|id| !id.trim().is_empty())
             .ok_or_else(|| {
-                AppError::ReviewPrecondition("レビュー AI プロファイルが設定されていません。".to_string())
+                AppError::ReviewPrecondition(
+                    "レビュー AI プロファイルが設定されていません。".to_string(),
+                )
             })?;
         if !self.ai_settings.profiles.iter().any(|p| p.id == rev_pid) {
             return Err(AppError::ReviewPrecondition(format!(

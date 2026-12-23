@@ -141,9 +141,12 @@ fn t21_02_structure_cost_and_storage_first_tighten_thresholds() {
     storage_doc.design_brief = Some(brief_with_first(DesignPrincipleAxis::StorageFirst));
     let storage_rep = validate_document(&storage_doc, &cfg);
     assert!(
-        storage_rep.diagnostics.iter().any(|d| d.rule_id == "PLAN-005C"
-            && d.severity == Severity::Warning
-            && d.message.contains("14%")),
+        storage_rep
+            .diagnostics
+            .iter()
+            .any(|d| d.rule_id == "PLAN-005C"
+                && d.severity == Severity::Warning
+                && d.message.contains("14%")),
         "expected PLAN-005C 14% warning with StorageFirst #1, got {:?}",
         storage_rep.diagnostics
     );

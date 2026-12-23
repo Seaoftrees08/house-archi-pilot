@@ -1,6 +1,6 @@
 use hap_model::{ProjectDocument, RoomKind};
-use hap_validator::{ValidationConfig, effective_config_for_brief};
 use hap_validator::geometry::{abs_double_area, is_valid_simple_polygon, signed_double_area};
+use hap_validator::{ValidationConfig, effective_config_for_brief};
 use serde::{Deserialize, Serialize};
 
 fn default_subdivision() -> u8 {

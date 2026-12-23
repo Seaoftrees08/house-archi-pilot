@@ -351,7 +351,10 @@ pub fn build_reviewer_input_report(
     if !quality_score.deductions.is_empty() {
         out.push_str("\nDeductions:\n");
         for d in &quality_score.deductions {
-            out.push_str(&format!("  - [{}] -{}pts: {}\n", d.rule_id, d.points, d.reason));
+            out.push_str(&format!(
+                "  - [{}] -{}pts: {}\n",
+                d.rule_id, d.points, d.reason
+            ));
         }
     }
     out
@@ -444,22 +447,19 @@ pub(crate) async fn run_auto_review_rounds(
     let mut tool_calls = Vec::new();
     let mut validation_reports = Vec::new();
 
-    let (mut best_doc, mut best_rep, mut best_score) = match evaluate_staged_proposal(
-        ctx.base_engine,
-        &initial_proposal.batch,
-        &cfg,
-    ) {
-        Ok(v) => v,
-        Err(_) => {
-            return AutoReviewResult {
-                proposal: initial_proposal,
-                token_usage: usage,
-                tool_calls,
-                validation_reports,
-                cancelled: false,
-            };
-        }
-    };
+    let (mut best_doc, mut best_rep, mut best_score) =
+        match evaluate_staged_proposal(ctx.base_engine, &initial_proposal.batch, &cfg) {
+            Ok(v) => v,
+            Err(_) => {
+                return AutoReviewResult {
+                    proposal: initial_proposal,
+                    token_usage: usage,
+                    tool_calls,
+                    validation_reports,
+                    cancelled: false,
+                };
+            }
+        };
     let mut best_proposal = initial_proposal;
     let mut last_blueprint = ctx.last_blueprint.clone();
     let max_rounds = ctx.reviewer.max_rounds.clamp(1, 2);
@@ -655,7 +655,9 @@ pub(crate) async fn run_auto_review_rounds(
                     kind: AiActivityKind::Review,
                     status: AiActivityStatus::Completed,
                     summary: "レビュー改善案が検証未達／退行のため最良案を維持".to_string(),
-                    detail: Some("設計 AI の修正応答取得に失敗したため最良案を保持しました。".to_string()),
+                    detail: Some(
+                        "設計 AI の修正応答取得に失敗したため最良案を保持しました。".to_string(),
+                    ),
                     duration_ms: None,
                     badge: Some("最良案維持".to_string()),
                 });
@@ -680,7 +682,10 @@ pub(crate) async fn run_auto_review_rounds(
                         kind: AiActivityKind::Review,
                         status: AiActivityStatus::Completed,
                         summary: "レビュー改善案が検証未達／退行のため最良案を維持".to_string(),
-                        detail: Some("修正 Blueprint の JSON 形式が不正だったため最良案を保持しました。".to_string()),
+                        detail: Some(
+                            "修正 Blueprint の JSON 形式が不正だったため最良案を保持しました。"
+                                .to_string(),
+                        ),
                         duration_ms: None,
                         badge: Some("最良案維持".to_string()),
                     });
@@ -688,25 +693,29 @@ pub(crate) async fn run_auto_review_rounds(
                 }
             };
 
-        let compiled =
-            match compile_floorplan_blueprint(ctx.base_engine, &parsed_bp, Some(ctx.zoning), &cfg) {
-                Ok(c) => c,
-                Err(err) => {
-                    emit_activity(AiActivityItem {
-                        id: format!("review-keep-r{round}"),
-                        kind: AiActivityKind::Review,
-                        status: AiActivityStatus::Completed,
-                        summary: "レビュー改善案が検証未達／退行のため最良案を維持".to_string(),
-                        detail: Some(sanitize_secrets(
-                            &format!("修正 Blueprint が BlueprintFull 検証に失敗: {err}"),
-                            ctx.secrets,
-                        )),
-                        duration_ms: None,
-                        badge: Some("最良案維持".to_string()),
-                    });
-                    break;
-                }
-            };
+        let compiled = match compile_floorplan_blueprint(
+            ctx.base_engine,
+            &parsed_bp,
+            Some(ctx.zoning),
+            &cfg,
+        ) {
+            Ok(c) => c,
+            Err(err) => {
+                emit_activity(AiActivityItem {
+                    id: format!("review-keep-r{round}"),
+                    kind: AiActivityKind::Review,
+                    status: AiActivityStatus::Completed,
+                    summary: "レビュー改善案が検証未達／退行のため最良案を維持".to_string(),
+                    detail: Some(sanitize_secrets(
+                        &format!("修正 Blueprint が BlueprintFull 検証に失敗: {err}"),
+                        ctx.secrets,
+                    )),
+                    duration_ms: None,
+                    badge: Some("最良案維持".to_string()),
+                });
+                break;
+            }
+        };
 
         let mut rev_batch = compiled.batch;
         let new_idempotency = Uuid::new_v4().to_string();
@@ -791,44 +800,44 @@ pub async fn execute_detached_review_with_activities(
 ) -> DetachedReviewOutcome {
     let orig = input.pending_proposal.clone();
     let orig_run_id = orig.run_id.clone();
-    let mut recorder = crate::ActivityRecorder::new(
-        orig_run_id.clone(),
-        input.secrets.clone(),
-        activity_tx,
-    );
+    let mut recorder =
+        crate::ActivityRecorder::new(orig_run_id.clone(), input.secrets.clone(), activity_tx);
     let mut usage = TokenUsage::default();
 
     let cfg = input.engine_snapshot.validation_config().clone();
     // Rust 先行制約: 仮適用して BlueprintFull 検証に通る図面のみレビュー AI へ渡す
-    let (best_doc, best_rep, best_score) =
-        match evaluate_staged_proposal(&input.engine_snapshot, &orig.batch, &cfg) {
-            Ok(v) => v,
-            Err(err) => {
-                let safe_err = sanitize_secrets(&err, &input.secrets);
-                recorder.emit(AiActivityItem {
-                    id: "review-precheck".to_string(),
-                    kind: AiActivityKind::Review,
-                    status: AiActivityStatus::Failed,
-                    summary: "Rust 厳格検証（BlueprintFull）未達のためレビューをスキップ".to_string(),
-                    detail: Some(safe_err.clone()),
-                    duration_ms: None,
-                    badge: Some("検証未達".to_string()),
-                });
-                return DetachedReviewOutcome {
-                    session_id: input.session_id.clone(),
-                    original_run_id: orig_run_id,
-                    final_proposal: orig,
-                    replaced: false,
-                    cancelled: false,
-                    review_report: None,
-                    token_usage: usage,
-                    activities: recorder.finish(),
-                    summary_message: format!(
-                        "Rust 厳格検証を通過していない提案のため、レビュー AI を呼ばず元の提案を維持しました: {safe_err}"
-                    ),
-                };
-            }
-        };
+    let (best_doc, best_rep, best_score) = match evaluate_staged_proposal(
+        &input.engine_snapshot,
+        &orig.batch,
+        &cfg,
+    ) {
+        Ok(v) => v,
+        Err(err) => {
+            let safe_err = sanitize_secrets(&err, &input.secrets);
+            recorder.emit(AiActivityItem {
+                id: "review-precheck".to_string(),
+                kind: AiActivityKind::Review,
+                status: AiActivityStatus::Failed,
+                summary: "Rust 厳格検証（BlueprintFull）未達のためレビューをスキップ".to_string(),
+                detail: Some(safe_err.clone()),
+                duration_ms: None,
+                badge: Some("検証未達".to_string()),
+            });
+            return DetachedReviewOutcome {
+                session_id: input.session_id.clone(),
+                original_run_id: orig_run_id,
+                final_proposal: orig,
+                replaced: false,
+                cancelled: false,
+                review_report: None,
+                token_usage: usage,
+                activities: recorder.finish(),
+                summary_message: format!(
+                    "Rust 厳格検証を通過していない提案のため、レビュー AI を呼ばず元の提案を維持しました: {safe_err}"
+                ),
+            };
+        }
+    };
 
     if *cancel_rx.borrow() {
         return DetachedReviewOutcome {
@@ -918,7 +927,9 @@ pub async fn execute_detached_review_with_activities(
                 review_report: None,
                 token_usage: usage,
                 activities: recorder.finish(),
-                summary_message: format!("レビュー AI エラーのため元の提案を維持しました: {safe_err}"),
+                summary_message: format!(
+                    "レビュー AI エラーのため元の提案を維持しました: {safe_err}"
+                ),
             };
         }
     };
@@ -1073,7 +1084,8 @@ pub async fn execute_detached_review_with_activities(
                 review_report: Some(review_report),
                 token_usage: usage,
                 activities: recorder.finish(),
-                summary_message: "設計 AI の修正取得に失敗したため最良案を維持しました。".to_string(),
+                summary_message: "設計 AI の修正取得に失敗したため最良案を維持しました。"
+                    .to_string(),
             };
         }
     };
@@ -1117,7 +1129,8 @@ pub async fn execute_detached_review_with_activities(
                     review_report: Some(review_report),
                     token_usage: usage,
                     activities: recorder.finish(),
-                    summary_message: "修正パッチの JSON が不正だったため最良案を維持しました。".to_string(),
+                    summary_message: "修正パッチの JSON が不正だったため最良案を維持しました。"
+                        .to_string(),
                 };
             }
         };
@@ -1156,8 +1169,9 @@ pub async fn execute_detached_review_with_activities(
                     review_report: Some(review_report),
                     token_usage: usage,
                     activities: recorder.finish(),
-                    summary_message: "レビュー改善案が BlueprintFull 検証に失敗したため最良案を維持しました。"
-                        .to_string(),
+                    summary_message:
+                        "レビュー改善案が BlueprintFull 検証に失敗したため最良案を維持しました。"
+                            .to_string(),
                 };
             }
         };
