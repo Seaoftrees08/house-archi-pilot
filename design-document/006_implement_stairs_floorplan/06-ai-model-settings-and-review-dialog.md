@@ -49,10 +49,10 @@
      - 取得済み／おすすめモデルを **複数チェックまたは `+ 登録` ボタン** で即座に `ai_settings.profiles` へ個別追加（例：Google AI Studio の API キー 1 つで `gemini-4-helium`・`gemini-4-hydrogen`・`gemini-4-neon` を 3 件のモデルとして独立登録）。
      - 下部に **「登録済みモデル一覧（チャット＆レビューで利用可能）」** を表示し、表示名の編集・既定モデル指定・個別削除が 1 クリックで完結する。
 2. **タブ 2「自動レビュー・詳細」**:
-   - **自動壁打ちレビュー（任意）**:
-     - チェックボックス：`BlueprintFull 合格後に自動レビューを実行する`（既定 OFF）
-     - 自動実行時に使う既定モデル（登録済みモデルから選択）、最大ラウンド数（`1` / `2`）。
-     - ※ 手動レビューは都度ダイアログで選択するため、ここでは設定不要である旨を明記。
+   - **自動壁打ちレビュー（条件付き展開 UI）**:
+     - チェックボックス：`BlueprintFull 合格後に自動レビューを実行する`（既定 OFF、登録済みモデル 0 件時は無効化）。
+     - **OFF のとき**: チェックボックスと 1 行注記（`※ 手動レビューはプレビュー画面のボタンから毎回モデルを選択できます`）のみを表示し、画面をすっきり保つ。
+     - **ON にしたとき**: 直下に **「自動レビューに使用するモデル（登録済みモデルからのプルダウン）」** と **「最大ラウンド数（`1` / `2`）」** を展開表示する（自動実行は API コストを伴うため、ON 時はモデル選択を必須とし、アクティブモデル以外の別モデルを初期候補として自動セットする）。
    - **詳細設定・暗号化ストア管理**:
      - リトライ回数上限（`0..=2`）、タイムアウト秒数、Vault パスフレーズ解除、登録済み API キーの削除管理。
 3. **CSS 改善（`frontend/src/styles/app.css`）**:
@@ -110,5 +110,5 @@
 | :--- | :--- | :--- |
 | `T-AIUI-01` | `hap-app-api` | `prepare_detached_ai_review(session_id, Some(override_id))` が `ai_settings.reviewer_profile_id == None` でも指定モデルで正常に `DetachedReviewInput` を生成する。存在しない ID は `ReviewPrecondition` で拒否。 |
 | `T-AIUI-02` | `hap-ai` / `hap-app-api` | 同一 `secret_ref`（例：`gemini_api_key`）を共有する 3 件の `ProviderProfile`（`helium` / `hydrogen` / `neon`）が `AiSettings::validate()` を通過し、それぞれ別モデルとして解決される。 |
-| `T-AIUI-03` | `frontend` (Vitest) | `AiSettingsModal`: 1 つの Google AI Studio API キーから複数モデル（`helium` / `hydrogen` / `neon`）を個別追加・一覧表示・削除でき、チャット側モデルピッカーで切替選択できる。 |
+| `T-AIUI-03` | `frontend` (Vitest) | `AiSettingsModal`: 1 つの Google AI Studio API キーから複数モデル（`helium` / `hydrogen` / `neon`）を個別追加・一覧表示・削除でき、チャット側モデルピッカーで切替選択できる。また、自動レビュー OFF 時はモデル選択欄が非表示、ON 時にモデル選択・最大ラウンド数が展開表示される。 |
 | `T-AIUI-04` | `frontend` (Vitest) | `AiDiffPreviewCard` + `ReviewModelPickerModal`: `reviewer_profile_id` 未設定でもレビューボタンが有効で、押下時に「どのモデルでレビューしますか？」ダイアログが開き、選択モデル ID 付きで `requestAiReview(sessionId, selectedId)` が呼ばれる。 |
