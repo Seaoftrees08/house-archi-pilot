@@ -2,7 +2,8 @@ use std::collections::BTreeSet;
 
 use crate::{
     ALL_DESIGN_PRINCIPLE_AXES, ColumnId, CoreError, DesignPrincipleAxis, FloorId,
-    MAX_DESIGN_BRIEF_ITEM_CHARS, MAX_DESIGN_BRIEF_ITEMS, MAX_DESIGN_BRIEF_TRADEOFF_CHARS,
+    MAX_DESIGN_BRIEF_AVOIDS, MAX_DESIGN_BRIEF_ITEM_CHARS, MAX_DESIGN_BRIEF_MUST_HAVES,
+    MAX_DESIGN_BRIEF_TRADEOFF_CHARS,
     ModuleGrid, OpeningId, ProjectDocument, RoofKind, RoomId, StairId, WallId,
 };
 
@@ -251,11 +252,11 @@ impl ProjectDocument {
                     ),
                 });
             }
-            if brief.must_haves.len() > MAX_DESIGN_BRIEF_ITEMS {
+            if brief.must_haves.len() > MAX_DESIGN_BRIEF_MUST_HAVES {
                 return Err(CoreError::InvariantViolation {
                     code: "HAP-MODEL-131",
                     message: format!(
-                        "design_brief.must_haves must have <= {MAX_DESIGN_BRIEF_ITEMS} items, got {}",
+                        "design_brief.must_haves must have <= {MAX_DESIGN_BRIEF_MUST_HAVES} items, got {}",
                         brief.must_haves.len()
                     ),
                 });
@@ -273,11 +274,11 @@ impl ProjectDocument {
                     ),
                 });
             }
-            if brief.avoid_list.len() > MAX_DESIGN_BRIEF_ITEMS {
+            if brief.avoid_list.len() > MAX_DESIGN_BRIEF_AVOIDS {
                 return Err(CoreError::InvariantViolation {
                     code: "HAP-MODEL-131",
                     message: format!(
-                        "design_brief.avoid_list must have <= {MAX_DESIGN_BRIEF_ITEMS} items, got {}",
+                        "design_brief.avoid_list must have <= {MAX_DESIGN_BRIEF_AVOIDS} items, got {}",
                         brief.avoid_list.len()
                     ),
                 });

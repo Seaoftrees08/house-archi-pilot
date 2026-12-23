@@ -1,7 +1,8 @@
 use hap_model::fixtures::empty_project;
 use hap_model::{
     ALL_DESIGN_PRINCIPLE_AXES, CoreError, DesignBrief, DesignPrincipleAxis,
-    MAX_DESIGN_BRIEF_ITEM_CHARS, MAX_DESIGN_BRIEF_ITEMS, MAX_DESIGN_BRIEF_TRADEOFF_CHARS,
+    MAX_DESIGN_BRIEF_AVOIDS, MAX_DESIGN_BRIEF_ITEM_CHARS, MAX_DESIGN_BRIEF_MUST_HAVES,
+    MAX_DESIGN_BRIEF_TRADEOFF_CHARS,
     ModuleGrid, ProjectDocument,
 };
 
@@ -73,9 +74,9 @@ fn t21_01_invariants_reject_invalid_ranking_hap_model_130() {
 fn t21_01_invariants_reject_oversized_fields_hap_model_131() {
     let mut doc = empty_project("bad-size", ModuleGrid::Shaku910 {});
 
-    // must_haves 件数超過
+    // must_haves 件数超過（21件拒否）
     let mut b_many = valid_brief();
-    b_many.must_haves = (0..=MAX_DESIGN_BRIEF_ITEMS)
+    b_many.must_haves = (0..=MAX_DESIGN_BRIEF_MUST_HAVES)
         .map(|i| format!("item-{i}"))
         .collect();
     doc.design_brief = Some(b_many);
@@ -99,9 +100,9 @@ fn t21_01_invariants_reject_oversized_fields_hap_model_131() {
         })
     ));
 
-    // avoid_list 件数超過
+    // avoid_list 件数超過（13件拒否）
     let mut b_many_avoid = valid_brief();
-    b_many_avoid.avoid_list = (0..=MAX_DESIGN_BRIEF_ITEMS)
+    b_many_avoid.avoid_list = (0..=MAX_DESIGN_BRIEF_AVOIDS)
         .map(|i| format!("avoid-{i}"))
         .collect();
     doc.design_brief = Some(b_many_avoid);
@@ -137,11 +138,11 @@ fn t21_01_invariants_reject_oversized_fields_hap_model_131() {
         })
     ));
 
-    // 境界値ちょうど（80文字 / 240文字 / 12件）は通過
+    // 境界値ちょうど（80文字 / 240文字 / must_haves=20件 / avoid_list=12件）は通過
     let b_exact = DesignBrief {
         priority_ranking: ALL_DESIGN_PRINCIPLE_AXES.to_vec(),
-        must_haves: vec!["あ".repeat(MAX_DESIGN_BRIEF_ITEM_CHARS); MAX_DESIGN_BRIEF_ITEMS],
-        avoid_list: vec!["い".repeat(MAX_DESIGN_BRIEF_ITEM_CHARS); MAX_DESIGN_BRIEF_ITEMS],
+        must_haves: vec!["あ".repeat(MAX_DESIGN_BRIEF_ITEM_CHARS); MAX_DESIGN_BRIEF_MUST_HAVES],
+        avoid_list: vec!["い".repeat(MAX_DESIGN_BRIEF_ITEM_CHARS); MAX_DESIGN_BRIEF_AVOIDS],
         tradeoff_summary: "う".repeat(MAX_DESIGN_BRIEF_TRADEOFF_CHARS),
     };
     doc.design_brief = Some(b_exact);
