@@ -21,6 +21,7 @@ Milestone 1.5（1.5a-1 / 1.5a-2 / 1.5b）により AI パイプライン・進�
 | **住宅設備のスケール感・仕様** | キッチン・トイレ・洗面化粧台・洗濯機・浴室の永続モデルと 2D 記号が未実装。 | 対面キッチン成立性や部屋の広さ・サイズ比較を判断できず、Milestone 2 の 3D モデリングへ渡す設備データもない。 |
 | **静的動線・法規・バランス** | ① `PLAN-003` / `compute_circulation_hops` は各階単独グラフのみ（玄関→階段→2F→バルコニーの全館到達性・玄関外壁ドア必須・扉有無・生活動線目標評価が未整備）。<br>② バルコニー出幅 2m 超の床面積算入（建築基準法）、居室採光 1/7 目安、子ども部屋面積公平性、目標坪数との大幅乖離が未検証。 | 孤立バルコニー・過大バルコニー（7畳等）・子ども部屋不公平・目標坪数超過がすり抜け、既存レビュー AI（`reviewer.rs`）にも十分な実測値が渡らない。 |
 | **AI チャットの Web 検索** | `crates/hap-ai/src/providers/` に Web 検索・URL 取得ツールが存在しない。 | 最新トレンド・補助金・特定家電/家具（例：乾燥機・収納棚）や最新メーカー設備の外寸を参照できない。 |
+| **AI モデル設定・レビュー起動 UX** | `AiSettingsModal.tsx` が 1 プロバイダ = 1 ID 上書き前提かつ縦長 1 枚構成で、レビュー AI 設定がスクロール下に隠れる。手動レビューも事前設定必須でその場でモデルを選べない。 | 1 つの API キー（例：Google AI Studio）で `helium` / `hydrogen` / `neon` 等を複数登録しづらく、別モデルレビューの試行回数が下がる。 |
 
 ---
 
@@ -40,6 +41,7 @@ Milestone 1.5（1.5a-1 / 1.5a-2 / 1.5b）により AI パイプライン・進�
    - AI が生活スタイルから動的に生活動線シナリオ（例：玄関→洗面、トイレ→洗面、玄関または車付近の勝手口/掃き出し窓→パントリー等）を提案し、Rust Core が静的に距離・経由室数・成否を検証。
    - 法規・バランス 4 ルール（`LAW-001` バルコニー 2m 床面積算入、`LAW-002` 居室採光 1/7 目安、`PLAN-006` 子ども部屋公平性、`PLAN-007` 目標坪数乖離）を追加し、結果を既存レビュー AI（`build_reviewer_input_report`）へ連携する。
 6. **開口表現刷新 & AI Web 検索**: 壁欠き込み・玄関アプローチ・4 種窓表現を実装し、独立スライス（Phase 5）として 3 層フォールバック Web 検索基盤を追加する。
+7. **AI モデル設定 UI 刷新 & レビュー時モデル選択ダイアログ**: 設定画面にモデル管理を一元化し、1 プロバイダ（1 API キー）から複数モデル（例：Google AI Studio で `helium` / `hydrogen` / `neon` 等）を個別登録可能にする。手動レビューはボタン押下時に「どのモデルでレビューしますか？」ダイアログで都度選択する形式へ刷新する（独立 UX スライス Phase 6、スキーマ破壊なし）。
 
 ---
 
@@ -52,6 +54,7 @@ flowchart TD
     P3["Phase 3: Blueprintコンパイラ強化・AI動的動線提案・既存Reviewerレポート拡充\nhap-ai"]
     P4["Phase 4: ViewModel拡張・2D図面(階段/開口/設備/動線)・UI統合・Evals\nhap-app-api / frontend / Evals"]
     P5["Phase 5 (独立スライス): AI Web検索・ページ取得・安全隔離・引用UI\nhap-ai / hap-app-api / frontend"]
+    P6["Phase 6 (独立UXスライス・先行実装可): AIモデル複数登録設定UI & レビューモデル選択ダイアログ\nhap-app-api / hap-tauri / frontend"]
 
     P1 --> P2
     P2 --> P3
@@ -67,6 +70,7 @@ flowchart TD
 | **Phase 3** | `hap-ai` | [03 §4](./03-static-circulation-and-stair-validation.md) | Blueprint 階段・設備対応 ＋ AI 動的動線提案 ＋ 既存 `reviewer.rs` 入力レポート拡充 ＋ 決定論 Evals 追加 |
 | **Phase 4** | `hap-app-api`, `frontend` | [04-2d-floorplan-ui-and-test-plan.md](./04-2d-floorplan-ui-and-test-plan.md) | Rust ＋ Frontend 全 CI ゲート ＋ 階段/開口/主要設備/`DesignBriefPanel` 動線 UI 手動受入確認 |
 | **Phase 5** | `hap-ai`, `hap-app-api`, `frontend` | [05-ai-web-search-and-browser-design.md](./05-ai-web-search-and-browser-design.md) | ネイティブ検索 / BYOK 検索 / `web_fetch` SSRF・インジェクション隔離テスト ＋ `AiActivityItem` / 引用 UI 確認 |
+| **Phase 6** | `hap-app-api`, `hap-tauri`, `frontend` | [06-ai-model-settings-and-review-dialog.md](./06-ai-model-settings-and-review-dialog.md) | 1 API キー複数モデル登録（`helium`/`hydrogen`/`neon` 等）＋ レビュー時モデル選択ダイアログ ＋ 既存自動レビュー後方互換テスト |
 
 ※ 先行設計 [005_plan-milestone1-5-ai-floorplan-quality](../005_plan-milestone1-5-ai-floorplan-quality/02-validator-profiles-and-plan-rules.md) §3.2 の「`Stair` スキーマ不変」は `AGENTS.md` §1 の新番号優先ルールに従い、本設計 `006_` で正式拡張する。
 
@@ -91,7 +95,7 @@ flowchart TD
 | 不変条件（[AGENTS.md](../../AGENTS.md) §4） | 適合 | 根拠箇所 |
 | :--- | :---: | :--- |
 | **1. Rust Core 集約** | 適合 | `Stair`/`Fixture`/`CirculationPreferences` モデル、5種階段ジオメトリ、設備カタログ＆自動配置、開口分類、全館動線・生活動線・法規4ルール検証、階段/バルコニー面積算入、既存 `reviewer.rs` 連携、Web 検索・HTML 抽出・SSRF 防御すべてを Rust クレートへ集約（[02](./02-stair-model-and-geometry-engine.md), [03](./03-static-circulation-and-stair-validation.md), [05](./05-ai-web-search-and-browser-design.md)）。 |
-| **2. 薄い Tauri UI（将来 GPUI 載せ替え）** | 適合 | UI は ViewModel DTO の SVG 描画と `PatchBatch` / `UiCommand` 送信のみ。Web 検索も Rust Core 側で完結させ、Tauri WebView への業務依存を回避する（[04](./04-2d-floorplan-ui-and-test-plan.md), [05 §2](./05-ai-web-search-and-browser-design.md)）。 |
+| **2. 薄い Tauri UI（将来 GPUI 載せ替え）** | 適合 | UI は ViewModel DTO の SVG 描画と `PatchBatch` / `UiCommand` 送信のみ。Web 検索・レビューモデル検証も Rust Core 側で完結させ、Tauri 層へ業務ロジックを漏らさない（[04](./04-2d-floorplan-ui-and-test-plan.md), [05 §2](./05-ai-web-search-and-browser-design.md), [06 §4](./06-ai-model-settings-and-review-dialog.md)）。 |
 | **3. 3D ビューワー別プロセス分離** | 適合 | `Stair` の向き・コーナー種別および `Fixture` の種別・バリアント・3D 寸法が `live-scene.json` へそのまま出力され、Milestone 2 の Godot 3D モデリングへ無破壊連携する（[02 §3.4](./02-stair-model-and-geometry-engine.md)）。 |
 | **4. プラグイン境界** | 適合 | `ProjectDocument` 単一モデル構造および `plugin_extensions` 名前空間境界を変更しない。 |
 | **5. アプリ内 AI 安全装置** | 適合 | AI の間取り・設備・動線目標変更はすべて Rust 検証・ロック保護・差分プレビュー・人間承認を通過。Web 取得テキストは Untrusted Data として隔離し、インジェクションによるロック解除や無断上書きを禁止する（[03](./03-static-circulation-and-stair-validation.md), [05 §4](./05-ai-web-search-and-browser-design.md)）。 |
