@@ -527,6 +527,26 @@ export interface QuestionCard {
   multi_select?: boolean;
 }
 
+export type AiActivityKind =
+  | "thinking"
+  | "tool_call"
+  | "validation"
+  | "retry"
+  | "compile"
+  | "review";
+
+export type AiActivityStatus = "running" | "completed" | "failed";
+
+export interface AiActivityItem {
+  id: string;
+  kind: AiActivityKind;
+  status: AiActivityStatus;
+  summary: string;
+  detail?: string | null;
+  duration_ms?: number | null;
+  badge?: string | null;
+}
+
 export interface AiChatMessageRecord {
   id: string;
   role: "user" | "assistant" | string;
@@ -535,6 +555,7 @@ export interface AiChatMessageRecord {
   outcome?: string | null;
   diagnostics?: string[];
   questions?: QuestionCard[];
+  activities?: AiActivityItem[];
   timestamp: string;
 }
 
@@ -575,13 +596,10 @@ export type DomainEvent =
   | { event: "document_updated"; revision: number }
   | { event: "ai_state_changed"; session_id?: string | null; state_name: string }
   | {
-      event: "ai_progress";
-      session_id?: string | null;
+      event: "ai_activity_updated";
+      session_id: string;
       run_id: string;
-      attempt: number;
-      max_attempts: number;
-      stage: string;
-      detail: string;
+      item: AiActivityItem;
     }
   | { event: "ai_sessions_updated" }
   | { event: "vault_status_changed"; status: VaultStatusMode }

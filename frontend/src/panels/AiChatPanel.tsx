@@ -6,15 +6,8 @@ import type {
   ViewModel,
 } from "../api/types";
 import { useUiStore } from "../store/uiStore";
+import { AiActivityGroup } from "../components/AiActivityGroup";
 import { AiDiffPreviewCard } from "./AiDiffPreviewCard";
-
-function formatElapsedSeconds(totalSeconds: number): string {
-  const s = Math.max(0, Math.floor(totalSeconds));
-  if (s < 60) return `${s}s`;
-  const m = Math.floor(s / 60);
-  const rem = s % 60;
-  return `${m}m ${rem}s`;
-}
 
 function sessionStatusBadge(session: AiSessionSummaryDto): {
   label: string;
@@ -171,8 +164,8 @@ export function AiChatPanel({
   const activeSessionId = viewModel.active_session_id || "default";
   const activeSession = sessions.find((s) => s.session_id === activeSessionId);
 
-  const aiProgressSteps = useUiStore(
-    (s) => s.aiProgressStepsBySession[activeSessionId] ?? EMPTY_STEPS,
+  const aiActivities = useUiStore(
+    (s) => s.aiActivitiesBySession[activeSessionId] ?? EMPTY_ACTIVITIES,
   );
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const timelineRef = useRef<HTMLDivElement | null>(null);
@@ -430,6 +423,15 @@ export function AiChatPanel({
                   </span>
                 )}
               </div>
+              {msg.role === "assistant" &&
+                msg.activities &&
+                msg.activities.length > 0 && (
+                  <AiActivityGroup
+                    items={msg.activities}
+                    running={false}
+                    defaultExpanded={false}
+                  />
+                )}
               <div className="ai-chat-text">
                 {msg.role === "assistant"
                   ? renderSafeMarkdown(msg.text)
@@ -545,37 +547,11 @@ export function AiChatPanel({
           ))
         )}
         {isActiveSessionRunning && (
-          <div className="ai-thinking-card" role="status" aria-live="polite">
-            <div className="ai-thinking-header">
-              <span className="ai-thinking-dot" aria-hidden="true" />
-              <span className="ai-thinking-title">
-                思考中... · {formatElapsedSeconds(elapsedSecs)}
-              </span>
-            </div>
-            <ul className="ai-thinking-steps">
-              <li className="step-done">✓ 設計コンテキスト・ロック情報を収集</li>
-              {aiProgressSteps.length > 0 ? (
-                aiProgressSteps.map((step, idx) => {
-                  const isLast = idx === aiProgressSteps.length - 1;
-                  return (
-                    <li
-                      key={`${idx}-${step}`}
-                      className={isLast ? "step-active" : "step-done"}
-                    >
-                      {isLast ? "●" : "✓"} {step}
-                    </li>
-                  );
-                })
-              ) : (
-                <li className="step-active">
-                  ●{" "}
-                  {activeProfile
-                    ? `${activeProfile.model_name} で回答・間取り案を生成中`
-                    : "モデルで回答・間取り案を生成中"}
-                </li>
-              )}
-            </ul>
-          </div>
+          <AiActivityGroup
+            items={aiActivities}
+            running={true}
+            elapsedSecs={elapsedSecs}
+          />
         )}
       </div>
 
@@ -744,7 +720,7 @@ export function AiChatPanel({
   );
 }
 
-const EMPTY_STEPS: string[] = [];
+const EMPTY_ACTIVITIES: import("../api/types").AiActivityItem[] = [];
 
 interface QuestionCardsWidgetProps {
   msgId: string;

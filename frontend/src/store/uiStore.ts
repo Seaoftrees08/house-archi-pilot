@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type {
+  AiActivityItem,
   ColumnKind,
   OpeningKind,
   Point2,
@@ -81,7 +82,7 @@ interface UiState {
   columnPreset: ColumnKind;
   stairPreset: StairPreset;
   previewFloorId: string | null;
-  aiProgressStepsBySession: Record<string, string[]>;
+  aiActivitiesBySession: Record<string, AiActivityItem[]>;
 
   setActiveTool: (tool: ActiveTool) => void;
   setActiveMainTab: (tab: MainTab) => void;
@@ -109,8 +110,8 @@ interface UiState {
   setColumnPreset: (kind: ColumnKind) => void;
   setStairPreset: (preset: StairPreset) => void;
   setPreviewFloorId: (floorId: string | null) => void;
-  pushAiProgressStep: (detail: string, sessionId?: string) => void;
-  clearAiProgressSteps: (sessionId?: string) => void;
+  upsertAiActivity: (item: AiActivityItem, sessionId?: string) => void;
+  clearAiActivities: (sessionId?: string) => void;
 }
 
 export const INITIAL_VIEWPORT: ViewportState = {
@@ -154,7 +155,7 @@ export const useUiStore = create<UiState>((set) => ({
   columnPreset: "post",
   stairPreset: { kind: "straight", createVoidOnToFloor: true },
   previewFloorId: null,
-  aiProgressStepsBySession: {},
+  aiActivitiesBySession: {},
 
   setActiveTool: (activeTool) => set({ activeTool }),
   setActiveMainTab: (activeMainTab) => set({ activeMainTab }),
@@ -188,22 +189,26 @@ export const useUiStore = create<UiState>((set) => ({
   setColumnPreset: (columnPreset) => set({ columnPreset }),
   setStairPreset: (stairPreset) => set({ stairPreset }),
   setPreviewFloorId: (previewFloorId) => set({ previewFloorId }),
-  pushAiProgressStep: (detail, sessionId = "default") =>
+  upsertAiActivity: (item, sessionId = "default") =>
     set((s) => {
-      const prev = s.aiProgressStepsBySession[sessionId] ?? [];
-      if (prev[prev.length - 1] === detail) return s;
+      const prev = s.aiActivitiesBySession[sessionId] ?? [];
+      const idx = prev.findIndex((x) => x.id === item.id);
+      const nextList =
+        idx >= 0
+          ? prev.map((x, i) => (i === idx ? item : x))
+          : [...prev, item];
       return {
-        aiProgressStepsBySession: {
-          ...s.aiProgressStepsBySession,
-          [sessionId]: [...prev, detail],
+        aiActivitiesBySession: {
+          ...s.aiActivitiesBySession,
+          [sessionId]: nextList,
         },
       };
     }),
-  clearAiProgressSteps: (sessionId) =>
+  clearAiActivities: (sessionId) =>
     set((s) => {
-      if (!sessionId) return { aiProgressStepsBySession: {} };
-      const next = { ...s.aiProgressStepsBySession };
+      if (!sessionId) return { aiActivitiesBySession: {} };
+      const next = { ...s.aiActivitiesBySession };
       delete next[sessionId];
-      return { aiProgressStepsBySession: next };
+      return { aiActivitiesBySession: next };
     }),
 }));
