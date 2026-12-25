@@ -1,5 +1,5 @@
-use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub use hap_ai::{
@@ -15,8 +15,8 @@ pub use hap_ai::{
     ProviderKind, ProviderProfile, RequirementCheckItem, ReviewIssue, ReviewIssueSeverity,
     ReviewVerdict, ReviewerConfig, SecretRef, ThinkingEffort, UnavailableVaultCredentialStore,
     VaultKdfMode, VaultStatusMode, WebSearchProviderKind, WebSearchSettings,
-    evaluate_must_have_checks, fetch_provider_models, load_ai_settings, save_ai_settings,
-    validate_cli_command, validate_local_endpoint,
+    evaluate_must_have_checks, fetch_provider_models, load_ai_settings, sanitize_secrets,
+    save_ai_settings, validate_cli_command, validate_local_endpoint,
 };
 use hap_ai::{
     AiOrchestrator, HttpWebResearchBackend, WebResearchConfig, execute_detached_ai,
@@ -728,6 +728,76 @@ pub enum AppError {
 
     #[error("command '{0}' requires async dispatch")]
     RequiresAsyncDispatch(String),
+
+    #[error("diagnostic export error: {0}")]
+    DiagnosticExport(String),
+}
+
+/// 診断レポート JSON スキーマバージョン。
+pub const DIAGNOSTIC_REPORT_SCHEMA_VERSION: u32 = 1;
+/// メモリ上に保持する直近 AI 実行診断レコード上限件数。
+pub const MAX_RECENT_DIAGNOSTIC_RUNS: usize = 20;
+
+/// バグ報告・デバッグ用の 1 回分の AI 実行診断レコード（秘密情報サニタイズ済み）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AiDiagnosticRunRecord {
+    pub recorded_at: String,
+    pub session_id: String,
+    pub outcome_state: String,
+    pub trace: AiRunTrace,
+    #[serde(default)]
+    pub activities: Vec<AiActivityItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escalation_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub escalation_diagnostics: Vec<String>,
+}
+
+/// 診断レポートに含める AI プロファイル要約（API キーや資格情報値は一切含めない）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AiProfileDiagnosticSummary {
+    pub id: String,
+    pub kind: ProviderKind,
+    pub display_name: String,
+    pub model_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_command: Option<String>,
+    pub timeout_secs: u64,
+    pub has_secret_ref: bool,
+    pub is_active: bool,
+}
+
+/// 診断レポートに含めるプロジェクト状態要約。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiagnosticProjectSummary {
+    pub project_name: String,
+    pub revision: u64,
+    pub floor_count: usize,
+    pub room_count: usize,
+    pub wall_count: usize,
+    pub opening_count: usize,
+    pub stair_count: usize,
+}
+
+/// バグ報告用サニタイズ済み診断レポートバンドル。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiagnosticReportBundle {
+    pub report_schema_version: u32,
+    pub exported_at: String,
+    pub app_version: String,
+    pub os: String,
+    pub arch: String,
+    pub project_summary: DiagnosticProjectSummary,
+    pub active_session_id: String,
+    pub ai_state: String,
+    pub ai_profiles_summary: Vec<AiProfileDiagnosticSummary>,
+    pub validation_report: ValidationReport,
+    pub active_session_messages: Vec<AiChatMessageRecord>,
+    pub recent_ai_runs: Vec<AiDiagnosticRunRecord>,
 }
 
 /// 実行中 AI リクエストのキャンセルハンドル（ロック保持不要）。
@@ -905,6 +975,7 @@ pub struct AppController {
     current_file_path: Option<String>,
     active_floor_id: Option<FloorId>,
     selection: SelectionTarget,
+    recent_ai_runs: VecDeque<AiDiagnosticRunRecord>,
 }
 
 impl AppController {
@@ -986,6 +1057,7 @@ impl AppController {
             current_file_path: None,
             active_floor_id: initial_floor_id,
             selection: SelectionTarget::None,
+            recent_ai_runs: VecDeque::new(),
         };
         controller.recompute_derived();
         controller
@@ -2522,16 +2594,129 @@ impl AppController {
         }
     }
 
+    fn push_diagnostic_run(&mut self, record: AiDiagnosticRunRecord) {
+        if self.recent_ai_runs.len() >= MAX_RECENT_DIAGNOSTIC_RUNS {
+            self.recent_ai_runs.pop_front();
+        }
+        self.recent_ai_runs.push_back(record);
+    }
+
+    /// バグ報告・デバッグ用のサニタイズ済み診断レポートバンドルを構築する。
+    pub fn build_diagnostic_report(&self) -> DiagnosticReportBundle {
+        let doc = self.engine.document();
+        let room_count = doc.building.floors.iter().map(|f| f.rooms.len()).sum();
+        let wall_count = doc.building.floors.iter().map(|f| f.walls.len()).sum();
+        let opening_count = doc.building.floors.iter().map(|f| f.openings.len()).sum();
+        let stair_count = doc.building.floors.iter().map(|f| f.stairs.len()).sum();
+        let active_profile_id = self.ai_settings.active_profile_id.as_deref();
+        let ai_profiles_summary = self
+            .ai_settings
+            .profiles
+            .iter()
+            .map(|p| AiProfileDiagnosticSummary {
+                id: p.id.clone(),
+                kind: p.kind,
+                display_name: p.display_name.clone(),
+                model_name: p.model_name.clone(),
+                cli_command: p.cli_command.clone(),
+                timeout_secs: p.timeout_secs,
+                has_secret_ref: p.secret_ref.is_some(),
+                is_active: active_profile_id == Some(p.id.as_str()),
+            })
+            .collect();
+        let active_sess = self.active_session();
+        DiagnosticReportBundle {
+            report_schema_version: DIAGNOSTIC_REPORT_SCHEMA_VERSION,
+            exported_at: now_timestamp_string(),
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            os: std::env::consts::OS.to_string(),
+            arch: std::env::consts::ARCH.to_string(),
+            project_summary: DiagnosticProjectSummary {
+                project_name: doc.metadata.name.clone(),
+                revision: doc.revision,
+                floor_count: doc.building.floors.len(),
+                room_count,
+                wall_count,
+                opening_count,
+                stair_count,
+            },
+            active_session_id: self.active_session_id.clone(),
+            ai_state: ai_state_label(active_sess.ai.state()).to_string(),
+            ai_profiles_summary,
+            validation_report: self.last_report.clone(),
+            active_session_messages: active_sess.record.messages.clone(),
+            recent_ai_runs: self.recent_ai_runs.iter().cloned().collect(),
+        }
+    }
+
+    /// 秘密情報を二段防御で除外した診断レポート JSON 文字列を生成する。
+    pub fn build_diagnostic_report_json(&self) -> Result<String, AppError> {
+        let bundle = self.build_diagnostic_report();
+        let raw_json = serde_json::to_string_pretty(&bundle)
+            .map_err(|e| AppError::DiagnosticExport(format!("failed to serialize report: {e}")))?;
+        let secrets = self.credential_store.all_secret_values();
+        Ok(sanitize_secrets(&raw_json, &secrets))
+    }
+
+    /// 秘密情報を自動除外した診断レポートを UTF-8（BOM なし）の `.json` ファイルとして保存する。
+    pub fn export_diagnostic_report(&self, path: &Path) -> Result<PathBuf, AppError> {
+        let resolved = if path
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        {
+            path.to_path_buf()
+        } else {
+            let mut s = path.as_os_str().to_os_string();
+            s.push(".json");
+            PathBuf::from(s)
+        };
+        if let Some(parent) = resolved.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                AppError::DiagnosticExport(format!("failed to create directory: {e}"))
+            })?;
+        }
+        let safe_json = self.build_diagnostic_report_json()?;
+        std::fs::write(&resolved, safe_json.as_bytes()).map_err(|e| {
+            AppError::DiagnosticExport(format!("failed to write diagnostic report: {e}"))
+        })?;
+        Ok(resolved)
+    }
+
     fn record_detached_outcome_in_session(
         &mut self,
         session_id: &str,
         outcome: &DetachedAiOutcome,
     ) {
+        let mut activities = outcome.activities.clone();
+        hap_model::clamp_ai_activities(&mut activities);
+        let outcome_state = if outcome.cancelled {
+            "cancelled".to_string()
+        } else {
+            ai_state_label(&outcome.next_state).to_string()
+        };
+        let (escalation_reason, escalation_diagnostics) = match &outcome.next_state {
+            AiWorkflowState::Escalated {
+                reason,
+                diagnostics,
+                ..
+            } => (Some(reason.clone()), diagnostics.clone()),
+            _ => (None, Vec::new()),
+        };
+        self.push_diagnostic_run(AiDiagnosticRunRecord {
+            recorded_at: now_timestamp_string(),
+            session_id: session_id.to_string(),
+            outcome_state,
+            trace: outcome.trace.clone(),
+            activities: activities.clone(),
+            escalation_reason,
+            escalation_diagnostics,
+        });
         let Some(sess) = self.sessions.get_mut(session_id) else {
             return;
         };
-        let mut activities = outcome.activities.clone();
-        hap_model::clamp_ai_activities(&mut activities);
         let mut citations = outcome.citations.clone();
         clamp_web_citations(&mut citations);
         sess.record.updated_at = now_timestamp_string();
