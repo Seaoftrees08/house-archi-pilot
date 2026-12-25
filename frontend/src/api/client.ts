@@ -55,6 +55,9 @@ export interface HapClient {
   unlockSecretVault?(passphrase: string): Promise<AiSettingsViewDto>;
   pickOpenFile(): Promise<string | null>;
   pickSaveFile(defaultName?: string | null): Promise<string | null>;
+  pickDiagnosticExportFile?(defaultName?: string | null): Promise<string | null>;
+  exportDiagnosticReport?(path: string): Promise<string>;
+  getDiagnosticReportJson?(): Promise<string>;
   listenDomainEvents(handler: (ev: DomainEvent) => void): Promise<() => void>;
 }
 
@@ -131,6 +134,14 @@ export function createTauriClient(): HapClient {
     pickOpenFile: () => invoke<string | null>("pick_open_file"),
     pickSaveFile: (defaultName = null) =>
       invoke<string | null>("pick_save_file", { default_name: defaultName }),
+    pickDiagnosticExportFile: (defaultName = null) =>
+      invoke<string | null>("pick_diagnostic_export_file", {
+        default_name: defaultName,
+      }),
+    exportDiagnosticReport: (path) =>
+      invoke<string>("export_diagnostic_report", { path }),
+    getDiagnosticReportJson: () =>
+      invoke<string>("get_diagnostic_report_json"),
     listenDomainEvents: async (handler) => {
       const unlisten = await listen<DomainEvent>("hap://domain-event", (event) => {
         handler(event.payload);
@@ -647,6 +658,19 @@ export function createInMemoryMockClient(initial?: ViewModel): HapClient {
     },
     async pickSaveFile() {
       return null;
+    },
+    async getDiagnosticReportJson() {
+      return JSON.stringify(
+        {
+          report_schema_version: 1,
+          exported_at: new Date().toISOString(),
+          active_session_id: vm.active_session_id,
+          last_ai_trace: vm.last_ai_trace,
+          active_session_messages: vm.ai_chat_history,
+        },
+        null,
+        2,
+      );
     },
     async listenDomainEvents(handler) {
       listeners.add(handler);

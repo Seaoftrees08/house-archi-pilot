@@ -303,7 +303,18 @@ impl LlmProvider for AnthropicProvider {
                 raw_questions_json,
             )
         } else if !text_parts.is_empty() {
-            (String::new(), Some(text_parts.join("\n")), None)
+            let joined = text_parts.join("\n");
+            let fallback = crate::providers::parse_text_envelope_to_response_with_mode(
+                &joined,
+                TokenUsage::default(),
+                Some(request.tool_mode),
+            );
+            tool_calls = fallback.tool_calls;
+            (
+                fallback.raw_tool_json,
+                fallback.assistant_message,
+                fallback.raw_questions_json,
+            )
         } else {
             return Err(AiProviderError::Other(
                 "Anthropic response missing tool_use and text".to_string(),

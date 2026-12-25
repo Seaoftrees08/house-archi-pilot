@@ -333,12 +333,17 @@ impl LlmProvider for GeminiProvider {
             )
         } else if !text_parts.is_empty() {
             let joined = text_parts.join("\n");
-            let trimmed = crate::strip_markdown_json_fence(&joined);
-            if trimmed.starts_with('{') && trimmed.contains("\"patches\"") {
-                (trimmed.to_string(), None, None)
-            } else {
-                (String::new(), Some(joined), None)
-            }
+            let fallback = crate::providers::parse_text_envelope_to_response_with_mode(
+                &joined,
+                TokenUsage::default(),
+                Some(request.tool_mode),
+            );
+            tool_calls = fallback.tool_calls;
+            (
+                fallback.raw_tool_json,
+                fallback.assistant_message,
+                fallback.raw_questions_json,
+            )
         } else {
             return Err(AiProviderError::Other(
                 "Gemini response contained no functionCall or text part".to_string(),

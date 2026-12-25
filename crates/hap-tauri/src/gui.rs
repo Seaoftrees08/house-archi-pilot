@@ -610,12 +610,82 @@ pub async fn pick_save_file(
         .map_err(|_| "file save dialog channel closed".to_string())
 }
 
+#[tauri::command(rename_all = "snake_case")]
+pub async fn pick_diagnostic_export_file(
+    app: tauri::AppHandle,
+    default_name: Option<String>,
+) -> Result<Option<String>, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut builder = app
+        .dialog()
+        .file()
+        .add_filter("JSON Diagnostic Report", &["json"]);
+    builder = builder.set_file_name(
+        default_name
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "hap-diagnostics.json".to_string()),
+    );
+    builder.save_file(move |file_path| {
+        let resolved = file_path
+            .and_then(|fp| fp.into_path().ok())
+            .map(ensure_json_extension);
+        let _ = tx.send(resolved);
+    });
+    rx.await
+        .map_err(|_| "diagnostic save dialog channel closed".to_string())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn export_diagnostic_report(
+    state: tauri::State<'_, GuiAppState>,
+    path: String,
+) -> Result<String, String> {
+    let controller = Arc::clone(&state.controller);
+    tokio::task::spawn_blocking(move || {
+        let guard = controller
+            .lock()
+            .map_err(|_| "controller lock poisoned".to_string())?;
+        let saved = guard
+            .export_diagnostic_report(std::path::Path::new(&path))
+            .map_err(|e| e.to_string())?;
+        Ok::<String, String>(saved.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| format!("export_diagnostic_report worker failed: {e}"))?
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn get_diagnostic_report_json(
+    state: tauri::State<'_, GuiAppState>,
+) -> Result<String, String> {
+    let controller = Arc::clone(&state.controller);
+    tokio::task::spawn_blocking(move || {
+        let guard = controller
+            .lock()
+            .map_err(|_| "controller lock poisoned".to_string())?;
+        guard
+            .build_diagnostic_report_json()
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("get_diagnostic_report_json worker failed: {e}"))?
+}
+
 fn ensure_hap_extension(path: PathBuf) -> String {
     let s = path.to_string_lossy().into_owned();
     if s.ends_with(".hap-savefile") {
         s
     } else {
         format!("{s}.hap-savefile")
+    }
+}
+
+fn ensure_json_extension(path: PathBuf) -> String {
+    let s = path.to_string_lossy().into_owned();
+    if s.to_ascii_lowercase().ends_with(".json") {
+        s
+    } else {
+        format!("{s}.json")
     }
 }
 
@@ -683,6 +753,9 @@ pub fn run() {
             unlock_secret_vault,
             pick_open_file,
             pick_save_file,
+            pick_diagnostic_export_file,
+            export_diagnostic_report,
+            get_diagnostic_report_json,
         ])
         .run(tauri::generate_context!())
         .expect("error while running house-archi-pilot tauri application");

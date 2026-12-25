@@ -51,8 +51,9 @@ pub use floorplan_preview::{
 };
 pub use providers::{
     AgyCliProvider, AnthropicProvider, CliSubprocessProvider, GeminiProvider,
-    OpenAiCompatibleProvider, ProviderFactory, fetch_agy_cli_models, fetch_provider_models,
-    validate_local_endpoint,
+    INVALID_TOOL_ENVELOPE_MARKER, OpenAiCompatibleProvider, ProviderFactory, fetch_agy_cli_models,
+    fetch_provider_models, looks_like_tool_envelope_attempt, parse_text_envelope_to_response,
+    parse_text_envelope_to_response_with_mode, validate_local_endpoint,
 };
 pub use reviewer::{
     DetachedReviewInput, DetachedReviewOutcome, FloorplanReviewReport, ProposeDesignBriefArgs,
@@ -1207,6 +1208,52 @@ pub fn strip_markdown_json_fence(raw: &str) -> &str {
     trimmed
 }
 
+/// プロバイダ横断の防御層：テキスト応答に未パースのツール JSON エンベロープが含まれる場合に再解析し、
+/// 壊れたツール JSON が通常返信として漏洩するのを防ぐ。
+fn normalize_response_envelope(mut resp: LlmResponse, tool_mode: AiToolMode) -> LlmResponse {
+    if !resp.tool_calls.is_empty()
+        || !resp.raw_tool_json.trim().is_empty()
+        || resp.raw_questions_json.is_some()
+    {
+        return resp;
+    }
+    let Some(msg) = resp.assistant_message.as_deref() else {
+        return resp;
+    };
+    if !looks_like_tool_envelope_attempt(msg, Some(tool_mode)) {
+        return resp;
+    }
+    let mut reparsed =
+        parse_text_envelope_to_response_with_mode(msg, resp.token_usage.clone(), Some(tool_mode));
+    reparsed.thinking_summary = resp.thinking_summary.take();
+    reparsed.citations = std::mem::take(&mut resp.citations);
+    reparsed
+}
+
+fn extract_invalid_envelope_info(
+    resp: &LlmResponse,
+    secrets: &[String],
+) -> Option<(String, String)> {
+    let call = resp
+        .tool_calls
+        .iter()
+        .find(|c| c.name == INVALID_TOOL_ENVELOPE_MARKER)?;
+    let val: serde_json::Value =
+        serde_json::from_str(&call.arguments_json).unwrap_or_else(|_| serde_json::json!({}));
+    let raw_err = val
+        .get("error")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("malformed tool JSON envelope");
+    let raw_excerpt = val
+        .get("excerpt")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    Some((
+        sanitize_secrets(raw_err, secrets),
+        sanitize_secrets(raw_excerpt, secrets),
+    ))
+}
+
 /// `update_building_meta` / `update_roof` で省略されやすい既存フィールドを現在値で補完する。
 pub fn prefill_missing_patch_defaults(raw_json: &str, doc: &ProjectDocument) -> String {
     let Ok(mut val) = serde_json::from_str::<serde_json::Value>(raw_json) else {
@@ -1348,7 +1395,7 @@ pub(crate) fn core_v2_system_instruction() -> &'static str {
         "- NEVER modify or remove any element listed in locked_elements.\n",
         "- If context_json contains `design_brief`, respect its priority_ranking, must_haves, avoid_list, and tradeoff_summary. When summarizing or proposing updates to the project's DesignBrief, call `propose_design_brief` (requires human approval; never assume direct overwrite).\n",
         "- When proposing updates to circulation policy (`allow_separate_bath_and_washroom`, `strict_toilet_isolation`) or lifestyle circulation goals (the 6 templates), call `propose_circulation_preferences` (requires human approval).\n",
-        "- When clarifying requirements or asking the user to choose between options (e.g. stories, room count, LDK style, veranda placement), PREFER calling `ask_user_questions` with structured clickable options so the user can answer in one click.\n",
+        "- When clarifying requirements or asking the user to choose between options (e.g. stories, room count, LDK style, veranda placement), PREFER calling `ask_user_questions` with structured clickable options (keep it concise: 3-5 questions, 2-4 options each) so the user can answer in one click.\n",
         "- For NEW floorplans, full redesigns, or redesigning an entire unlocked floor (even when another floor is locked, e.g. '1F is locked, redesign 2F only'), ALWAYS start the 3-stage pipeline by calling `calculate_area_budget` first (Stage 1 -> Stage 2: `plan_architectural_zoning` -> Stage 3: `compile_floorplan_blueprint` with `scope: {\"mode\":\"floor_only\",\"floor_id\":\"<unlocked_floor_id>\"}` for single-floor redesign). Do NOT use `propose_layout_patch` to redesign an entire floor.\n",
         "- For small targeted edits on an existing floorplan (adding a window/door, renaming a room, minor edit on a locked/existing floor), call `propose_layout_patch` with {patches, idempotency_key, rationale}.\n",
         "- Entity schemas (strict, NO unknown fields; do NOT use *_mm suffixes from FloorplanSummary):\n",
@@ -1848,6 +1895,56 @@ async fn execute_ai_attempts(
         total_usage.input_tokens += resp.token_usage.input_tokens;
         total_usage.output_tokens += resp.token_usage.output_tokens;
         collected_citations.extend(resp.citations.clone());
+
+        let resp = normalize_response_envelope(resp, AiToolMode::DesignRouter);
+        if let Some((parse_err, excerpt)) = extract_invalid_envelope_info(&resp, &input.secrets) {
+            if attempt < input.max_retries {
+                attempt += 1;
+                retries_used += 1;
+                let rid = recorder.next_id("retry");
+                recorder.emit(AiActivityItem {
+                    id: rid,
+                    kind: AiActivityKind::Retry,
+                    status: AiActivityStatus::Failed,
+                    summary: format!(
+                        "ツール応答JSONの解析失敗のため再試行 ({}/{})",
+                        attempt + 1,
+                        input.max_retries + 1
+                    ),
+                    detail: Some(if excerpt.is_empty() {
+                        parse_err.clone()
+                    } else {
+                        format!("{parse_err}\n抜粋: {excerpt}")
+                    }),
+                    duration_ms: None,
+                    badge: Some("JSON解析失敗".to_string()),
+                });
+                feedback = Some(format!(
+                    "Your previous response looked like a tool JSON envelope but could not be parsed as valid JSON ({parse_err}). Return ONE complete, syntactically valid JSON object matching {{\"tool\":\"<tool_name>\",\"args\":{{...}}}} with no markdown fences, no trailing prose, and no truncation. If using ask_user_questions, keep it concise (3-5 questions)."
+                ));
+                continue;
+            }
+            let mut diags = vec![parse_err.clone()];
+            if !excerpt.is_empty() {
+                diags.push(format!("response_excerpt: {excerpt}"));
+            }
+            let mut escalated = make_escalated(
+                input,
+                provider,
+                start,
+                format!("invalid tool JSON envelope: {parse_err}"),
+                diags,
+                "invalid_tool_envelope",
+                tool_calls,
+                retries_used,
+                validation_reports,
+                total_usage,
+                recorder.finish(),
+            );
+            clamp_web_citations(&mut collected_citations);
+            escalated.citations = collected_citations;
+            return escalated;
+        }
 
         // Slice D: Read-Only Web 調査ツール処理（web_search / web_fetch）
         let web_calls_in_turn: Vec<&LlmToolCall> = resp
@@ -3866,6 +3963,54 @@ async fn execute_three_stage_pipeline(
         total_usage.output_tokens += resp.token_usage.output_tokens;
         tool_calls.push("plan_architectural_zoning".to_string());
 
+        let resp = normalize_response_envelope(resp, AiToolMode::Stage2Zoning);
+        if let Some((parse_err, excerpt)) = extract_invalid_envelope_info(&resp, &input.secrets) {
+            let cur_rules = vec!["ZONING-ENVELOPE".to_string()];
+            if prev_stage2_rules.as_ref() == Some(&cur_rules) || attempt >= input.max_retries {
+                let mut diags = vec![parse_err.clone()];
+                if !excerpt.is_empty() {
+                    diags.push(format!("response_excerpt: {excerpt}"));
+                }
+                return make_escalated(
+                    input,
+                    provider,
+                    start,
+                    format!("invalid ZoningPlan tool envelope: {parse_err}"),
+                    diags,
+                    "invalid_tool_envelope",
+                    tool_calls,
+                    retries_used,
+                    validation_reports,
+                    total_usage,
+                    recorder.finish(),
+                );
+            }
+            prev_stage2_rules = Some(cur_rules);
+            retries_used += 1;
+            let rid = recorder.next_id("retry");
+            recorder.emit(AiActivityItem {
+                id: rid,
+                kind: AiActivityKind::Retry,
+                status: AiActivityStatus::Failed,
+                summary: format!(
+                    "Stage 2 ツールJSON解析エラーのため再試行 ({}/{})",
+                    attempt + 2,
+                    input.max_retries + 1
+                ),
+                detail: Some(if excerpt.is_empty() {
+                    parse_err.clone()
+                } else {
+                    format!("{parse_err}\n抜粋: {excerpt}")
+                }),
+                duration_ms: None,
+                badge: Some("JSON解析失敗".to_string()),
+            });
+            stage2_feedback = Some(format!(
+                "plan_architectural_zoning tool envelope JSON parse error: {parse_err}. Return ONE complete valid JSON object."
+            ));
+            continue;
+        }
+
         let raw_args = resp
             .tool_calls
             .iter()
@@ -4118,6 +4263,54 @@ async fn execute_three_stage_pipeline(
         total_usage.input_tokens += resp.token_usage.input_tokens;
         total_usage.output_tokens += resp.token_usage.output_tokens;
         tool_calls.push("compile_floorplan_blueprint".to_string());
+
+        let resp = normalize_response_envelope(resp, AiToolMode::Stage3Blueprint);
+        if let Some((parse_err, excerpt)) = extract_invalid_envelope_info(&resp, &input.secrets) {
+            let cur_rules = vec!["BLUEPRINT-ENVELOPE".to_string()];
+            if prev_stage3_rules.as_ref() == Some(&cur_rules) || attempt >= input.max_retries {
+                let mut diags = vec![parse_err.clone()];
+                if !excerpt.is_empty() {
+                    diags.push(format!("response_excerpt: {excerpt}"));
+                }
+                return make_escalated(
+                    input,
+                    provider,
+                    start,
+                    format!("invalid Blueprint tool envelope: {parse_err}"),
+                    diags,
+                    "invalid_tool_envelope",
+                    tool_calls,
+                    retries_used,
+                    validation_reports,
+                    total_usage,
+                    recorder.finish(),
+                );
+            }
+            prev_stage3_rules = Some(cur_rules);
+            retries_used += 1;
+            let rid = recorder.next_id("retry");
+            recorder.emit(AiActivityItem {
+                id: rid,
+                kind: AiActivityKind::Retry,
+                status: AiActivityStatus::Failed,
+                summary: format!(
+                    "Stage 3 ツールJSON解析エラーのため再試行 ({}/{})",
+                    attempt + 2,
+                    input.max_retries + 1
+                ),
+                detail: Some(if excerpt.is_empty() {
+                    parse_err.clone()
+                } else {
+                    format!("{parse_err}\n抜粋: {excerpt}")
+                }),
+                duration_ms: None,
+                badge: Some("JSON解析失敗".to_string()),
+            });
+            stage3_feedback = Some(format!(
+                "compile_floorplan_blueprint tool envelope JSON parse error: {parse_err}. Return ONE complete valid JSON object."
+            ));
+            continue;
+        }
 
         let raw_args = resp
             .tool_calls

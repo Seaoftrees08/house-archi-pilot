@@ -6,16 +6,15 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::process::Command;
 
-use crate::providers::cli::MAX_CLI_OUTPUT_BYTES;
+use crate::providers::cli::{MAX_CLI_OUTPUT_BYTES, build_hidden_cli_command};
 use crate::providers::{
-    format_user_payload, parse_text_envelope_to_response, tool_definitions_for_request,
+    format_user_payload, parse_text_envelope_to_response_with_mode, tool_definitions_for_request,
 };
 use crate::settings::validate_cli_command;
 use crate::{
-    AiProviderError, CredentialStore, LlmProvider, LlmRequest, LlmResponse, ThinkingEffort,
-    TokenUsage, sanitize_secrets,
+    AiProviderError, AiToolMode, CredentialStore, LlmProvider, LlmRequest, LlmResponse,
+    ThinkingEffort, TokenUsage, sanitize_secrets,
 };
 
 /// 公式 Antigravity CLI (`agy`) ヘッドレス実行アダプタ。
@@ -87,9 +86,10 @@ fn build_agy_prompt(request: &LlmRequest) -> String {
     format!(
         "{sys}\n\n[Execution Rules for Headless CAD Mode]\n\
 - Do NOT inspect, read, or write local workspace files or run shell commands.\n\
-- Respond ONLY with ONE raw JSON object (no markdown fences) using:\n\
+- Respond ONLY with ONE complete, syntactically valid raw JSON object (no markdown fences, no prose before/after) using:\n\
   {{\"tool\":\"<tool_name>\",\"args\":{{...}}}}\n\
   or {{\"tool\":\"message\",\"text\":\"...\"}}\n\
+- When using `ask_user_questions`, keep it concise (3-5 questions, 2-4 options each) so the JSON is never truncated.\n\
 - Allowed tools for this turn:\n{tools}\n\
 {history}\n[Current Request Payload]\n{payload}\n",
         sys = request.system_instruction,
@@ -102,6 +102,7 @@ fn build_agy_prompt(request: &LlmRequest) -> String {
 fn parse_agy_stream_output(
     stdout_str: &str,
     secrets: &[String],
+    tool_mode: Option<AiToolMode>,
 ) -> Result<LlmResponse, AiProviderError> {
     let mut final_result: Option<Value> = None;
     for raw_line in stdout_str.lines() {
@@ -163,7 +164,11 @@ fn parse_agy_stream_output(
         .unwrap_or("")
         .trim();
 
-    Ok(parse_text_envelope_to_response(response_text, token_usage))
+    Ok(parse_text_envelope_to_response_with_mode(
+        response_text,
+        token_usage,
+        tool_mode,
+    ))
 }
 
 /// 公式 `agy models` サブコマンドから利用可能モデルスラグ一覧を取得する。
@@ -172,7 +177,7 @@ pub async fn fetch_agy_cli_models(
     timeout_secs: u64,
 ) -> Result<Vec<String>, AiProviderError> {
     validate_cli_command(cli_command).map_err(AiProviderError::Other)?;
-    let mut child = Command::new(cli_command)
+    let mut child = build_hidden_cli_command(cli_command)
         .arg("models")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -277,7 +282,7 @@ impl LlmProvider for AgyCliProvider {
         }
         args.extend(self.cli_args.clone());
 
-        let mut child = Command::new(&self.cli_command)
+        let mut child = build_hidden_cli_command(&self.cli_command)
             .args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -359,6 +364,6 @@ impl LlmProvider for AgyCliProvider {
             )));
         }
 
-        parse_agy_stream_output(&stdout_str, &secrets)
+        parse_agy_stream_output(&stdout_str, &secrets, Some(request.tool_mode))
     }
 }

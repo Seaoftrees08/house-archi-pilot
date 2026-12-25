@@ -344,12 +344,15 @@ impl LlmProvider for OpenAiCompatibleProvider {
                 }
             }
         } else if let Some(Value::String(content)) = message.get("content") {
-            let trimmed = crate::strip_markdown_json_fence(content);
-            if trimmed.starts_with('{') && trimmed.contains("\"patches\"") {
-                raw_tool_json = trimmed.to_string();
-            } else {
-                assistant_message = Some(content.clone());
-            }
+            let fallback = crate::providers::parse_text_envelope_to_response_with_mode(
+                content,
+                TokenUsage::default(),
+                Some(request.tool_mode),
+            );
+            raw_tool_json = fallback.raw_tool_json;
+            assistant_message = fallback.assistant_message;
+            raw_questions_json = fallback.raw_questions_json;
+            tool_calls = fallback.tool_calls;
         } else {
             return Err(AiProviderError::Other(
                 "OpenAI response contained neither tool_calls nor content".to_string(),
