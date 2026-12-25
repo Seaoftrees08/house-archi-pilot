@@ -6,6 +6,7 @@ pub mod providers;
 pub mod reviewer;
 pub mod settings;
 pub mod vault;
+pub mod web_research;
 pub mod zoning;
 
 use std::collections::HashMap;
@@ -59,6 +60,14 @@ pub use settings::{
     MAX_REVIEWER_MAX_ROUNDS, MAX_WEB_SEARCH_CALLS_PER_TURN, MIN_REVIEWER_MAX_ROUNDS,
     MIN_WEB_SEARCH_CALLS_PER_TURN, ProviderKind, ProviderProfile, WebSearchProviderKind,
     WebSearchSettings, load_ai_settings, save_ai_settings, validate_cli_command,
+};
+pub use web_research::{
+    DEFAULT_BRAVE_BASE_URL, DEFAULT_TAVILY_BASE_URL, HostResolver, HttpWebResearchBackend,
+    MockWebResearchBackend, SystemHostResolver, WEB_CONTENT_MAX_CHARS, WEB_FETCH_MAX_BYTES,
+    WEB_FETCH_MAX_REDIRECTS, WEB_FETCH_TIMEOUT_SECS, WEB_SEARCH_DEFAULT_MAX_RESULTS,
+    WEB_SEARCH_MAX_RESULTS_CAP, WebFetchResponse, WebResearchBackend, WebResearchError,
+    WebSearchResponse, WebSearchResultItem, extract_html_to_markdown, validate_public_ip,
+    validate_web_url, wrap_untrusted_web_content,
 };
 pub use vault::{
     EncryptedVaultCredentialStore, InMemoryVaultBackend, LegacyCredentialMigrator,
