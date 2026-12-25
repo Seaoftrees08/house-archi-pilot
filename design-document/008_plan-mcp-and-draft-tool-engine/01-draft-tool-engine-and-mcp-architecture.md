@@ -128,7 +128,7 @@ flowchart TD
   - `max_hallway_ratio_percent`（既定 `20`）: **Warning しきい値**。
   - `hard_max_hallway_ratio_percent`（既定 `32`）: **Hard Error しきい値**（この上限を超える極端な廊下肥大のみ `Error`）。
 - **小面積階の判定単位（正本＝実室内面積）**:
-  - `ModuleGrid`（910mm / 1000mm / カスタム）の違いに依存しないよう、**吹抜（`Void`）・バルコニー（`Balcony`）を除外した実室内面積**（`i128` 整数計算の 2 倍面積基準で `< 54.0 m²`＝`108_000_000_000 mm²` 未満、910mm 尺モジュール換算で約 65 マス≒32.5 帖未満）を正本とする。
+  - `ModuleGrid`（910mm / 1000mm / カスタム）の違いに依存しないよう、**吹抜（`Void`）・バルコニー（`Balcony`）を除外した実室内面積**（`i128` 整数計算の 2 倍面積基準で `< 54.0 m²`＝`108_000_000 mm²` 未満、910mm 尺モジュール換算で約 65 マス≒32.5 帖未満）を正本とする。
   - 2F 以上かつこの小面積条件を満たす階では、実効 Warning しきい値を `max(max_hallway_ratio_percent, 25)` へ自動緩和する。
 - **2F 以上における廊下面積 vs 最大居室面積の 2 段階判定**:
   - `hallway_area > max_habitable_area`（`> 1.0x` 等倍超〜`<= 1.5x`）: `Severity::Warning`
