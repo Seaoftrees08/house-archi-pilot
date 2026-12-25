@@ -1,3 +1,27 @@
+pub mod area;
+pub mod fixture;
+pub mod furniture;
+pub mod opening;
+pub mod stair;
+
+pub use area::{
+    BalconyLegalInfo, BuildingLegalAreaSummary, FloorLegalAreaBreakdown, OuterDimensionLine,
+    analyze_balcony_legal, compute_building_legal_areas, compute_floor_legal_areas,
+    compute_floor_outer_dimensions, polygon_overlap_area_m2,
+};
+pub use fixture::{
+    FixtureGeometry, FixturePreset, compute_default_room_fixtures, compute_fixture_polygons,
+    deterministic_auto_fixture_id, fixture_local_to_world, standard_fixture_presets,
+};
+pub use furniture::{FurnitureGuide, compute_floor_furniture_guides};
+pub use opening::{
+    classify_opening_semantic_role, opening_endpoints, opening_exterior_normal_x1000,
+};
+pub use stair::{
+    STAIR_HALF_DIVIDER_MM, Segment2, StairGeometry2D, StairTreadLine, compute_stair_geometry,
+    recommended_stair_dimensions, resolve_stair_sides, stair_corner_consumed_treads,
+};
+
 use hap_model::{Mm, Opening, OpeningKind, Point2, SwingDirection, SwingSide, Wall};
 
 /// 2D 整数外積: `(b - a) x (c - a)` を `i128` で算出する。
@@ -412,7 +436,7 @@ pub fn polygon_contains_polygon(outer: &[Point2], inner: &[Point2]) -> bool {
     true
 }
 
-fn convex_area_f64(poly: &[(f64, f64)]) -> f64 {
+pub(crate) fn convex_area_f64(poly: &[(f64, f64)]) -> f64 {
     if poly.len() < 3 {
         return 0.0;
     }
@@ -425,7 +449,7 @@ fn convex_area_f64(poly: &[(f64, f64)]) -> f64 {
     0.5 * sum.abs()
 }
 
-fn clip_convex_by_halfplane(
+pub(crate) fn clip_convex_by_halfplane(
     poly: &[(f64, f64)],
     a: (f64, f64),
     b: (f64, f64),
@@ -472,7 +496,10 @@ fn clip_convex_by_halfplane(
 }
 
 /// 凸多角形 `poly` から CCW 三角形 `tri` を減算し、残余の凸多角形群を返す。
-fn subtract_ccw_triangle(poly: Vec<(f64, f64)>, tri: [(f64, f64); 3]) -> Vec<Vec<(f64, f64)>> {
+pub(crate) fn subtract_ccw_triangle(
+    poly: Vec<(f64, f64)>,
+    tri: [(f64, f64); 3],
+) -> Vec<Vec<(f64, f64)>> {
     let mut remnants = Vec::new();
     let mut current = poly;
     for i in 0..3 {

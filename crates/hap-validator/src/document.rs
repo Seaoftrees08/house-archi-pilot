@@ -1,14 +1,16 @@
 use std::collections::{BTreeMap, HashMap};
 
 use hap_geometry::{
-    DoorSweepGeometry, abs_double_area, distance_sq_i128, door_sweep_geometry,
-    door_sweep_intersects_polygon, door_sweep_intersects_segment, door_sweeps_interfere,
-    is_valid_simple_polygon, point_in_polygon_inclusive, point_on_segment,
-    polygon_covered_by_union, polygons_overlap_positive_area, segments_cross_strictly,
-    translate_polygon, wall_segments_covered_within_tolerance,
+    DoorSweepGeometry, Segment2, abs_double_area, compute_building_legal_areas,
+    compute_stair_geometry, distance_sq_i128, door_sweep_geometry, door_sweep_intersects_polygon,
+    door_sweep_intersects_segment, door_sweeps_interfere, is_valid_simple_polygon,
+    point_in_polygon_inclusive, point_on_segment, polygon_covered_by_union,
+    polygons_overlap_positive_area, segments_cross_strictly, translate_polygon,
+    wall_segments_covered_within_tolerance,
 };
 use hap_model::{
-    ColumnKind, Floor, FloorId, Mm, OpeningKind, Point2, ProjectDocument, RoomKind, Wall, WallId,
+    ColumnKind, Floor, FloorId, Mm, OpeningKind, Point2, ProjectDocument, RoomKind,
+    StairCornerStyle, StairKind, Wall, WallId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -103,16 +105,25 @@ pub fn validate_document(doc: &ProjectDocument, config: &ValidationConfig) -> Va
         max_floor_total_double = max_floor_total_double.max(floor_total_double);
     }
 
+    let extended = config.profile != ValidationProfile::CoreGeometryOnly;
+    let (site_building_area_double, site_total_floor_area_double) = if extended {
+        let legal = compute_building_legal_areas(doc);
+        (
+            (legal.building_area_m2 * 2_000_000.0).round() as i128,
+            (legal.total_floor_area_m2 * 2_000_000.0).round() as i128,
+        )
+    } else {
+        (max_floor_total_double, total_floor_area_double)
+    };
+
     let site_report = validate_site_constraints(&SiteValidationInput {
         site: &doc.site,
         building_footprints: &footprints,
-        building_area_double_mm2: max_floor_total_double,
-        total_floor_area_double_mm2: total_floor_area_double,
+        building_area_double_mm2: site_building_area_double,
+        total_floor_area_double_mm2: site_total_floor_area_double,
         max_building_elevation: Some(doc.building.roof.ridge_elevation),
     });
     report.diagnostics.extend(site_report.diagnostics);
-
-    let extended = config.profile != ValidationProfile::CoreGeometryOnly;
 
     // 2. 階ごとの ROOM-* / DIM-* / OPEN-* / (拡張) WALL-*
     for floor in &doc.building.floors {
@@ -127,9 +138,11 @@ pub fn validate_document(doc: &ProjectDocument, config: &ValidationConfig) -> Va
     // 3. 上下階 STRUCT-*
     validate_structure(doc, config, &mut report);
 
-    // 4. 拡張プロファイル: PLAN-*
+    // 4. 拡張プロファイル: PLAN-* / CIRC-* / LAW-*
     if extended {
         validate_plan_quality(doc, config, &mut report);
+        crate::circulation::validate_building_circulation(doc, &mut report);
+        crate::laws::validate_laws_and_balance(doc, &mut report);
     }
 
     report
@@ -611,9 +624,265 @@ fn validate_structure(
         }
     }
 
-    // STRUCT-003: 階段の上下階接続整合（到達階側の吹抜開口による完全被覆と居室床非衝突＋拡張で乗降クリアランス）
+    // STAIR-001: 複数階の階段接続必須（拡張プロファイルのみ）
+    if extended && floors.len() >= 2 {
+        for pair in floors.windows(2) {
+            let f_lo = pair[0];
+            let f_hi = pair[1];
+            let linked = floors.iter().any(|f| {
+                f.stairs.iter().any(|s| {
+                    (s.from_floor == f_lo.id && s.to_floor == f_hi.id)
+                        || (s.from_floor == f_hi.id && s.to_floor == f_lo.id)
+                })
+            });
+            if !linked {
+                report.diagnostics.push(Diagnostic {
+                    rule_id: "STAIR-001".to_string(),
+                    severity: Severity::Error,
+                    floor_id: Some(f_lo.id),
+                    target_ids: vec![f_lo.id.to_string(), f_hi.id.to_string()],
+                    location: None,
+                    message: format!(
+                        "階 '{}' と '{}' を接続する階段が 1 本もありません",
+                        f_lo.name, f_hi.name
+                    ),
+                    expected: Some("at least 1 stair linking adjacent floors".to_string()),
+                    actual: Some("0 stairs".to_string()),
+                });
+            }
+        }
+    }
+
+    // STRUCT-003 / STAIR-002 / STAIR-003: 階段の上下階接続整合・種別整合・法規寸法
     for floor in &floors {
         for stair in &floor.stairs {
+            let geom = compute_stair_geometry(stair);
+            if extended {
+                // STAIR-002: 階段種別 × 向き × コーナー整合
+                let (min_x, min_y, max_x, max_y) = stair_bbox(&stair.footprint);
+                let span_x = max_x - min_x;
+                let span_y = max_y - min_y;
+                let (len_along_entry, span_perp) = match geom.resolved_entry_side {
+                    hap_model::CardinalSide::North | hap_model::CardinalSide::South => {
+                        (span_y, span_x)
+                    }
+                    hap_model::CardinalSide::East | hap_model::CardinalSide::West => {
+                        (span_x, span_y)
+                    }
+                };
+                let mut stair002_issues = Vec::new();
+                match stair.kind {
+                    StairKind::Straight => {
+                        if geom.resolved_exit_side != geom.resolved_entry_side.opposite() {
+                            stair002_issues
+                                .push("直階段の降り口は上がり口の対向方位である必要があります");
+                        }
+                        if len_along_entry < span_perp {
+                            stair002_issues.push("直階段の進行方向長が幅より短くなっています");
+                        }
+                        if !matches!(
+                            stair.corner_style,
+                            StairCornerStyle::FlatLanding | StairCornerStyle::MidLanding
+                        ) {
+                            stair002_issues.push("直階段のコーナー構成は FlatLanding または MidLanding を指定してください");
+                        }
+                    }
+                    StairKind::LShaped => {
+                        if !geom
+                            .resolved_entry_side
+                            .is_perpendicular(geom.resolved_exit_side)
+                        {
+                            stair002_issues
+                                .push("L字階段の降り口は上がり口と直交方位である必要があります");
+                        }
+                        if !matches!(
+                            stair.corner_style,
+                            StairCornerStyle::FlatLanding
+                                | StairCornerStyle::Winder2Per90
+                                | StairCornerStyle::Winder3Per90
+                        ) {
+                            stair002_issues.push("L字階段のコーナー構成は FlatLanding / Winder2Per90 / Winder3Per90 のみ対応しています");
+                        }
+                    }
+                    StairKind::UShaped => {
+                        if geom.resolved_exit_side != geom.resolved_entry_side {
+                            stair002_issues
+                                .push("U字階段の降り口は上がり口と同一方位である必要があります");
+                        }
+                        if span_perp < 1_500 {
+                            stair002_issues.push("U字階段の幅方向スパンが 2×750mm=1500mm 未満です");
+                        }
+                        if !matches!(
+                            stair.corner_style,
+                            StairCornerStyle::FlatLanding
+                                | StairCornerStyle::SplitLanding2
+                                | StairCornerStyle::Winder2Per90
+                                | StairCornerStyle::Winder3Per90
+                        ) {
+                            stair002_issues.push("U字階段に MidLanding は使用できません");
+                        }
+                    }
+                }
+                for msg in stair002_issues {
+                    report.diagnostics.push(Diagnostic {
+                        rule_id: "STAIR-002".to_string(),
+                        severity: Severity::Error,
+                        floor_id: Some(floor.id),
+                        target_ids: vec![stair.id.to_string()],
+                        location: stair.footprint.first().copied(),
+                        message: msg.to_string(),
+                        expected: Some("consistent kind / entry / exit / corner_style".to_string()),
+                        actual: Some(format!(
+                            "kind={:?}, entry={:?}, exit={:?}, corner={:?}",
+                            stair.kind,
+                            geom.resolved_entry_side,
+                            geom.resolved_exit_side,
+                            stair.corner_style
+                        )),
+                    });
+                }
+
+                // STAIR-003: 建築基準法施行令第23条相当寸法＆物理整合
+                if stair.width.0 < 750 {
+                    report.diagnostics.push(Diagnostic {
+                        rule_id: "STAIR-003".to_string(),
+                        severity: Severity::Error,
+                        floor_id: Some(floor.id),
+                        target_ids: vec![stair.id.to_string()],
+                        location: stair.footprint.first().copied(),
+                        message: format!(
+                            "階段有効幅 ({}mm) が法定最小 750mm 未満です",
+                            stair.width.0
+                        ),
+                        expected: Some(">= 750mm".to_string()),
+                        actual: Some(format!("{}mm", stair.width.0)),
+                    });
+                }
+                if stair.riser_height.0 > 230 {
+                    report.diagnostics.push(Diagnostic {
+                        rule_id: "STAIR-003".to_string(),
+                        severity: Severity::Error,
+                        floor_id: Some(floor.id),
+                        target_ids: vec![stair.id.to_string()],
+                        location: stair.footprint.first().copied(),
+                        message: format!(
+                            "階段蹴上 ({}mm) が法定上限 230mm を超過しています",
+                            stair.riser_height.0
+                        ),
+                        expected: Some("<= 230mm".to_string()),
+                        actual: Some(format!("{}mm", stair.riser_height.0)),
+                    });
+                } else if stair.riser_height.0 > 215 {
+                    report.diagnostics.push(Diagnostic {
+                        rule_id: "STAIR-003".to_string(),
+                        severity: Severity::Warning,
+                        floor_id: Some(floor.id),
+                        target_ids: vec![stair.id.to_string()],
+                        location: stair.footprint.first().copied(),
+                        message: format!(
+                            "階段蹴上 ({}mm) が快適推奨 215mm 以下を超えています",
+                            stair.riser_height.0
+                        ),
+                        expected: Some("<= 215mm (recommended)".to_string()),
+                        actual: Some(format!("{}mm", stair.riser_height.0)),
+                    });
+                }
+                if stair.tread_depth.0 < 150 {
+                    report.diagnostics.push(Diagnostic {
+                        rule_id: "STAIR-003".to_string(),
+                        severity: Severity::Error,
+                        floor_id: Some(floor.id),
+                        target_ids: vec![stair.id.to_string()],
+                        location: stair.footprint.first().copied(),
+                        message: format!(
+                            "階段踏面 ({}mm) が法定最小 150mm 未満です",
+                            stair.tread_depth.0
+                        ),
+                        expected: Some(">= 150mm".to_string()),
+                        actual: Some(format!("{}mm", stair.tread_depth.0)),
+                    });
+                } else if stair.tread_depth.0 < 200 {
+                    report.diagnostics.push(Diagnostic {
+                        rule_id: "STAIR-003".to_string(),
+                        severity: Severity::Warning,
+                        floor_id: Some(floor.id),
+                        target_ids: vec![stair.id.to_string()],
+                        location: stair.footprint.first().copied(),
+                        message: format!(
+                            "階段踏面 ({}mm) が快適推奨 200mm 未満です",
+                            stair.tread_depth.0
+                        ),
+                        expected: Some(">= 200mm (recommended)".to_string()),
+                        actual: Some(format!("{}mm", stair.tread_depth.0)),
+                    });
+                }
+                if let Some(min_w) = geom.min_winder_tread_at_300mm {
+                    if min_w < 150 {
+                        report.diagnostics.push(Diagnostic {
+                            rule_id: "STAIR-003".to_string(),
+                            severity: Severity::Error,
+                            floor_id: Some(floor.id),
+                            target_ids: vec![stair.id.to_string()],
+                            location: stair.footprint.first().copied(),
+                            message: format!(
+                                "回り段の有効狭い端から300mm位置の踏面 ({min_w}mm) が法定最小 150mm 未満です"
+                            ),
+                            expected: Some(">= 150mm".to_string()),
+                            actual: Some(format!("{min_w}mm")),
+                        });
+                    } else if min_w < 170 {
+                        report.diagnostics.push(Diagnostic {
+                            rule_id: "STAIR-003".to_string(),
+                            severity: Severity::Warning,
+                            floor_id: Some(floor.id),
+                            target_ids: vec![stair.id.to_string()],
+                            location: stair.footprint.first().copied(),
+                            message: format!(
+                                "回り段の有効狭い端から300mm位置の踏面 ({min_w}mm) は法定基準を満たしますが、安全上 170mm 以上を推奨します"
+                            ),
+                            expected: Some(">= 170mm (recommended)".to_string()),
+                            actual: Some(format!("{min_w}mm")),
+                        });
+                    }
+                }
+                if let Some(from_f) = floor_by_id.get(&stair.from_floor) {
+                    let rise_total = (stair.step_count as i64) * stair.riser_height.0;
+                    let diff = (rise_total - from_f.floor_height.0).abs();
+                    if diff > 30 {
+                        report.diagnostics.push(Diagnostic {
+                            rule_id: "STAIR-003".to_string(),
+                            severity: Severity::Error,
+                            floor_id: Some(floor.id),
+                            target_ids: vec![stair.id.to_string()],
+                            location: stair.footprint.first().copied(),
+                            message: format!(
+                                "階段の総昇降高 ({rise_total}mm) が階高 ({}mm) と {diff}mm 乖離しています（許容 30mm 以内）",
+                                from_f.floor_height.0
+                            ),
+                            expected: Some(format!("{}mm ± 30mm", from_f.floor_height.0)),
+                            actual: Some(format!("{rise_total}mm")),
+                        });
+                    }
+                }
+                if geom.straight_tread_count > 0 {
+                    let avg_tread = geom.straight_run_mm / (geom.straight_tread_count as i64);
+                    if avg_tread < 150 {
+                        report.diagnostics.push(Diagnostic {
+                            rule_id: "STAIR-003".to_string(),
+                            severity: Severity::Error,
+                            floor_id: Some(floor.id),
+                            target_ids: vec![stair.id.to_string()],
+                            location: stair.footprint.first().copied(),
+                            message: format!(
+                                "直線踏面平均長 ({avg_tread}mm) が法定最小 150mm 未満です（延長不足または段数過多）"
+                            ),
+                            expected: Some(">= 150mm".to_string()),
+                            actual: Some(format!("{avg_tread}mm")),
+                        });
+                    }
+                }
+            }
+
             let Some(from_f) = floor_by_id.get(&stair.from_floor) else {
                 report.diagnostics.push(Diagnostic {
                     rule_id: "STRUCT-003".to_string(),
@@ -685,33 +954,46 @@ fn validate_structure(
             }
 
             if extended {
-                if !has_stair_clearance(from_f, &stair.footprint) {
+                let has_explicit_sides = stair.entry_side.is_some() || stair.exit_side.is_some();
+                let entry_ok = if has_explicit_sides {
+                    has_stair_edge_clearance(from_f, &stair.footprint, geom.entry_opening_edge)
+                } else {
+                    has_stair_edge_clearance(from_f, &stair.footprint, geom.entry_opening_edge)
+                        || has_any_stair_edge_clearance(from_f, &stair.footprint)
+                };
+                if !entry_ok {
                     report.diagnostics.push(Diagnostic {
                         rule_id: "STRUCT-003".to_string(),
                         severity: Severity::Error,
                         floor_id: Some(from_f.id),
                         target_ids: vec![stair.id.to_string()],
-                        location: stair.footprint.first().copied(),
+                        location: Some(geom.entry_opening_edge.start),
                         message: format!(
-                            "階段の下階 '{}' 上がり口が幅 750mm 以上開放され通行可能部屋に接していません",
+                            "階段の下階 '{}' 指定上がり口が幅 750mm 以上開放され通行可能部屋に接していません",
                             from_f.name
                         ),
-                        expected: Some(">= 750mm clear access to hallway/living/entrance".to_string()),
+                        expected: Some(">= 750mm clear access at entry_opening_edge".to_string()),
                         actual: Some("blocked stair entry".to_string()),
                     });
                 }
-                if !has_stair_clearance(to_f, &stair.footprint) {
+                let exit_ok = if has_explicit_sides {
+                    has_stair_edge_clearance(to_f, &stair.footprint, geom.exit_opening_edge)
+                } else {
+                    has_stair_edge_clearance(to_f, &stair.footprint, geom.exit_opening_edge)
+                        || has_any_stair_edge_clearance(to_f, &stair.footprint)
+                };
+                if !exit_ok {
                     report.diagnostics.push(Diagnostic {
                         rule_id: "STRUCT-003".to_string(),
                         severity: Severity::Error,
                         floor_id: Some(to_f.id),
                         target_ids: vec![stair.id.to_string()],
-                        location: stair.footprint.first().copied(),
+                        location: Some(geom.exit_opening_edge.start),
                         message: format!(
-                            "階段の到達階 '{}' 上がり切り口が幅 750mm 以上開放され通行可能部屋に接していません",
+                            "階段の到達階 '{}' 指定上がり切り口が幅 750mm 以上開放され通行可能部屋に接していません",
                             to_f.name
                         ),
-                        expected: Some(">= 750mm clear access to hallway/living/entrance".to_string()),
+                        expected: Some(">= 750mm clear access at exit_opening_edge".to_string()),
                         actual: Some("blocked stair exit".to_string()),
                     });
                 }
@@ -891,114 +1173,210 @@ fn segment_polygon_covered_intervals(
     covered
 }
 
-fn has_stair_clearance(floor: &Floor, footprint: &[Point2]) -> bool {
-    if !is_valid_simple_polygon(footprint) {
-        return false;
+fn stair_bbox(footprint: &[Point2]) -> (i64, i64, i64, i64) {
+    let mut min_x = i64::MAX;
+    let mut max_x = i64::MIN;
+    let mut min_y = i64::MAX;
+    let mut max_y = i64::MIN;
+    for p in footprint {
+        min_x = min_x.min(p.x.0);
+        max_x = max_x.max(p.x.0);
+        min_y = min_y.min(p.y.0);
+        max_y = max_y.max(p.y.0);
     }
-    for i in 0..footprint.len() {
-        let e0 = footprint[i];
-        let e1 = footprint[(i + 1) % footprint.len()];
-        let edge_len = segment_length_mm(e0, e1);
-        if edge_len < 750.0 - 1e-3 {
+    if min_x == i64::MAX {
+        (0, 0, 0, 0)
+    } else {
+        (min_x, min_y, max_x, max_y)
+    }
+}
+
+fn has_any_stair_edge_clearance(floor: &Floor, footprint: &[Point2]) -> bool {
+    let n = footprint.len();
+    for i in 0..n {
+        let edge = Segment2 {
+            start: footprint[i],
+            end: footprint[(i + 1) % n],
+        };
+        if has_stair_edge_clearance(floor, footprint, edge) {
+            return true;
+        }
+    }
+    false
+}
+
+struct StairEdgeOpenIntervals {
+    sx: f64,
+    sy: f64,
+    ux: f64,
+    uy: f64,
+    open_ivs: Vec<(f64, f64)>,
+}
+
+fn stair_edge_open_intervals(
+    floor: &Floor,
+    footprint: &[Point2],
+    edge: Segment2,
+) -> Option<StairEdgeOpenIntervals> {
+    if !is_valid_simple_polygon(footprint) {
+        return None;
+    }
+    let e0 = edge.start;
+    let e1 = edge.end;
+    let edge_len = segment_length_mm(e0, e1);
+    if edge_len < 750.0 - 1e-3 {
+        return None;
+    }
+    let ux = (e1.x.0 - e0.x.0) as f64 / edge_len;
+    let uy = (e1.y.0 - e0.y.0) as f64 / edge_len;
+    let mx = 0.5 * (e0.x.0 + e1.x.0) as f64;
+    let my = 0.5 * (e0.y.0 + e1.y.0) as f64;
+    let (nx, ny) = [(-uy, ux), (uy, -ux)]
+        .into_iter()
+        .find(|&(cx, cy)| {
+            let probe = Point2::new(
+                (mx + cx * 100.0).round() as i64,
+                (my + cy * 100.0).round() as i64,
+            );
+            !point_in_polygon_inclusive(probe, footprint)
+        })
+        .unwrap_or((0.0, 0.0));
+    if nx == 0.0 && ny == 0.0 {
+        return None;
+    }
+
+    let mut blocked: Vec<(f64, f64)> = Vec::new();
+    for wall in &floor.walls {
+        let Some((w_lo, w_hi)) = project_interval_on_edge(e0, e1, wall.start, wall.end) else {
+            continue;
+        };
+        if w_hi <= w_lo + 1e-3 {
             continue;
         }
-        let ux = (e1.x.0 - e0.x.0) as f64 / edge_len;
-        let uy = (e1.y.0 - e0.y.0) as f64 / edge_len;
-        let mx = 0.5 * (e0.x.0 + e1.x.0) as f64;
-        let my = 0.5 * (e0.y.0 + e1.y.0) as f64;
-        let (nx, ny) = [(-uy, ux), (uy, -ux)]
-            .into_iter()
-            .find(|&(cx, cy)| {
-                let probe = Point2::new(
-                    (mx + cx * 10.0).round() as i64,
-                    (my + cy * 10.0).round() as i64,
-                );
-                !point_in_polygon_inclusive(probe, footprint)
-            })
-            .unwrap_or((0.0, 0.0));
-        if nx == 0.0 && ny == 0.0 {
-            continue;
-        }
-
-        // 壁による閉塞区間を収集し、ドア開口は開放区間として差し引く
-        let mut blocked: Vec<(f64, f64)> = Vec::new();
-        for wall in &floor.walls {
-            let Some((w_lo, w_hi)) = project_interval_on_edge(e0, e1, wall.start, wall.end) else {
-                continue;
-            };
-            if w_hi <= w_lo + 1e-3 {
-                continue;
-            }
-            let mut door_cuts = Vec::new();
-            let w_len = segment_length_mm(wall.start, wall.end);
-            if w_len > 1.0 {
-                let wux = (wall.end.x.0 - wall.start.x.0) as f64 / w_len;
-                let wuy = (wall.end.y.0 - wall.start.y.0) as f64 / w_len;
-                for op in &floor.openings {
-                    if op.wall_id != wall.id
-                        || !matches!(
-                            op.kind,
-                            OpeningKind::HingedDoor
-                                | OpeningKind::SlidingDoor
-                                | OpeningKind::DoubleDoor
-                        )
-                    {
-                        continue;
-                    }
-                    let t0 = op.offset_from_start.0 as f64;
-                    let t1 = (op.offset_from_start.0 + op.width.0) as f64;
-                    let o_start = Point2::new(
-                        (wall.start.x.0 as f64 + wux * t0).round() as i64,
-                        (wall.start.y.0 as f64 + wuy * t0).round() as i64,
-                    );
-                    let o_end = Point2::new(
-                        (wall.start.x.0 as f64 + wux * t1).round() as i64,
-                        (wall.start.y.0 as f64 + wuy * t1).round() as i64,
-                    );
-                    if opening_overlaps_edge(wall, op, e0, e1, 1.0)
-                        && let Some(d_iv) = project_interval_on_edge(e0, e1, o_start, o_end)
-                    {
-                        door_cuts.push(d_iv);
-                    }
-                }
-            }
-            blocked.extend(subtract_intervals((w_lo, w_hi), &door_cuts));
-        }
-
-        let open_ivs = subtract_intervals((0.0, edge_len), &merge_intervals(blocked));
-        let sx = e0.x.0 as f64 + nx * 10.0;
-        let sy = e0.y.0 as f64 + ny * 10.0;
-        for (lo, hi) in open_ivs {
-            if hi - lo < 750.0 - 1e-3 {
-                continue;
-            }
-            let mut passable_covered = Vec::new();
-            for room in &floor.rooms {
-                if room.is_void
+        let mut door_cuts = Vec::new();
+        let w_len = segment_length_mm(wall.start, wall.end);
+        if w_len > 1.0 {
+            let wux = (wall.end.x.0 - wall.start.x.0) as f64 / w_len;
+            let wuy = (wall.end.y.0 - wall.start.y.0) as f64 / w_len;
+            for op in &floor.openings {
+                if op.wall_id != wall.id
                     || !matches!(
-                        room.kind,
-                        RoomKind::Hallway | RoomKind::Living | RoomKind::Entrance | RoomKind::Other
+                        op.kind,
+                        OpeningKind::HingedDoor
+                            | OpeningKind::SlidingDoor
+                            | OpeningKind::DoubleDoor
                     )
-                    || !is_valid_simple_polygon(&room.polygon)
                 {
                     continue;
                 }
-                passable_covered.extend(segment_polygon_covered_intervals(
-                    sx,
-                    sy,
-                    ux,
-                    uy,
-                    lo,
-                    hi,
-                    &room.polygon,
-                ));
+                let t0 = op.offset_from_start.0 as f64;
+                let t1 = (op.offset_from_start.0 + op.width.0) as f64;
+                let o_start = Point2::new(
+                    (wall.start.x.0 as f64 + wux * t0).round() as i64,
+                    (wall.start.y.0 as f64 + wuy * t0).round() as i64,
+                );
+                let o_end = Point2::new(
+                    (wall.start.x.0 as f64 + wux * t1).round() as i64,
+                    (wall.start.y.0 as f64 + wuy * t1).round() as i64,
+                );
+                if opening_overlaps_edge(wall, op, e0, e1, 1.0)
+                    && let Some(d_iv) = project_interval_on_edge(e0, e1, o_start, o_end)
+                {
+                    door_cuts.push(d_iv);
+                }
             }
-            if merge_intervals(passable_covered)
-                .iter()
-                .any(|(clo, chi)| chi - clo >= 750.0 - 1e-3)
+        }
+        blocked.extend(subtract_intervals((w_lo, w_hi), &door_cuts));
+    }
+
+    let open_ivs = subtract_intervals((0.0, edge_len), &merge_intervals(blocked));
+    let sx = e0.x.0 as f64 + nx * 100.0;
+    let sy = e0.y.0 as f64 + ny * 100.0;
+    Some(StairEdgeOpenIntervals {
+        sx,
+        sy,
+        ux,
+        uy,
+        open_ivs,
+    })
+}
+
+/// 階段の指定乗降辺 `edge` が壁閉塞（ドア除く）なしで幅 750mm 以上 `room` へ開放接続しているか判定する。
+pub(crate) fn stair_edge_open_for_room(
+    floor: &Floor,
+    footprint: &[Point2],
+    edge: Segment2,
+    room: &hap_model::Room,
+) -> bool {
+    if room.is_void || !is_valid_simple_polygon(&room.polygon) {
+        return false;
+    }
+    let Some(StairEdgeOpenIntervals {
+        sx,
+        sy,
+        ux,
+        uy,
+        open_ivs,
+    }) = stair_edge_open_intervals(floor, footprint, edge)
+    else {
+        return false;
+    };
+    for (lo, hi) in open_ivs {
+        if hi - lo < 750.0 - 1e-3 {
+            continue;
+        }
+        let covered = segment_polygon_covered_intervals(sx, sy, ux, uy, lo, hi, &room.polygon);
+        if merge_intervals(covered)
+            .iter()
+            .any(|(clo, chi)| chi - clo >= 750.0 - 1e-3)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_stair_edge_clearance(floor: &Floor, footprint: &[Point2], edge: Segment2) -> bool {
+    let Some(StairEdgeOpenIntervals {
+        sx,
+        sy,
+        ux,
+        uy,
+        open_ivs,
+    }) = stair_edge_open_intervals(floor, footprint, edge)
+    else {
+        return false;
+    };
+    for (lo, hi) in open_ivs {
+        if hi - lo < 750.0 - 1e-3 {
+            continue;
+        }
+        let mut passable_covered = Vec::new();
+        for room in &floor.rooms {
+            if room.is_void
+                || !matches!(
+                    room.kind,
+                    RoomKind::Hallway | RoomKind::Living | RoomKind::Entrance | RoomKind::Other
+                )
+                || !is_valid_simple_polygon(&room.polygon)
             {
-                return true;
+                continue;
             }
+            passable_covered.extend(segment_polygon_covered_intervals(
+                sx,
+                sy,
+                ux,
+                uy,
+                lo,
+                hi,
+                &room.polygon,
+            ));
+        }
+        if merge_intervals(passable_covered)
+            .iter()
+            .any(|(clo, chi)| chi - clo >= 750.0 - 1e-3)
+        {
+            return true;
         }
     }
     false

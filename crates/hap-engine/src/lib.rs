@@ -1,9 +1,10 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use hap_model::{
-    Column, ColumnId, ConstructionMethod, CoreError, DesignBrief, Floor, FloorId, LockTarget, Mm,
-    ModuleGrid, Opening, OpeningId, PluginId, Point2, ProjectDocument, Roof, Room, RoomId, Site,
-    Stair, StairId, Wall, WallId, point_on_polygon_boundary, wall_touches_room_boundary,
+    CirculationPreferences, Column, ColumnId, ConstructionMethod, CoreError, DesignBrief, Fixture,
+    FixtureId, Floor, FloorId, LockSet, LockTarget, Mm, ModuleGrid, Opening, OpeningId, PluginId,
+    Point2, ProjectDocument, Roof, Room, RoomId, RoomKind, Site, Stair, StairId, Wall, WallId,
+    point_on_polygon_boundary, wall_touches_room_boundary,
 };
 use hap_validator::{
     FloorPlanMetrics, Severity, ValidationConfig, ValidationProfile, ValidationReport,
@@ -131,12 +132,27 @@ pub enum PatchOp {
         floor_id: FloorId,
         stair_id: StairId,
     },
+    AddFixture {
+        floor_id: FloorId,
+        fixture: Fixture,
+    },
+    UpdateFixture {
+        floor_id: FloorId,
+        fixture: Fixture,
+    },
+    RemoveFixture {
+        floor_id: FloorId,
+        fixture_id: FixtureId,
+    },
     SetLock {
         target: LockTarget,
         locked: bool,
     },
     UpdateDesignBrief {
         brief: Option<DesignBrief>,
+    },
+    UpdateCirculationPreferences {
+        preferences: CirculationPreferences,
     },
 }
 
@@ -271,6 +287,14 @@ impl PatchEngine {
         self.document.plugin_extensions.insert(plugin_id, payload);
     }
 
+    /// 承認済み Blueprint スナップショットを Undo/Redo 履歴を壊さず保存する（Slice B-2）。
+    pub fn set_last_compiled_blueprint(
+        &mut self,
+        snapshot: Option<hap_model::StoredBlueprintSnapshot>,
+    ) {
+        self.document.last_compiled_blueprint = snapshot;
+    }
+
     /// パッチを事前にステージング検証する（モデル状態は一切変更しない）。
     pub fn dry_run(&self, batch: &PatchBatch) -> Result<ValidationReport, EngineError> {
         self.dry_run_with_profile(batch, self.validation_config.profile)
@@ -305,15 +329,17 @@ impl PatchEngine {
         check_reference_integrity(&staged)?;
 
         let report = self.validate_with_profile(&staged, batch.source, profile);
-        let is_brief_only = batch
-            .operations
-            .iter()
-            .all(|op| matches!(op, PatchOp::UpdateDesignBrief { .. }));
+        let is_meta_only = batch.operations.iter().all(|op| {
+            matches!(
+                op,
+                PatchOp::UpdateDesignBrief { .. } | PatchOp::UpdateCirculationPreferences { .. }
+            )
+        });
         let mode = match batch.source {
             ChangeSource::AiProposal => ValidationMode::Strict,
             ChangeSource::Human => self.human_validation_mode,
         };
-        if !is_brief_only && mode == ValidationMode::Strict && report.has_errors() {
+        if !is_meta_only && mode == ValidationMode::Strict && report.has_errors() {
             return Err(EngineError::ValidationFailed(report));
         }
 
@@ -357,15 +383,17 @@ impl PatchEngine {
         check_reference_integrity(&staged)?;
 
         let report = self.validate_with_profile(&staged, batch.source, profile);
-        let is_brief_only = batch
-            .operations
-            .iter()
-            .all(|op| matches!(op, PatchOp::UpdateDesignBrief { .. }));
+        let is_meta_only = batch.operations.iter().all(|op| {
+            matches!(
+                op,
+                PatchOp::UpdateDesignBrief { .. } | PatchOp::UpdateCirculationPreferences { .. }
+            )
+        });
         let mode = match batch.source {
             ChangeSource::AiProposal => ValidationMode::Strict,
             ChangeSource::Human => self.human_validation_mode,
         };
-        if !is_brief_only && mode == ValidationMode::Strict && report.has_errors() {
+        if !is_meta_only && mode == ValidationMode::Strict && report.has_errors() {
             return Err(EngineError::ValidationFailed(report));
         }
 
@@ -409,12 +437,51 @@ impl PatchEngine {
             };
             let before = analyze_plan_metrics(&self.document, &full_cfg);
             let after = analyze_plan_metrics(staged, &full_cfg);
+            let before_report = validate_document(&self.document, &full_cfg);
             let mut report = validate_document(staged, &full_cfg);
+            let mut before_rule_counts: std::collections::BTreeMap<
+                (String, Option<FloorId>),
+                usize,
+            > = std::collections::BTreeMap::new();
+            for d in &before_report.diagnostics {
+                if d.severity == Severity::Error
+                    && (d.rule_id.starts_with("STAIR-") || d.rule_id.starts_with("CIRC-"))
+                {
+                    *before_rule_counts
+                        .entry((d.rule_id.clone(), d.floor_id))
+                        .or_insert(0) += 1;
+                }
+            }
+            let mut after_rule_counts: std::collections::BTreeMap<
+                (String, Option<FloorId>),
+                usize,
+            > = std::collections::BTreeMap::new();
+            for d in &report.diagnostics {
+                if d.severity == Severity::Error
+                    && (d.rule_id.starts_with("STAIR-") || d.rule_id.starts_with("CIRC-"))
+                {
+                    *after_rule_counts
+                        .entry((d.rule_id.clone(), d.floor_id))
+                        .or_insert(0) += 1;
+                }
+            }
             let eff_cfg = effective_config_for_brief(staged, &full_cfg);
             let max_hallway_x100 = eff_cfg.max_hallway_ratio_percent as u32 * 100;
 
             for diag in &mut report.diagnostics {
-                if diag.severity != Severity::Error || !diag.rule_id.starts_with("PLAN-") {
+                if diag.severity != Severity::Error {
+                    continue;
+                }
+                if diag.rule_id.starts_with("STAIR-") || diag.rule_id.starts_with("CIRC-") {
+                    let key = (diag.rule_id.clone(), diag.floor_id);
+                    let b_cnt = before_rule_counts.get(&key).copied().unwrap_or(0);
+                    let a_cnt = after_rule_counts.get(&key).copied().unwrap_or(0);
+                    if a_cnt <= b_cnt {
+                        diag.severity = Severity::Warning;
+                    }
+                    continue;
+                }
+                if !diag.rule_id.starts_with("PLAN-") {
                     continue;
                 }
                 let Some(fid) = diag.floor_id else {
@@ -572,6 +639,13 @@ impl PatchEngine {
                                 && locks.is_effectively_locked(doc, &LockTarget::Stair(s.id))
                             {
                                 violations.push(s.id.to_string());
+                            }
+                        }
+                    }
+                    if let Some(floor) = doc.building.floors.iter().find(|f| f.id == *floor_id) {
+                        for fx in &floor.fixtures {
+                            if locks.is_effectively_locked(doc, &LockTarget::Fixture(fx.id)) {
+                                violations.push(fx.id.to_string());
                             }
                         }
                     }
@@ -737,23 +811,76 @@ impl PatchEngine {
                     }
                 }
                 PatchOp::UpdateStair { floor_id, stair } => {
+                    let old_stair = doc
+                        .building
+                        .floors
+                        .iter()
+                        .find(|f| f.id == *floor_id)
+                        .and_then(|f| f.stairs.iter().find(|s| s.id == stair.id));
+                    let old_blocked = old_stair.is_some_and(|os| {
+                        locks.is_effectively_locked(doc, &LockTarget::Floor(os.to_floor))
+                            || has_locked_matching_void(doc, locks, os.to_floor, &os.footprint)
+                    });
                     if locks.is_effectively_locked(doc, &LockTarget::Floor(*floor_id))
                         || locks.is_effectively_locked(doc, &LockTarget::Stair(stair.id))
                         || locks.is_effectively_locked(doc, &LockTarget::Floor(stair.from_floor))
                         || locks.is_effectively_locked(doc, &LockTarget::Floor(stair.to_floor))
+                        || old_blocked
+                        || has_locked_matching_void(doc, locks, stair.to_floor, &stair.footprint)
                     {
                         violations.push(stair.id.to_string());
                     }
                 }
                 PatchOp::RemoveStair { floor_id, stair_id } => {
+                    let old_stair = doc
+                        .building
+                        .floors
+                        .iter()
+                        .find(|f| f.id == *floor_id)
+                        .and_then(|f| f.stairs.iter().find(|s| s.id == *stair_id));
+                    let old_void_locked = old_stair.is_some_and(|os| {
+                        has_locked_matching_void(doc, locks, os.to_floor, &os.footprint)
+                    });
                     if locks.is_effectively_locked(doc, &LockTarget::Floor(*floor_id))
                         || locks.is_effectively_locked(doc, &LockTarget::Stair(*stair_id))
+                        || old_void_locked
                     {
                         violations.push(stair_id.to_string());
                     }
                 }
-                PatchOp::UpdateDesignBrief { .. } => {
-                    // DesignBrief は部材ロック（LockSet）対象外（AI変更は承認制のみで保護）。
+                PatchOp::AddFixture { floor_id, fixture } => {
+                    if locks.is_effectively_locked(doc, &LockTarget::Floor(*floor_id))
+                        || locks.is_effectively_locked(doc, &LockTarget::Fixture(fixture.id))
+                        || fixture.room_id.is_some_and(|rid| {
+                            locks.is_effectively_locked(doc, &LockTarget::Room(rid))
+                        })
+                    {
+                        violations.push(fixture.id.to_string());
+                    }
+                }
+                PatchOp::UpdateFixture { floor_id, fixture } => {
+                    if locks.is_effectively_locked(doc, &LockTarget::Floor(*floor_id))
+                        || locks.is_effectively_locked(doc, &LockTarget::Fixture(fixture.id))
+                        || fixture.room_id.is_some_and(|rid| {
+                            locks.is_effectively_locked(doc, &LockTarget::Room(rid))
+                        })
+                    {
+                        violations.push(fixture.id.to_string());
+                    }
+                }
+                PatchOp::RemoveFixture {
+                    floor_id,
+                    fixture_id,
+                } => {
+                    if locks.is_effectively_locked(doc, &LockTarget::Floor(*floor_id))
+                        || locks.is_effectively_locked(doc, &LockTarget::Fixture(*fixture_id))
+                    {
+                        violations.push(fixture_id.to_string());
+                    }
+                }
+                PatchOp::UpdateDesignBrief { .. }
+                | PatchOp::UpdateCirculationPreferences { .. } => {
+                    // DesignBrief / CirculationPreferences は部材ロック（LockSet）対象外（AI変更は承認制のみで保護）。
                 }
             }
         }
@@ -847,6 +974,9 @@ fn apply_single_op(doc: &mut ProjectDocument, op: &PatchOp) -> Result<(), Engine
             }
             for s in &removed.stairs {
                 doc.locks.locked_stairs.remove(&s.id);
+            }
+            for fx in &removed.fixtures {
+                doc.locks.locked_fixtures.remove(&fx.id);
             }
         }
         PatchOp::AddRoom { floor_id, room } => {
@@ -1014,14 +1144,89 @@ fn apply_single_op(doc: &mut ProjectDocument, op: &PatchOp) -> Result<(), Engine
             }
             doc.locks.locked_stairs.remove(stair_id);
         }
+        PatchOp::AddFixture { floor_id, fixture } => {
+            if doc
+                .building
+                .floors
+                .iter()
+                .any(|f| f.fixtures.iter().any(|fx| fx.id == fixture.id))
+            {
+                return Err(EngineError::DuplicateEntityId(format!(
+                    "fixture {}",
+                    fixture.id
+                )));
+            }
+            let floor = find_floor_mut(doc, *floor_id)?;
+            floor.fixtures.push(fixture.clone());
+        }
+        PatchOp::UpdateFixture { floor_id, fixture } => {
+            let floor = find_floor_mut(doc, *floor_id)?;
+            let target = floor
+                .fixtures
+                .iter_mut()
+                .find(|fx| fx.id == fixture.id)
+                .ok_or_else(|| EngineError::EntityNotFound(format!("fixture {}", fixture.id)))?;
+            *target = fixture.clone();
+        }
+        PatchOp::RemoveFixture {
+            floor_id,
+            fixture_id,
+        } => {
+            let floor = find_floor_mut(doc, *floor_id)?;
+            let before = floor.fixtures.len();
+            floor.fixtures.retain(|fx| fx.id != *fixture_id);
+            if floor.fixtures.len() == before {
+                return Err(EngineError::EntityNotFound(format!("fixture {fixture_id}")));
+            }
+            doc.locks.locked_fixtures.remove(fixture_id);
+        }
         PatchOp::SetLock { target, locked } => {
             doc.locks.set_locked(target, *locked);
         }
         PatchOp::UpdateDesignBrief { brief } => {
             doc.design_brief = brief.clone();
         }
+        PatchOp::UpdateCirculationPreferences { preferences } => {
+            doc.circulation_preferences = preferences.clone();
+        }
     }
     Ok(())
+}
+
+fn polygon_bbox(poly: &[Point2]) -> Option<(i64, i64, i64, i64)> {
+    if poly.is_empty() {
+        return None;
+    }
+    let mut min_x = i64::MAX;
+    let mut min_y = i64::MAX;
+    let mut max_x = i64::MIN;
+    let mut max_y = i64::MIN;
+    for p in poly {
+        min_x = min_x.min(p.x.0);
+        min_y = min_y.min(p.y.0);
+        max_x = max_x.max(p.x.0);
+        max_y = max_y.max(p.y.0);
+    }
+    Some((min_x, min_y, max_x, max_y))
+}
+
+fn has_locked_matching_void(
+    doc: &ProjectDocument,
+    locks: &LockSet,
+    to_floor: FloorId,
+    footprint: &[Point2],
+) -> bool {
+    let Some(target_bbox) = polygon_bbox(footprint) else {
+        return false;
+    };
+    let Some(floor) = doc.building.floors.iter().find(|f| f.id == to_floor) else {
+        return false;
+    };
+    floor.rooms.iter().any(|r| {
+        (r.is_void || r.kind == RoomKind::Void)
+            && polygon_bbox(&r.polygon) == Some(target_bbox)
+            && locks.is_effectively_locked(doc, &LockTarget::Room(r.id))
+    })
 }
 
 fn check_reference_integrity(doc: &ProjectDocument) -> Result<(), EngineError> {

@@ -6,8 +6,8 @@ use crate::{
     Building, Column, ColumnId, ColumnKind, ConstructionMethod, EstimateGrade, EstimateProfile,
     Floor, FloorId, LockSet, Mm, ModuleGrid, Opening, OpeningId, OpeningKind, Point2,
     ProjectDocument, ProjectId, ProjectMetadata, RoadEdge, Roof, RoofKind, Room, RoomId, RoomKind,
-    SCHEMA_VERSION, Site, SiteRegulations, Stair, StairId, StairKind, SwingDirection, SwingSide,
-    Wall, WallId, WallRole,
+    SCHEMA_VERSION, Site, SiteRegulations, Stair, StairCornerStyle, StairId, StairKind,
+    StairTurnDirection, SwingDirection, SwingSide, Wall, WallId, WallRole,
 };
 
 fn rect(x0: i64, y0: i64, x1: i64, y1: i64) -> Vec<Point2> {
@@ -68,6 +68,8 @@ pub fn empty_project(name: &str, grid: ModuleGrid) -> ProjectDocument {
         ai_chat_history: Vec::new(),
         ai_sessions: Vec::new(),
         design_brief: None,
+        circulation_preferences: Default::default(),
+        last_compiled_blueprint: None,
     }
 }
 
@@ -276,7 +278,12 @@ pub fn sample_two_story_house() -> ProjectDocument {
             tread_depth: Mm(210),
             from_floor: f1_id,
             to_floor: f2_id,
+            entry_side: None,
+            exit_side: None,
+            turn_direction: StairTurnDirection::default(),
+            corner_style: StairCornerStyle::default(),
         }],
+        fixtures: Vec::new(),
     };
 
     let f2 = Floor {
@@ -432,6 +439,7 @@ pub fn sample_two_story_house() -> ProjectDocument {
             swing_direction: SwingDirection::None,
         }],
         stairs: vec![],
+        fixtures: Vec::new(),
     };
 
     ProjectDocument {
@@ -481,6 +489,8 @@ pub fn sample_two_story_house() -> ProjectDocument {
         ai_chat_history: Vec::new(),
         ai_sessions: Vec::new(),
         design_brief: None,
+        circulation_preferences: Default::default(),
+        last_compiled_blueprint: None,
     }
 }
 
@@ -499,6 +509,7 @@ pub fn starter_project(name: &str, grid: ModuleGrid) -> ProjectDocument {
         columns: Vec::new(),
         openings: Vec::new(),
         stairs: Vec::new(),
+        fixtures: Vec::new(),
     });
     doc
 }

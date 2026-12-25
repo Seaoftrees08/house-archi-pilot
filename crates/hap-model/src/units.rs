@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 pub const SQM_PER_TSUBO: f64 = 400.0 / 121.0;
 
 /// 長さ・座標の基本単位（ミリメートル、符号付き 64bit 整数）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(transparent)]
 pub struct Mm(pub i64);
 

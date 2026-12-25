@@ -95,6 +95,7 @@ fn make_doc_with_hallway_and_storage() -> hap_model::ProjectDocument {
         columns: vec![],
         openings: vec![],
         stairs: vec![],
+        fixtures: Vec::new(),
     };
     doc.building.floors.push(floor);
     doc
@@ -202,6 +203,7 @@ fn t21_02_zoning_acoustics_priority_doubles_noise_penalty() {
         columns: vec![],
         openings: vec![],
         stairs: vec![],
+        fixtures: Vec::new(),
     });
 
     let rep_base = validate_document(&doc, &cfg);
@@ -260,6 +262,7 @@ fn review_fix_support_tolerance_kitchen_storage_and_weighted_total() {
         columns: vec![],
         openings: vec![],
         stairs: vec![],
+        fixtures: Vec::new(),
     });
     // 2F外壁を 1F から 10mm ずらす
     doc.building.floors.push(Floor {
@@ -283,6 +286,7 @@ fn review_fix_support_tolerance_kitchen_storage_and_weighted_total() {
         columns: vec![],
         openings: vec![],
         stairs: vec![],
+        fixtures: Vec::new(),
     });
 
     // 許容誤差 0mm -> 0%, 許容誤差 20mm -> 100%

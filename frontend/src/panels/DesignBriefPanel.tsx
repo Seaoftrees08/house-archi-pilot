@@ -2,11 +2,70 @@ import { useEffect, useState } from "react";
 import {
   ALL_DESIGN_PRINCIPLE_AXES,
   DESIGN_PRINCIPLE_LABELS,
+  type CirculationGoalPriority,
+  type CirculationPreferences,
+  type CirculationTemplateId,
   type DesignBrief,
   type DesignPrincipleAxis,
   type PatchBatch,
   type ViewModel,
 } from "../api/types";
+
+const CIRCULATION_TEMPLATES: {
+  id: CirculationTemplateId;
+  label: string;
+  defaultHops: number;
+  rationale: string;
+}[] = [
+  {
+    id: "return_handwash",
+    label: "帰宅ただいま手洗い",
+    defaultHops: 1,
+    rationale: "玄関から洗面所へ直行できる動線",
+  },
+  {
+    id: "toilet_to_washroom",
+    label: "トイレ→洗面所",
+    defaultHops: 1,
+    rationale: "トイレ後にすぐ手洗いできる動線",
+  },
+  {
+    id: "grocery_to_pantry",
+    label: "買物搬入→パントリー/キッチン",
+    defaultHops: 1,
+    rationale: "玄関・勝手口から収納/キッチンへ短距離搬入",
+  },
+  {
+    id: "laundry_flow",
+    label: "洗濯完結動線",
+    defaultHops: 1,
+    rationale: "洗面脱衣から物干し/収納へ短距離移動",
+  },
+  {
+    id: "guest_separation",
+    label: "来客分離",
+    defaultHops: 2,
+    rationale: "玄関からLDK・トイレへ寝室を経由しない",
+  },
+  {
+    id: "one_floor_aging",
+    label: "老後1F完結",
+    defaultHops: 2,
+    rationale: "1F主寝室から水回り・LDKへ1F内で完結",
+  },
+];
+
+function effectiveCirculation(
+  prefs: CirculationPreferences | undefined,
+): CirculationPreferences {
+  return (
+    prefs ?? {
+      allow_separate_bath_and_washroom: false,
+      strict_toilet_isolation: false,
+      lifestyle_goals: [],
+    }
+  );
+}
 
 interface DesignBriefPanelProps {
   viewModel: ViewModel;
@@ -89,7 +148,24 @@ export function DesignBriefPanel({
   onApplyHumanPatch,
 }: DesignBriefPanelProps) {
   const brief = effectiveBrief(viewModel.design_brief);
+  const circ = effectiveCirculation(
+    viewModel.properties.circulation_preferences,
+  );
   const score = viewModel.quality_score ?? null;
+
+  const commitCirculation = (
+    next: CirculationPreferences,
+    description: string,
+  ) => {
+    onApplyHumanPatch({
+      idempotency_key: crypto.randomUUID(),
+      source: "human",
+      description,
+      operations: [
+        { op: "update_circulation_preferences", preferences: next },
+      ],
+    });
+  };
 
   const [mustInput, setMustInput] = useState("");
   const [avoidInput, setAvoidInput] = useState("");
@@ -353,6 +429,125 @@ export function DesignBriefPanel({
         >
           要約を反映
         </button>
+      </div>
+
+      <div className="brief-section" data-testid="circulation-preferences-section">
+        <div className="brief-section-title">動線方針</div>
+        <label className="brief-checkbox-row">
+          <input
+            type="checkbox"
+            checked={circ.allow_separate_bath_and_washroom}
+            onChange={(e) =>
+              commitCirculation(
+                {
+                  ...circ,
+                  allow_separate_bath_and_washroom: e.target.checked,
+                },
+                "浴室と洗面の分離許容を変更",
+              )
+            }
+          />
+          <span>浴室と洗面脱衣の分離を許容（CIRC-002 抑止）</span>
+        </label>
+        <label className="brief-checkbox-row">
+          <input
+            type="checkbox"
+            checked={circ.strict_toilet_isolation}
+            onChange={(e) =>
+              commitCirculation(
+                { ...circ, strict_toilet_isolation: e.target.checked },
+                "トイレ分離の厳格モードを変更",
+              )
+            }
+          />
+          <span>トイレの LDK 直結・寝室経由をエラー扱い（CIRC-004 厳格化）</span>
+        </label>
+
+        <div className="brief-section-title" style={{ marginTop: 8 }}>
+          生活動線シナリオ ({circ.lifestyle_goals.length})
+        </div>
+        {circ.lifestyle_goals.length > 0 && (
+          <ul className="brief-goal-list">
+            {circ.lifestyle_goals.map((g) => (
+              <li key={g.id} className="brief-goal-item">
+                <span>{g.name}</span>
+                <select
+                  aria-label={`${g.name}の優先度`}
+                  value={g.priority}
+                  onChange={(e) =>
+                    commitCirculation(
+                      {
+                        ...circ,
+                        lifestyle_goals: circ.lifestyle_goals.map((x) =>
+                          x.id === g.id
+                            ? {
+                                ...x,
+                                priority: e.target
+                                  .value as CirculationGoalPriority,
+                              }
+                            : x,
+                        ),
+                      },
+                      `生活動線「${g.name}」の優先度を変更`,
+                    )
+                  }
+                >
+                  <option value="prefer">推奨</option>
+                  <option value="must">必須</option>
+                </select>
+                <button
+                  type="button"
+                  aria-label={`生活動線「${g.name}」を削除`}
+                  onClick={() =>
+                    commitCirculation(
+                      {
+                        ...circ,
+                        lifestyle_goals: circ.lifestyle_goals.filter(
+                          (x) => x.id !== g.id,
+                        ),
+                      },
+                      `生活動線「${g.name}」を削除`,
+                    )
+                  }
+                >
+                  ×
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <div className="brief-preset-grid">
+          {CIRCULATION_TEMPLATES.filter(
+            (t) => !circ.lifestyle_goals.some((g) => g.template_id === t.id),
+          ).map((tpl) => (
+            <button
+              key={tpl.id}
+              type="button"
+              className="palette-btn brief-preset-btn"
+              onClick={() =>
+                commitCirculation(
+                  {
+                    ...circ,
+                    lifestyle_goals: [
+                      ...circ.lifestyle_goals,
+                      {
+                        id: tpl.id,
+                        template_id: tpl.id,
+                        name: tpl.label,
+                        max_intermediate_rooms: tpl.defaultHops,
+                        priority: "prefer",
+                        rationale: tpl.rationale,
+                      },
+                    ],
+                  },
+                  `生活動線「${tpl.label}」を追加`,
+                )
+              }
+            >
+              + {tpl.label}
+            </button>
+          ))}
+        </div>
       </div>
     </div>
   );

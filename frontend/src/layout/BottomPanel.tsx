@@ -5,9 +5,14 @@ import { useUiStore } from "../store/uiStore";
 interface BottomPanelProps {
   viewModel: ViewModel;
   onJumpToDiagnostic: (diag: Diagnostic) => void;
+  onRequestAiFix?: (diag: Diagnostic) => void;
 }
 
-export function BottomPanel({ viewModel, onJumpToDiagnostic }: BottomPanelProps) {
+export function BottomPanel({
+  viewModel,
+  onJumpToDiagnostic,
+  onRequestAiFix,
+}: BottomPanelProps) {
   const bottomPanelTab = useUiStore((s) => s.bottomPanelTab);
   const setBottomPanelTab = useUiStore((s) => s.setBottomPanelTab);
   const setBottomPanelOpen = useUiStore((s) => s.setBottomPanelOpen);
@@ -52,7 +57,12 @@ export function BottomPanel({ viewModel, onJumpToDiagnostic }: BottomPanelProps)
         {bottomPanelTab === "diagnostics" ? (
           <DiagnosticsPanel
             diagnostics={viewModel.diagnostics.report.diagnostics}
+            explanations={viewModel.diagnostics.explanations}
+            lifestyleGoalResults={
+              viewModel.floorplan.circulation?.lifestyle_goal_results
+            }
             onSelectDiagnostic={onJumpToDiagnostic}
+            onRequestAiFix={onRequestAiFix}
           />
         ) : trace ? (
           <div className="trace-view">

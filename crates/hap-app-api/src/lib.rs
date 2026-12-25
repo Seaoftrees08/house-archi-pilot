@@ -25,18 +25,25 @@ use hap_estimator::{EstimateSummary, EstimatorError, estimate_project};
 use hap_model::fixtures::starter_project;
 pub use hap_model::{
     ALL_DESIGN_PRINCIPLE_AXES, AiActivityItem, AiActivityKind, AiActivityStatus,
-    AiChatMessageRecord, AiSessionRecord, Column, ColumnId, ColumnKind, ConstructionMethod,
-    DesignBrief, DesignPrincipleAxis, Floor, FloorId, LockTarget, MaterialRefId, Mm, ModuleGrid,
-    Opening, OpeningId, OpeningKind, PluginId, Point2, ProjectDocument, RoadEdge, Roof, RoofKind,
-    Room, RoomId, RoomKind, Site, SiteRegulations, Stair, StairId, StairKind, SwingDirection,
-    SwingSide, Wall, WallId, WallRole,
+    AiChatMessageRecord, AiSessionRecord, CardinalSide, CirculationGoalPriority,
+    CirculationPreferences, CirculationTemplateId, Column, ColumnId, ColumnKind,
+    ConstructionMethod, DesignBrief, DesignPrincipleAxis, Fixture, FixtureId, FixtureSpec, Floor,
+    FloorId, FurnitureGuideKind, KitchenLayout, LifestyleCirculationGoal, LockTarget,
+    MaterialRefId, Mm, ModuleGrid, Opening, OpeningId, OpeningKind, OpeningSemanticRole, PluginId,
+    Point2, ProjectDocument, RoadEdge, Roof, RoofKind, Room, RoomId, RoomKind, Site,
+    SiteRegulations, Stair, StairCornerStyle, StairId, StairKind, StairTurnDirection,
+    StoredBlueprintSnapshot, SwingDirection, SwingSide, ToiletStyle, VanityStyle, Wall, WallId,
+    WallRole,
 };
 use hap_plugin_api::{PluginError, PluginExtensionPatch, PluginHost};
 use hap_storage::{
     AssetPayload, StorageError, load_project, save_project, write_live_scene_snapshot,
 };
 pub use hap_validator::{
-    PlanQualityDeduction, PlanQualityScore, ValidationConfig, ValidationProfile, ValidationReport,
+    BuildingCirculationAnalysis, CirculationEdgeKind, CirculationOverlayEdge, FloorTsuboEntry,
+    LifestyleGoalResult, LifestyleGoalStatus, PlanQualityDeduction, PlanQualityScore,
+    SiteRatioSummary, ValidationConfig, ValidationProfile, ValidationReport,
+    analyze_building_circulation, compute_site_ratio_summary, geometry, plain_explanation_for_rule,
     score_floorplan_quality, validate_document,
 };
 use serde::{Deserialize, Serialize};
@@ -91,6 +98,9 @@ pub enum SelectionTarget {
     Stair {
         id: StairId,
     },
+    Fixture {
+        id: FixtureId,
+    },
 }
 
 /// 選択中要素の現在パラメータと有効ロック状態（Properties パネル表示用）。
@@ -137,6 +147,11 @@ pub enum SelectedElementProperties {
     Stair {
         floor_id: FloorId,
         stair: Stair,
+        is_effectively_locked: bool,
+    },
+    Fixture {
+        floor_id: FloorId,
+        fixture: FixtureViewDto,
         is_effectively_locked: bool,
     },
 }
@@ -256,7 +271,73 @@ pub struct ColumnViewDto {
     pub is_locked: bool,
 }
 
-/// 描画用の建具 DTO（Read-Only、壁上の開始/終了座標を解決済み）。
+/// 2D 整数線分 DTO。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Segment2ViewDto {
+    pub start: Point2,
+    pub end: Point2,
+}
+
+/// 階段踏面線 DTO。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StairTreadLineViewDto {
+    pub segment: Segment2ViewDto,
+    pub is_above_cut: bool,
+    pub step_index: u16,
+}
+
+/// 階段 2D 建築ジオメトリ DTO（Read-Only）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StairGeometryViewDto {
+    pub resolved_entry_side: CardinalSide,
+    pub resolved_exit_side: CardinalSide,
+    pub tread_lines: Vec<StairTreadLineViewDto>,
+    pub landing_polygons: Vec<Vec<Point2>>,
+    pub walk_path: Vec<Point2>,
+    pub lower_walk_path: Vec<Point2>,
+    pub cut_line: Option<Segment2ViewDto>,
+    pub up_label_pos: Point2,
+    pub dn_label_pos: Point2,
+    pub entry_opening_edge: Segment2ViewDto,
+    pub exit_opening_edge: Segment2ViewDto,
+    pub upper_guardrail_edges: Vec<Segment2ViewDto>,
+    pub center_divider: Option<Segment2ViewDto>,
+    pub straight_run_mm: i64,
+    pub straight_tread_count: u16,
+    pub min_winder_tread_at_300mm: Option<i64>,
+}
+
+/// 到達階（2F/3F）に投影される下階階段 DTO（Read-Only）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IncomingStairViewDto {
+    pub id: String,
+    pub from_floor_id: String,
+    pub from_floor_name: String,
+    pub kind: StairKind,
+    pub footprint: Vec<Point2>,
+    pub step_count: u16,
+    pub corner_style: StairCornerStyle,
+    pub turn_direction: StairTurnDirection,
+    pub geometry: StairGeometryViewDto,
+    pub is_locked: bool,
+}
+
+/// 外周寸法線 DTO（Read-Only）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DimensionLineViewDto {
+    pub start: Point2,
+    pub end: Point2,
+    pub length_mm: i64,
+    pub side_name: String,
+    pub offset_mm: i64,
+}
+
+/// 描画用の建具 DTO（Read-Only、壁上の開始/終了座標および意味役割を解決済み）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpeningViewDto {
@@ -271,6 +352,10 @@ pub struct OpeningViewDto {
     pub swing_direction: SwingDirection,
     pub start: Point2,
     pub end: Point2,
+    pub wall_role: WallRole,
+    pub wall_thickness_mm: i64,
+    pub semantic_role: OpeningSemanticRole,
+    pub exterior_normal_x1000: Option<Point2>,
     pub is_locked: bool,
 }
 
@@ -287,6 +372,11 @@ pub struct StairViewDto {
     pub tread_depth_mm: i64,
     pub from_floor: String,
     pub to_floor: String,
+    pub entry_side: Option<CardinalSide>,
+    pub exit_side: Option<CardinalSide>,
+    pub turn_direction: StairTurnDirection,
+    pub corner_style: StairCornerStyle,
+    pub geometry: StairGeometryViewDto,
     pub is_locked: bool,
 }
 
@@ -314,6 +404,39 @@ pub struct RoofViewDto {
 }
 
 /// 描画用の階 DTO（Read-Only）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FixtureViewDto {
+    pub id: String,
+    pub room_id: Option<String>,
+    pub name: String,
+    pub spec: FixtureSpec,
+    pub origin: Point2,
+    pub polygon: Vec<Point2>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secondary_polygons: Vec<Vec<Point2>>,
+    pub facing: CardinalSide,
+    pub width_mm: i64,
+    pub depth_mm: i64,
+    pub height_mm: i64,
+    pub elevation_mm: i64,
+    pub preset_id: Option<String>,
+    pub is_auto_placed: bool,
+    pub is_locked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FurnitureGuideViewDto {
+    pub room_id: String,
+    pub kind: FurnitureGuideKind,
+    pub polygon: Vec<Point2>,
+    pub facing: CardinalSide,
+    pub width_mm: i64,
+    pub depth_mm: i64,
+    pub label: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FloorViewDto {
@@ -328,7 +451,67 @@ pub struct FloorViewDto {
     pub columns: Vec<ColumnViewDto>,
     pub openings: Vec<OpeningViewDto>,
     pub stairs: Vec<StairViewDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub incoming_stairs: Vec<IncomingStairViewDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outer_dimensions: Vec<DimensionLineViewDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixtures: Vec<FixtureViewDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub furniture_guides: Vec<FurnitureGuideViewDto>,
     pub is_locked: bool,
+}
+
+fn fixture_to_dto(
+    doc: &ProjectDocument,
+    floor: &Floor,
+    fx: &Fixture,
+    is_auto_placed: bool,
+) -> FixtureViewDto {
+    let geom = geometry::compute_fixture_polygons(fx);
+    let is_locked = if is_auto_placed {
+        doc.locks
+            .is_effectively_locked(doc, &LockTarget::Floor(floor.id))
+    } else {
+        doc.locks
+            .is_effectively_locked(doc, &LockTarget::Fixture(fx.id))
+    };
+    FixtureViewDto {
+        id: fx.id.to_string(),
+        room_id: fx.room_id.map(|r| r.to_string()),
+        name: fx.name.clone(),
+        spec: fx.spec.clone(),
+        origin: fx.origin,
+        polygon: geom.polygon,
+        secondary_polygons: geom.secondary_polygons,
+        facing: fx.facing,
+        width_mm: fx.width.0,
+        depth_mm: fx.depth.0,
+        height_mm: fx.height.0,
+        elevation_mm: fx.elevation.0,
+        preset_id: fx.preset_id.clone(),
+        is_auto_placed,
+        is_locked,
+    }
+}
+
+fn build_floor_fixture_dtos(doc: &ProjectDocument, floor: &Floor) -> Vec<FixtureViewDto> {
+    let mut out: Vec<FixtureViewDto> = floor
+        .fixtures
+        .iter()
+        .map(|fx| fixture_to_dto(doc, floor, fx, false))
+        .collect();
+    let explicit_rooms: std::collections::BTreeSet<RoomId> =
+        floor.fixtures.iter().filter_map(|fx| fx.room_id).collect();
+    for room in &floor.rooms {
+        if explicit_rooms.contains(&room.id) {
+            continue;
+        }
+        for fx in geometry::compute_default_room_fixtures(floor, room) {
+            out.push(fixture_to_dto(doc, floor, &fx, true));
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -338,6 +521,8 @@ pub struct FloorplanViewModel {
     pub site: SiteViewDto,
     pub roof: RoofViewDto,
     pub building_footprint_offset: Point2,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub circulation: Option<BuildingCirculationAnalysis>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -356,18 +541,24 @@ pub struct PropertiesViewModel {
     pub active_floor_id: Option<FloorId>,
     pub selection: SelectionTarget,
     pub selected_properties: Option<SelectedElementProperties>,
+    #[serde(default)]
+    pub circulation_preferences: CirculationPreferences,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DiagnosticsViewModel {
     pub report: ValidationReport,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub explanations: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EstimateViewModel {
     pub summary: Option<EstimateSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site_ratios: Option<SiteRatioSummary>,
 }
 
 /// 提案前後での各室面積変化 DTO。
@@ -1280,7 +1471,7 @@ impl AppController {
                 let target_sid = self
                     .find_session_id_by_run_id(&run_id)
                     .unwrap_or_else(|| self.active_session_id.clone());
-                let res = {
+                let (res, approved_bp_json) = {
                     let sess = self
                         .sessions
                         .get_mut(&target_sid)
@@ -1288,13 +1479,28 @@ impl AppController {
                     if sess.review_in_flight {
                         return Err(AppError::AiBusy);
                     }
-                    sess.ai.approve_proposal(
+                    let bp_json = match sess.ai.state() {
+                        AiWorkflowState::WaitingForApproval(p) if p.run_id == run_id => p
+                            .source_blueprint
+                            .as_ref()
+                            .and_then(|bp| serde_json::to_value(bp).ok()),
+                        _ => None,
+                    };
+                    let res = sess.ai.approve_proposal(
                         &mut self.engine,
                         &run_id,
                         &idempotency_key,
                         expected_base_revision,
-                    )?
+                    )?;
+                    (res, bp_json)
                 };
+                if let Some(blueprint_json) = approved_bp_json {
+                    self.engine
+                        .set_last_compiled_blueprint(Some(StoredBlueprintSnapshot {
+                            applied_revision: res.revision,
+                            blueprint_json,
+                        }));
+                }
                 self.last_report = res.report;
                 self.last_estimate = estimate_project(self.engine.document()).ok();
                 self.recompute_quality_score();
@@ -1984,6 +2190,23 @@ impl AppController {
                     .iter()
                     .map(|o| {
                         let (start, end) = resolve_opening_endpoints(f, o);
+                        let wall_opt = f.walls.iter().find(|w| w.id == o.wall_id);
+                        let (wall_role, wall_thickness_mm, semantic_role, exterior_normal_x1000) =
+                            if let Some(w) = wall_opt {
+                                (
+                                    w.role,
+                                    w.thickness.0,
+                                    geometry::classify_opening_semantic_role(f, w, o),
+                                    geometry::opening_exterior_normal_x1000(f, w, o),
+                                )
+                            } else {
+                                (
+                                    WallRole::InteriorPartition,
+                                    120,
+                                    OpeningSemanticRole::InteriorDoor,
+                                    None,
+                                )
+                            };
                         OpeningViewDto {
                             id: o.id.to_string(),
                             wall_id: o.wall_id.to_string(),
@@ -1996,6 +2219,10 @@ impl AppController {
                             swing_direction: o.swing_direction,
                             start,
                             end,
+                            wall_role,
+                            wall_thickness_mm,
+                            semantic_role,
+                            exterior_normal_x1000,
                             is_locked: doc
                                 .locks
                                 .is_effectively_locked(doc, &LockTarget::Opening(o.id)),
@@ -2019,21 +2246,68 @@ impl AppController {
                 let stairs = f
                     .stairs
                     .iter()
-                    .map(|s| StairViewDto {
-                        id: s.id.to_string(),
-                        kind: s.kind,
-                        footprint: s.footprint.clone(),
-                        width_mm: s.width.0,
-                        step_count: s.step_count,
-                        riser_height_mm: s.riser_height.0,
-                        tread_depth_mm: s.tread_depth.0,
-                        from_floor: s.from_floor.to_string(),
-                        to_floor: s.to_floor.to_string(),
-                        is_locked: doc
-                            .locks
-                            .is_effectively_locked(doc, &LockTarget::Stair(s.id)),
+                    .map(|s| {
+                        let geom = geometry::compute_stair_geometry(s);
+                        StairViewDto {
+                            id: s.id.to_string(),
+                            kind: s.kind,
+                            footprint: s.footprint.clone(),
+                            width_mm: s.width.0,
+                            step_count: s.step_count,
+                            riser_height_mm: s.riser_height.0,
+                            tread_depth_mm: s.tread_depth.0,
+                            from_floor: s.from_floor.to_string(),
+                            to_floor: s.to_floor.to_string(),
+                            entry_side: s.entry_side,
+                            exit_side: s.exit_side,
+                            turn_direction: s.turn_direction,
+                            corner_style: s.corner_style,
+                            geometry: stair_geom_to_dto(&geom),
+                            is_locked: doc
+                                .locks
+                                .is_effectively_locked(doc, &LockTarget::Stair(s.id)),
+                        }
                     })
                     .collect();
+                let incoming_stairs: Vec<IncomingStairViewDto> = doc
+                    .building
+                    .floors
+                    .iter()
+                    .flat_map(|other| {
+                        other
+                            .stairs
+                            .iter()
+                            .filter(|s| s.to_floor == f.id)
+                            .map(move |s| {
+                                let geom = geometry::compute_stair_geometry(s);
+                                IncomingStairViewDto {
+                                    id: s.id.to_string(),
+                                    from_floor_id: other.id.to_string(),
+                                    from_floor_name: other.name.clone(),
+                                    kind: s.kind,
+                                    footprint: s.footprint.clone(),
+                                    step_count: s.step_count,
+                                    corner_style: s.corner_style,
+                                    turn_direction: s.turn_direction,
+                                    geometry: stair_geom_to_dto(&geom),
+                                    is_locked: doc
+                                        .locks
+                                        .is_effectively_locked(doc, &LockTarget::Stair(s.id)),
+                                }
+                            })
+                    })
+                    .collect();
+                let outer_dimensions: Vec<DimensionLineViewDto> =
+                    geometry::compute_floor_outer_dimensions(f)
+                        .into_iter()
+                        .map(|d| DimensionLineViewDto {
+                            start: d.start,
+                            end: d.end,
+                            length_mm: d.length_mm,
+                            side_name: d.side_name.to_string(),
+                            offset_mm: d.offset_mm,
+                        })
+                        .collect();
 
                 FloorViewDto {
                     id: f.id.to_string(),
@@ -2082,6 +2356,21 @@ impl AppController {
                     columns,
                     openings,
                     stairs,
+                    incoming_stairs,
+                    outer_dimensions,
+                    fixtures: build_floor_fixture_dtos(doc, f),
+                    furniture_guides: geometry::compute_floor_furniture_guides(f)
+                        .into_iter()
+                        .map(|g| FurnitureGuideViewDto {
+                            room_id: g.room_id.to_string(),
+                            kind: g.kind,
+                            polygon: g.polygon,
+                            facing: g.facing,
+                            width_mm: g.width_mm,
+                            depth_mm: g.depth_mm,
+                            label: g.label,
+                        })
+                        .collect(),
                 }
             })
             .collect();
@@ -2155,12 +2444,21 @@ impl AppController {
         let is_dirty = self.plugin_dirty || self.saved_revision != Some(doc.revision);
         let selected_properties = self.resolve_selected_properties(doc);
 
+        let mut explanations: BTreeMap<String, String> = BTreeMap::new();
+        for d in &self.last_report.diagnostics {
+            explanations
+                .entry(d.rule_id.clone())
+                .or_insert_with(|| plain_explanation_for_rule(&d.rule_id).to_string());
+        }
+        let circulation = analyze_building_circulation(doc);
+
         ViewModel {
             floorplan: FloorplanViewModel {
                 floors,
                 site,
                 roof,
                 building_footprint_offset: doc.building.building_footprint_offset,
+                circulation: Some(circulation),
             },
             properties: PropertiesViewModel {
                 project_name: doc.metadata.name.clone(),
@@ -2176,12 +2474,15 @@ impl AppController {
                 active_floor_id: self.active_floor_id,
                 selection: self.selection.clone(),
                 selected_properties,
+                circulation_preferences: doc.circulation_preferences.clone(),
             },
             diagnostics: DiagnosticsViewModel {
                 report: self.last_report.clone(),
+                explanations,
             },
             estimate: EstimateViewModel {
                 summary: self.last_estimate.clone(),
+                site_ratios: Some(compute_site_ratio_summary(doc)),
             },
             pending_ai_diff,
             ai_state: active.ai.state().clone(),
@@ -2396,6 +2697,19 @@ impl AppController {
                             .is_effectively_locked(doc, &LockTarget::Stair(s.id)),
                     })
             }),
+            SelectionTarget::Fixture { id } => {
+                let id_str = id.to_string();
+                doc.building.floors.iter().find_map(|f| {
+                    build_floor_fixture_dtos(doc, f)
+                        .into_iter()
+                        .find(|fx| fx.id == id_str)
+                        .map(|fixture| SelectedElementProperties::Fixture {
+                            floor_id: f.id,
+                            is_effectively_locked: fixture.is_locked,
+                            fixture,
+                        })
+                })
+            }
         }
     }
 
@@ -2478,6 +2792,26 @@ impl AppController {
                     "floor_id": floor_id,
                     "floor_name": floor_name,
                     "stair_kind": stair.kind,
+                }))
+            }
+            SelectedElementProperties::Fixture {
+                floor_id, fixture, ..
+            } => {
+                let floor_name = doc
+                    .building
+                    .floors
+                    .iter()
+                    .find(|f| f.id == floor_id)
+                    .map(|f| f.name.as_str())
+                    .unwrap_or("?");
+                Some(serde_json::json!({
+                    "kind": "fixture",
+                    "id": fixture.id,
+                    "floor_id": floor_id,
+                    "floor_name": floor_name,
+                    "name": fixture.name,
+                    "width_mm": fixture.width_mm,
+                    "depth_mm": fixture.depth_mm,
                 }))
             }
             SelectedElementProperties::Column {
@@ -2784,6 +3118,39 @@ fn ai_state_label(state: &AiWorkflowState) -> &'static str {
         AiWorkflowState::Applied { .. } => "applied",
         AiWorkflowState::Rejected { .. } => "rejected",
         AiWorkflowState::Escalated { .. } => "escalated",
+    }
+}
+
+fn stair_geom_to_dto(g: &geometry::StairGeometry2D) -> StairGeometryViewDto {
+    let seg = |s: geometry::Segment2| Segment2ViewDto {
+        start: s.start,
+        end: s.end,
+    };
+    StairGeometryViewDto {
+        resolved_entry_side: g.resolved_entry_side,
+        resolved_exit_side: g.resolved_exit_side,
+        tread_lines: g
+            .tread_lines
+            .iter()
+            .map(|t| StairTreadLineViewDto {
+                segment: seg(t.segment),
+                is_above_cut: t.is_above_cut,
+                step_index: t.step_index,
+            })
+            .collect(),
+        landing_polygons: g.landing_polygons.clone(),
+        walk_path: g.walk_path.clone(),
+        lower_walk_path: g.lower_walk_path.clone(),
+        cut_line: g.cut_line.map(seg),
+        up_label_pos: g.up_label_pos,
+        dn_label_pos: g.dn_label_pos,
+        entry_opening_edge: seg(g.entry_opening_edge),
+        exit_opening_edge: seg(g.exit_opening_edge),
+        upper_guardrail_edges: g.upper_guardrail_edges.iter().copied().map(seg).collect(),
+        center_divider: g.center_divider.map(seg),
+        straight_run_mm: g.straight_run_mm,
+        straight_tread_count: g.straight_tread_count,
+        min_winder_tread_at_300mm: g.min_winder_tread_at_300mm,
     }
 }
 

@@ -1,10 +1,13 @@
 import type {
+  CardinalSide,
   ColumnKind,
   OpeningKind,
   PatchBatch,
   RoomKind,
   SelectionTarget,
+  StairCornerStyle,
   StairKind,
+  StairTurnDirection,
   ViewModel,
   WallRole,
 } from "../api/types";
@@ -56,10 +59,16 @@ const COLUMN_PRESETS: { label: string; kind: ColumnKind }[] = [
   { label: "通し柱", kind: "through" },
 ];
 
-const STAIR_PRESETS: { label: string; kind: StairKind }[] = [
-  { label: "直階段", kind: "straight" },
-  { label: "L字階段", kind: "l_shaped" },
-  { label: "折り返し階段", kind: "u_shaped" },
+const STAIR_PRESETS: { label: string; kind: StairKind; cornerStyle: StairCornerStyle }[] = [
+  { label: "直階段", kind: "straight", cornerStyle: "flat_landing" },
+  { label: "直階段（中踊り場）", kind: "straight", cornerStyle: "mid_landing" },
+  { label: "L字・踊り場", kind: "l_shaped", cornerStyle: "flat_landing" },
+  { label: "L字・2段回り", kind: "l_shaped", cornerStyle: "winder2_per90" },
+  { label: "L字・3段回り", kind: "l_shaped", cornerStyle: "winder3_per90" },
+  { label: "U字・1枚踊り場", kind: "u_shaped", cornerStyle: "flat_landing" },
+  { label: "U字・2分割踊り場", kind: "u_shaped", cornerStyle: "split_landing2" },
+  { label: "U字・4段回り", kind: "u_shaped", cornerStyle: "winder2_per90" },
+  { label: "U字・6段回り", kind: "u_shaped", cornerStyle: "winder3_per90" },
 ];
 
 export function LeftSidebar({
@@ -324,6 +333,45 @@ export function LeftSidebar({
                           {s.is_locked && <span>🔒</span>}
                         </button>
                       ))}
+                      {(f.incoming_stairs ?? []).map((inc) => (
+                        <button
+                          key={`inc-${inc.id}`}
+                          type="button"
+                          className={`tree-item child ${
+                            properties.selection.kind === "stair" &&
+                            properties.selection.id === inc.id
+                              ? "selected"
+                              : ""
+                          }`}
+                          onClick={() =>
+                            onSelectElement({ kind: "stair", id: inc.id })
+                          }
+                        >
+                          <span>下階階段 ({inc.from_floor_name}→)</span>
+                          {inc.is_locked && <span>🔒</span>}
+                        </button>
+                      ))}
+                      {(f.fixtures ?? []).map((fx) => (
+                        <button
+                          key={fx.id}
+                          type="button"
+                          className={`tree-item child ${
+                            properties.selection.kind === "fixture" &&
+                            properties.selection.id === fx.id
+                              ? "selected"
+                              : ""
+                          }`}
+                          onClick={() =>
+                            onSelectElement({ kind: "fixture", id: fx.id })
+                          }
+                        >
+                          <span>
+                            {fx.name}
+                            {fx.is_auto_placed ? " (自動)" : ""}
+                          </span>
+                          {fx.is_locked && <span>🔒</span>}
+                        </button>
+                      ))}
                     </div>
                   )}
                 </div>
@@ -456,12 +504,13 @@ export function LeftSidebar({
             </div>
 
             <div className="palette-section">
-              <div className="palette-title">階段</div>
+              <div className="palette-title">階段（9プリセット）</div>
               <div className="palette-grid">
                 {STAIR_PRESETS.map((p) => {
                   const selected =
                     activeTool === "place_stair" &&
-                    stairPreset.kind === p.kind;
+                    stairPreset.kind === p.kind &&
+                    stairPreset.cornerStyle === p.cornerStyle;
                   return (
                     <button
                       key={p.label}
@@ -471,6 +520,7 @@ export function LeftSidebar({
                         setStairPreset({
                           ...stairPreset,
                           kind: p.kind,
+                          cornerStyle: p.cornerStyle,
                         });
                         setActiveTool("place_stair");
                       }}
@@ -479,6 +529,43 @@ export function LeftSidebar({
                     </button>
                   );
                 })}
+              </div>
+              <div className="palette-stair-opts">
+                <label>
+                  上がり口
+                  <select
+                    aria-label="階段上がり口方位"
+                    value={stairPreset.entrySide ?? ""}
+                    onChange={(e) =>
+                      setStairPreset({
+                        ...stairPreset,
+                        entrySide: (e.target.value || null) as CardinalSide | null,
+                      })
+                    }
+                  >
+                    <option value="">自動</option>
+                    <option value="south">南</option>
+                    <option value="north">北</option>
+                    <option value="east">東</option>
+                    <option value="west">西</option>
+                  </select>
+                </label>
+                <label>
+                  回り方向
+                  <select
+                    aria-label="階段回り方向"
+                    value={stairPreset.turnDirection}
+                    onChange={(e) =>
+                      setStairPreset({
+                        ...stairPreset,
+                        turnDirection: e.target.value as StairTurnDirection,
+                      })
+                    }
+                  >
+                    <option value="clockwise">右回り (CW)</option>
+                    <option value="counter_clockwise">左回り (CCW)</option>
+                  </select>
+                </label>
               </div>
               <label className="palette-checkbox">
                 <input

@@ -880,6 +880,49 @@ pub fn build_reviewer_input_report(
             ));
         }
     }
+
+    // Stair specs summary (Slice B-2)
+    let mut stair_lines = Vec::new();
+    for floor in &doc.building.floors {
+        for s in &floor.stairs {
+            let g = hap_validator::geometry::compute_stair_geometry(s);
+            let winder_info = match g.min_winder_tread_at_300mm {
+                Some(w) => format!(", winder300={w}mm"),
+                None => String::new(),
+            };
+            stair_lines.push(format!(
+                "  - {} stair {:?}/{:?}: width={}mm, steps={}, riser={}mm, tread={}mm, entry={:?}, exit={:?}{winder_info}",
+                floor.name,
+                s.kind,
+                s.corner_style,
+                s.width.0,
+                s.step_count,
+                s.riser_height.0,
+                s.tread_depth.0,
+                g.resolved_entry_side,
+                g.resolved_exit_side
+            ));
+        }
+    }
+    if !stair_lines.is_empty() {
+        out.push_str("\nStair Specifications:\n");
+        for line in stair_lines {
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+
+    // Lifestyle circulation goals summary (Slice B-2)
+    let circ = hap_validator::analyze_building_circulation(doc);
+    if !circ.lifestyle_goal_results.is_empty() {
+        out.push_str("\nLifestyle Circulation Goals:\n");
+        for gr in &circ.lifestyle_goal_results {
+            out.push_str(&format!(
+                "  - [{:?}] {}: {}\n",
+                gr.status, gr.name, gr.detail
+            ));
+        }
+    }
     out
 }
 

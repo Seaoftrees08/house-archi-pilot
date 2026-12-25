@@ -77,6 +77,7 @@ fn doc_with_existing_void() -> (hap_model::ProjectDocument, FloorId, WallId) {
         columns: Vec::new(),
         openings: Vec::new(),
         stairs: Vec::new(),
+        fixtures: Vec::new(),
     };
     doc.building.floors.push(floor);
     (doc, f1_id, w_south_id)
@@ -178,6 +179,7 @@ fn t_19v_13_incremental_patch_rejects_new_plan003_isolation_regression() {
             },
         ],
         stairs: Vec::new(),
+        fixtures: Vec::new(),
     };
     doc.building.floors.push(floor);
 
@@ -253,6 +255,10 @@ fn t_19v_18_incremental_patch_rejects_invalid_stair_size_regression() {
         tread_depth: Mm(210),
         from_floor: f1_id,
         to_floor: f2_id,
+        entry_side: None,
+        exit_side: None,
+        turn_direction: Default::default(),
+        corner_style: Default::default(),
     };
     doc.building.floors.push(Floor {
         id: f1_id,
@@ -266,6 +272,7 @@ fn t_19v_18_incremental_patch_rejects_invalid_stair_size_regression() {
         columns: Vec::new(),
         openings: Vec::new(),
         stairs: vec![existing_stair.clone()],
+        fixtures: Vec::new(),
     });
     doc.building.floors.push(Floor {
         id: f2_id,
@@ -283,6 +290,7 @@ fn t_19v_18_incremental_patch_rejects_invalid_stair_size_regression() {
         columns: Vec::new(),
         openings: Vec::new(),
         stairs: Vec::new(),
+        fixtures: Vec::new(),
     });
     let engine = PatchEngine::new(doc);
 
@@ -297,6 +305,10 @@ fn t_19v_18_incremental_patch_rejects_invalid_stair_size_regression() {
         tread_depth: Mm(210),
         from_floor: f1_id,
         to_floor: f2_id,
+        entry_side: None,
+        exit_side: None,
+        turn_direction: Default::default(),
+        corner_style: Default::default(),
     };
     let add_batch = PatchBatch {
         idempotency_key: "inc-add-small-stair".to_string(),

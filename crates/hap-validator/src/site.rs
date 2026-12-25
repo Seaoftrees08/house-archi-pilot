@@ -1,9 +1,54 @@
 use hap_geometry::{
-    abs_double_area, is_valid_simple_polygon, polygon_contains_polygon, signed_double_area,
+    abs_double_area, compute_building_legal_areas, compute_floor_legal_areas,
+    is_valid_simple_polygon, polygon_contains_polygon, signed_double_area,
 };
-use hap_model::{Mm, Point2, Site};
+use hap_model::{Mm, Point2, ProjectDocument, SQM_PER_TSUBO, Site};
+use serde::{Deserialize, Serialize};
 
 use crate::diagnostic::{Diagnostic, Severity, ValidationReport};
+
+/// 階別坪数内訳エントリ（`StatusBar` 法規比率バー用）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FloorTsuboEntry {
+    pub floor_name: String,
+    pub tsubo: f64,
+}
+
+/// 建ぺい率・容積率・階別坪数サマリ（`SITE-003/004` と共通算出）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteRatioSummary {
+    pub building_coverage_percent: f64,
+    pub building_coverage_limit_percent: f64,
+    pub floor_area_ratio_percent: f64,
+    pub floor_area_ratio_limit_percent: f64,
+    pub floor_tsubo_breakdown: Vec<FloorTsuboEntry>,
+}
+
+/// 建築基準法準拠の建ぺい率・容積率・階別坪数サマリを算出する。
+pub fn compute_site_ratio_summary(doc: &ProjectDocument) -> SiteRatioSummary {
+    let legal = compute_building_legal_areas(doc);
+    let mut floors: Vec<_> = doc.building.floors.iter().collect();
+    floors.sort_by_key(|f| f.floor_index);
+    let floor_tsubo_breakdown = floors
+        .into_iter()
+        .map(|f| {
+            let fl = compute_floor_legal_areas(f);
+            FloorTsuboEntry {
+                floor_name: f.name.clone(),
+                tsubo: fl.legal_floor_area_m2 / SQM_PER_TSUBO,
+            }
+        })
+        .collect();
+    SiteRatioSummary {
+        building_coverage_percent: legal.building_coverage_percent,
+        building_coverage_limit_percent: doc.site.regulations.building_coverage_limit_percent,
+        floor_area_ratio_percent: legal.floor_area_ratio_percent,
+        floor_area_ratio_limit_percent: doc.site.regulations.floor_area_ratio_limit_percent,
+        floor_tsubo_breakdown,
+    }
+}
 
 /// Phase 1 単体でも呼び出せる敷地・配置・法規制検査の入力。
 #[derive(Debug, Clone)]

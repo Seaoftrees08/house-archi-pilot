@@ -46,6 +46,86 @@ export type SwingDirection =
   | "slide_negative"
   | "none";
 export type StairKind = "straight" | "l_shaped" | "u_shaped";
+export type CardinalSide = "north" | "south" | "east" | "west";
+export type StairTurnDirection = "clockwise" | "counter_clockwise";
+export type StairCornerStyle =
+  | "flat_landing"
+  | "split_landing2"
+  | "winder2_per90"
+  | "winder3_per90"
+  | "mid_landing";
+export type OpeningSemanticRole =
+  | "entrance_door"
+  | "service_door"
+  | "interior_door"
+  | "fixed_window"
+  | "sweep_window"
+  | "high_side_window"
+  | "waist_window";
+
+export interface Segment2ViewDto {
+  start: Point2;
+  end: Point2;
+}
+
+export interface StairTreadLineViewDto {
+  segment: Segment2ViewDto;
+  is_above_cut: boolean;
+  step_index: number;
+}
+
+export interface StairGeometryViewDto {
+  resolved_entry_side: CardinalSide;
+  resolved_exit_side: CardinalSide;
+  tread_lines: StairTreadLineViewDto[];
+  landing_polygons: Point2[][];
+  walk_path: Point2[];
+  lower_walk_path: Point2[];
+  cut_line: Segment2ViewDto | null;
+  up_label_pos: Point2;
+  dn_label_pos: Point2;
+  entry_opening_edge: Segment2ViewDto;
+  exit_opening_edge: Segment2ViewDto;
+  upper_guardrail_edges: Segment2ViewDto[];
+  center_divider: Segment2ViewDto | null;
+  straight_run_mm: number;
+  straight_tread_count: number;
+  min_winder_tread_at_300mm: number | null;
+}
+
+export interface IncomingStairViewDto {
+  id: string;
+  from_floor_id: string;
+  from_floor_name: string;
+  kind: StairKind;
+  footprint: Point2[];
+  step_count: number;
+  corner_style: StairCornerStyle;
+  turn_direction: StairTurnDirection;
+  geometry: StairGeometryViewDto;
+  is_locked: boolean;
+}
+
+export interface DimensionLineViewDto {
+  start: Point2;
+  end: Point2;
+  length_mm: number;
+  side_name: string;
+  offset_mm: number;
+}
+
+export interface FloorTsuboEntry {
+  floor_name: string;
+  tsubo: number;
+}
+
+export interface SiteRatioSummary {
+  building_coverage_percent: number;
+  building_coverage_limit_percent: number;
+  floor_area_ratio_percent: number;
+  floor_area_ratio_limit_percent: number;
+  floor_tsubo_breakdown: FloorTsuboEntry[];
+}
 
 export interface RoadEdge {
   edge_index: number;
@@ -132,6 +212,10 @@ export interface Stair {
   tread_depth: number;
   from_floor: string;
   to_floor: string;
+  entry_side?: CardinalSide | null;
+  exit_side?: CardinalSide | null;
+  turn_direction?: StairTurnDirection;
+  corner_style?: StairCornerStyle;
 }
 
 export interface Floor {
@@ -156,7 +240,8 @@ export type LockTarget =
   | { kind: "wall"; id: string }
   | { kind: "column"; id: string }
   | { kind: "opening"; id: string }
-  | { kind: "stair"; id: string };
+  | { kind: "stair"; id: string }
+  | { kind: "fixture"; id: string };
 
 export type SelectionTarget =
   | { kind: "none" }
@@ -167,7 +252,8 @@ export type SelectionTarget =
   | { kind: "wall"; id: string }
   | { kind: "column"; id: string }
   | { kind: "opening"; id: string }
-  | { kind: "stair"; id: string };
+  | { kind: "stair"; id: string }
+  | { kind: "fixture"; id: string };
 
 export type SelectedElementProperties =
   | { kind: "site"; site: Site; is_effectively_locked: boolean }
@@ -186,7 +272,13 @@ export type SelectedElementProperties =
   | { kind: "wall"; floor_id: string; wall: Wall; is_effectively_locked: boolean }
   | { kind: "column"; floor_id: string; column: Column; is_effectively_locked: boolean }
   | { kind: "opening"; floor_id: string; opening: Opening; is_effectively_locked: boolean }
-  | { kind: "stair"; floor_id: string; stair: Stair; is_effectively_locked: boolean };
+  | { kind: "stair"; floor_id: string; stair: Stair; is_effectively_locked: boolean }
+  | {
+      kind: "fixture";
+      floor_id: string;
+      fixture: FixtureViewDto;
+      is_effectively_locked: boolean;
+    };
 
 export type ChangeSource = "human" | "ai_proposal";
 
@@ -273,8 +365,15 @@ export type PatchOp =
   | { op: "add_stair"; floor_id: string; stair: Stair }
   | { op: "update_stair"; floor_id: string; stair: Stair }
   | { op: "remove_stair"; floor_id: string; stair_id: string }
+  | { op: "add_fixture"; floor_id: string; fixture: Fixture }
+  | { op: "update_fixture"; floor_id: string; fixture: Fixture }
+  | { op: "remove_fixture"; floor_id: string; fixture_id: string }
   | { op: "set_lock"; target: LockTarget; locked: boolean }
-  | { op: "update_design_brief"; brief: DesignBrief | null };
+  | { op: "update_design_brief"; brief: DesignBrief | null }
+  | {
+      op: "update_circulation_preferences";
+      preferences: CirculationPreferences;
+    };
 
 export interface PatchBatch {
   idempotency_key: string;
@@ -398,6 +497,10 @@ export interface OpeningViewDto {
   swing_direction: SwingDirection;
   start: Point2;
   end: Point2;
+  wall_role?: WallRole;
+  wall_thickness_mm?: number;
+  semantic_role?: OpeningSemanticRole;
+  exterior_normal_x1000?: Point2 | null;
   is_locked: boolean;
 }
 
@@ -411,6 +514,11 @@ export interface StairViewDto {
   tread_depth_mm: number;
   from_floor: string;
   to_floor: string;
+  entry_side?: CardinalSide | null;
+  exit_side?: CardinalSide | null;
+  turn_direction?: StairTurnDirection;
+  corner_style?: StairCornerStyle;
+  geometry?: StairGeometryViewDto;
   is_locked: boolean;
 }
 
@@ -431,6 +539,94 @@ export interface RoofViewDto {
   is_locked: boolean;
 }
 
+export type KitchenLayout =
+  | "i_style"
+  | "l_style"
+  | "peninsula"
+  | "island"
+  | "parallel_two_row";
+
+export type ToiletStyle = "tanked" | "tankless";
+
+export type VanityStyle = "single_bowl" | "wide_counter" | "double_bowl";
+
+export type FixtureSpec =
+  | {
+      kind: "kitchen";
+      layout: KitchenLayout;
+      secondary_length_mm?: number | null;
+      l_turn_side?: SwingSide | null;
+      aisle_width_mm?: number | null;
+      has_cupboard?: boolean;
+    }
+  | {
+      kind: "toilet";
+      style: ToiletStyle;
+      has_handwash_counter?: boolean;
+    }
+  | {
+      kind: "vanity";
+      style: VanityStyle;
+    }
+  | {
+      kind: "washing_machine";
+      is_drum_type?: boolean;
+    }
+  | {
+      kind: "bathtub";
+      unit_size_code: string;
+    };
+
+export interface Fixture {
+  id: string;
+  room_id?: string | null;
+  name: string;
+  spec: FixtureSpec;
+  origin: Point2;
+  facing: CardinalSide;
+  width: number;
+  depth: number;
+  height: number;
+  elevation?: number;
+  preset_id?: string | null;
+}
+
+export interface FixtureViewDto {
+  id: string;
+  room_id: string | null;
+  name: string;
+  spec: FixtureSpec;
+  origin: Point2;
+  polygon: Point2[];
+  secondary_polygons?: Point2[][];
+  facing: CardinalSide;
+  width_mm: number;
+  depth_mm: number;
+  height_mm: number;
+  elevation_mm: number;
+  preset_id: string | null;
+  is_auto_placed: boolean;
+  is_locked: boolean;
+}
+
+export type FurnitureGuideKind =
+  | "dining_set"
+  | "sofa"
+  | "low_table"
+  | "double_bed"
+  | "single_bed"
+  | "study_desk";
+
+export interface FurnitureGuideViewDto {
+  room_id: string;
+  kind: FurnitureGuideKind;
+  polygon: Point2[];
+  facing: CardinalSide;
+  width_mm: number;
+  depth_mm: number;
+  label: string;
+}
+
 export interface FloorViewDto {
   id: string;
   floor_index: number;
@@ -443,7 +639,78 @@ export interface FloorViewDto {
   columns: ColumnViewDto[];
   openings: OpeningViewDto[];
   stairs: StairViewDto[];
+  incoming_stairs?: IncomingStairViewDto[];
+  outer_dimensions?: DimensionLineViewDto[];
+  fixtures?: FixtureViewDto[];
+  furniture_guides?: FurnitureGuideViewDto[];
   is_locked: boolean;
+}
+
+export type CirculationTemplateId =
+  | "return_handwash"
+  | "toilet_to_washroom"
+  | "grocery_to_pantry"
+  | "laundry_flow"
+  | "guest_separation"
+  | "one_floor_aging";
+
+export type CirculationGoalPriority = "must" | "prefer";
+
+export interface LifestyleCirculationGoal {
+  id: string;
+  template_id: CirculationTemplateId;
+  name: string;
+  max_intermediate_rooms: number;
+  max_distance_mm?: number | null;
+  priority: CirculationGoalPriority;
+  rationale: string;
+}
+
+export interface CirculationPreferences {
+  allow_separate_bath_and_washroom: boolean;
+  strict_toilet_isolation: boolean;
+  lifestyle_goals: LifestyleCirculationGoal[];
+}
+
+export type CirculationEdgeKind =
+  | "exterior_door"
+  | "exterior_sweep_window"
+  | "door"
+  | "open_passage"
+  | "stair_entry"
+  | "stair_exit";
+
+export interface CirculationOverlayEdge {
+  floor_id: string;
+  from: Point2;
+  to: Point2;
+  kind: CirculationEdgeKind;
+}
+
+export type LifestyleGoalStatus = "passed" | "failed" | "not_applicable";
+
+export interface LifestyleGoalResult {
+  goal_id: string;
+  template_id: CirculationTemplateId;
+  name: string;
+  priority: CirculationGoalPriority;
+  status: LifestyleGoalStatus;
+  intermediate_rooms?: number | null;
+  max_intermediate_rooms: number;
+  distance_mm?: number | null;
+  detail: string;
+}
+
+export interface CirculationBlockedPoint {
+  floor_id: string;
+  point: Point2;
+}
+
+export interface BuildingCirculationAnalysis {
+  edges: CirculationOverlayEdge[];
+  blocked_points: CirculationBlockedPoint[];
+  unreachable_room_ids: string[];
+  lifestyle_goal_results: LifestyleGoalResult[];
 }
 
 export interface FloorplanViewModel {
@@ -451,6 +718,7 @@ export interface FloorplanViewModel {
   site: SiteViewDto;
   roof: RoofViewDto;
   building_footprint_offset: Point2;
+  circulation?: BuildingCirculationAnalysis | null;
 }
 
 export interface PropertiesViewModel {
@@ -467,6 +735,7 @@ export interface PropertiesViewModel {
   active_floor_id: string | null;
   selection: SelectionTarget;
   selected_properties: SelectedElementProperties | null;
+  circulation_preferences?: CirculationPreferences;
 }
 
 type boolOrNever = boolean;
@@ -490,6 +759,7 @@ export interface ValidationReport {
 
 export interface DiagnosticsViewModel {
   report: ValidationReport;
+  explanations?: Record<string, string>;
 }
 
 export interface RoomEstimate {
@@ -522,6 +792,7 @@ export interface EstimateSummary {
 
 export interface EstimateViewModel {
   summary: EstimateSummary | null;
+  site_ratios?: SiteRatioSummary | null;
 }
 
 export interface RoomAreaDeltaDto {

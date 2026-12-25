@@ -8,7 +8,7 @@ use crate::{
 };
 
 /// 現行プロジェクトスキーマバージョン。
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// `AiActivityItem.summary` の最大文字数（UTF-8 文字境界基準）。
 pub const MAX_AI_ACTIVITY_SUMMARY_CHARS: usize = 200;
@@ -237,6 +237,80 @@ pub struct DesignBrief {
     pub tradeoff_summary: String,
 }
 
+/// 生活動線定番 6 テンプレート識別子。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum CirculationTemplateId {
+    /// 帰宅ただいま手洗い（玄関 -> 洗面所）
+    ReturnHandwash,
+    /// トイレ手洗い（トイレ -> 洗面所）
+    ToiletToWashroom,
+    /// 買物搬入（玄関 または 接道側勝手口/掃き出し窓 -> パントリー/キッチン）
+    GroceryToPantry,
+    /// 洗濯完結（洗面脱衣/ランドリー -> バルコニー/室内干し/ファミクロ）
+    LaundryFlow,
+    /// 来客分離（玄関 -> LDK・トイレがプライベート寝室・脱衣室を経由しない）
+    GuestSeparation,
+    /// 老後 1F 完結（1F 主寝室 -> トイレ・浴室・LDK が 1F 内で近接完結）
+    OneFloorAging,
+}
+
+/// 生活動線目標の優先度。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum CirculationGoalPriority {
+    Must,
+    #[default]
+    Prefer,
+}
+
+/// AI が生活スタイルから提案・承認された生活動線シナリオ。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LifestyleCirculationGoal {
+    pub id: String,
+    pub template_id: CirculationTemplateId,
+    pub name: String,
+    /// テンプレート既定値を基準とする許容経由部屋数上限。
+    pub max_intermediate_rooms: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_distance_mm: Option<i64>,
+    #[serde(default)]
+    pub priority: CirculationGoalPriority,
+    pub rationale: String,
+}
+
+/// プロジェクトの動線方針・生活動線目標セット。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CirculationPreferences {
+    /// ユーザーから明確な「浴室と洗面の分離」指示がある場合に true（CIRC-002 を許容）。
+    #[serde(default)]
+    pub allow_separate_bath_and_washroom: bool,
+    /// トイレの LDK 直結・寝室経由を Error 扱いとする厳格モード（CIRC-004）。
+    #[serde(default)]
+    pub strict_toilet_isolation: bool,
+    /// AI が生活スタイルから提案し、承認された生活動線シナリオ群。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lifestyle_goals: Vec<LifestyleCirculationGoal>,
+}
+
+impl CirculationPreferences {
+    pub fn is_default(&self) -> bool {
+        !self.allow_separate_bath_and_washroom
+            && !self.strict_toilet_isolation
+            && self.lifestyle_goals.is_empty()
+    }
+}
+
+/// 承認済み Blueprint のスナップショット（チャット反復ブラッシュアップ用）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoredBlueprintSnapshot {
+    pub applied_revision: u64,
+    pub blueprint_json: serde_json::Value,
+}
+
 /// プロジェクト全体の単一データモデル（Core 正本）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -259,6 +333,12 @@ pub struct ProjectDocument {
     /// 設計方針（7 軸優先順位・必須/回避タグ・トレードオフ要約）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub design_brief: Option<DesignBrief>,
+    /// 動線方針・生活動線目標セット（Slice B-2）。
+    #[serde(default, skip_serializing_if = "CirculationPreferences::is_default")]
+    pub circulation_preferences: CirculationPreferences,
+    /// 直近適用済み Blueprint スナップショット（Slice B-2）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_compiled_blueprint: Option<StoredBlueprintSnapshot>,
 }
 
 /// プロジェクトメタデータ。
@@ -335,6 +415,8 @@ pub struct Floor {
     pub columns: Vec<Column>,
     pub openings: Vec<Opening>,
     pub stairs: Vec<Stair>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixtures: Vec<Fixture>,
 }
 
 /// 部屋。
@@ -458,6 +540,112 @@ pub enum SwingDirection {
     None,
 }
 
+/// 建物ローカル座標系の 4 方位（+X: East, +Y: North, -X: West, -Y: South）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum CardinalSide {
+    North,
+    South,
+    East,
+    West,
+}
+
+impl CardinalSide {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::North => "north",
+            Self::South => "south",
+            Self::East => "east",
+            Self::West => "west",
+        }
+    }
+
+    pub fn unit_vector(self) -> (f64, f64) {
+        match self {
+            Self::North => (0.0, 1.0),
+            Self::South => (0.0, -1.0),
+            Self::East => (1.0, 0.0),
+            Self::West => (-1.0, 0.0),
+        }
+    }
+
+    pub fn opposite(self) -> Self {
+        match self {
+            Self::North => Self::South,
+            Self::South => Self::North,
+            Self::East => Self::West,
+            Self::West => Self::East,
+        }
+    }
+
+    pub fn is_perpendicular(self, other: Self) -> bool {
+        matches!(
+            (self, other),
+            (Self::North | Self::South, Self::East | Self::West)
+                | (Self::East | Self::West, Self::North | Self::South)
+        )
+    }
+
+    pub fn rotate_cw(self) -> Self {
+        match self {
+            Self::North => Self::East,
+            Self::East => Self::South,
+            Self::South => Self::West,
+            Self::West => Self::North,
+        }
+    }
+
+    pub fn rotate_ccw(self) -> Self {
+        match self {
+            Self::North => Self::West,
+            Self::West => Self::South,
+            Self::South => Self::East,
+            Self::East => Self::North,
+        }
+    }
+}
+
+/// 開口部の建築的意味役割（`hap-geometry` の決定論分類正本）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum OpeningSemanticRole {
+    EntranceDoor,
+    ServiceDoor,
+    InteriorDoor,
+    FixedWindow,
+    SweepWindow,
+    HighSideWindow,
+    WaistWindow,
+}
+
+/// L字・U字階段の昇降時回り方向（平面図を上から見た進行方向の曲がり方）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum StairTurnDirection {
+    /// 上りながら右折（時計回り）。
+    #[default]
+    Clockwise,
+    /// 上りながら左折（反時計回り）。
+    CounterClockwise,
+}
+
+/// 階段のコーナー・踊り場構成（日本の木造住宅 910mm/1000mm モジュール実務標準 5 プリセット）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum StairCornerStyle {
+    /// フラット踊り場（L字: 1×1P 平場、U字: 2×1P 1枚踊り場、Straight: 踊り場なし）。最も安全。
+    #[default]
+    FlatLanding,
+    /// 2 分割踊り場（U字 180°折り返しを中央 1 段差の 2 枚平場で構成。三角段なしで 1 段確保）。
+    SplitLanding2,
+    /// 90°あたり 2 段回り（45°分割：L字＝2段回り、U字＝4段回り）。1坪（2P×2P）U字の標準バランス型。
+    Winder2Per90,
+    /// 90°あたり 3 段回り（30°分割：L字＝3段回り、U字＝6段回り）。狭小・3階建・高階高向け。
+    Winder3Per90,
+    /// 直階段の中踊り場（Straight の途中に 1P 分のフラット踊り場を設置し転落リスクを軽減）。
+    MidLanding,
+}
+
 /// 階段。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -466,11 +654,22 @@ pub struct Stair {
     pub kind: StairKind,
     pub footprint: Vec<Point2>,
     pub width: Mm,
+    /// 蹴上げ段数（riser count）。
+    /// 日本の木造住宅実務標準（上階床を最上踏面とする上がり切り方式）に準拠し、
+    /// 例: step_count = 14 のとき蹴上 14 段・踏面 13 面（riser_height * step_count ≈ floor_height）。
     pub step_count: u16,
     pub riser_height: Mm,
     pub tread_depth: Mm,
     pub from_floor: FloorId,
     pub to_floor: FloorId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_side: Option<CardinalSide>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_side: Option<CardinalSide>,
+    #[serde(default)]
+    pub turn_direction: StairTurnDirection,
+    #[serde(default)]
+    pub corner_style: StairCornerStyle,
 }
 
 /// 階段種別。
@@ -502,4 +701,108 @@ pub enum RoofKind {
     Hip,
     Shed,
     Flat,
+}
+
+/// キッチンレイアウト種別（5形状）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum KitchenLayout {
+    #[default]
+    IStyle,
+    LStyle,
+    Peninsula,
+    Island,
+    ParallelTwoRow,
+}
+
+/// トイレ様式（タンクあり / タンクレス）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ToiletStyle {
+    /// タンクあり（標準：奥行 760mm、背面タンク形状）
+    #[default]
+    Tanked,
+    /// タンクレス（一体型：奥行 670mm）
+    Tankless,
+}
+
+/// 洗面化粧台スタイル。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum VanityStyle {
+    #[default]
+    SingleBowl,
+    WideCounter,
+    DoubleBowl,
+}
+
+/// 主要住宅設備の仕様（種別別タグ付き）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FixtureSpec {
+    Kitchen {
+        layout: KitchenLayout,
+        /// L型時の副カウンター長（主カウンター端から正面側へ伸びる長さ、mm）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        secondary_length_mm: Option<Mm>,
+        /// L型時の左右勝手（`facing` 正面から見て Left 側へ折れるか Right 側へ折れるか）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        l_turn_side: Option<SwingSide>,
+        /// II型（ParallelTwoRow）の列間通路幅、または has_cupboard 時の背面カップボード離隔（mm、未指定時既定 950mm）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        aisle_width_mm: Option<Mm>,
+        /// 背面カップボード有無（奥行 450mm 固定基準、背面側へ aisle_width_mm 離して配置）。
+        #[serde(default)]
+        has_cupboard: bool,
+    },
+    Toilet {
+        style: ToiletStyle,
+        #[serde(default)]
+        has_handwash_counter: bool,
+    },
+    Vanity {
+        style: VanityStyle,
+    },
+    WashingMachine {
+        #[serde(default)]
+        is_drum_type: bool,
+    },
+    Bathtub {
+        unit_size_code: String,
+    },
+}
+
+/// 主要住宅設備（2D ポリゴン・3D メッシュを一意復元可能な永続モデル）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fixture {
+    pub id: crate::FixtureId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_id: Option<RoomId>,
+    pub name: String,
+    pub spec: FixtureSpec,
+    /// 設備ローカル原点（mm）：`facing`（正面＝使用者側）方向を +V、その右手を +U としたときの
+    /// **背面左端コーナー `(u=0, v=0)`** の建物ローカル座標。
+    pub origin: Point2,
+    pub facing: CardinalSide,
+    /// ローカル +U 方向（間口幅 W）、+V 方向（奥行 D）、高さ H、床面からの設置高さ elevation。
+    pub width: Mm,
+    pub depth: Mm,
+    pub height: Mm,
+    #[serde(default)]
+    pub elevation: Mm,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_id: Option<String>,
+}
+
+/// 家具スケール視覚ガイド種別（診断・スコア非連動の人間確認用ガイド）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum FurnitureGuideKind {
+    DiningSet,
+    Sofa,
+    LowTable,
+    DoubleBed,
+    SingleBed,
+    StudyDesk,
 }
