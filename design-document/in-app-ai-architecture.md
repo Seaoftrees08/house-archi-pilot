@@ -67,7 +67,7 @@
 万能ツール（例：`edit_building(action, options)`）は誤用とテスト困難を招くため避け、責務を細分化する。
 
 - **Read系（副作用なし）**:
-  - `get_project_context()` / `get_site_constraints()` / `get_floorplan_summary(floor)` / `get_locked_elements()` : 敷地・方位・法規制・既存間取り・ロック一覧・`DesignBrief` の取得
+  - `get_project_context()` : 敷地・方位・法規制・既存間取り・ロック一覧・`DesignBrief`・動線方針を一括取得（LLM / MCP へ公開する統合 Read ツール。既存の `get_site_constraints` / `get_floorplan_summary` / `get_locked_elements` は Rust Core 内部ヘルパー関数として維持する）
   - `calculate_area_budget(...)` : 敷地法規・既存 `ModuleGrid`・設備最小形状を踏まえた各階外形マス数と部屋別面積バジェットの決定論的計算
   - `inspect_draft(floor?)` : 下書き作業台の ASCII グリッド・各室畳数・廊下/収納率・Hard/Soft 診断・品質スコアの取得
   - `review_floorplan(...)` : （Phase 1.5b）Rust 検証通過済み図面に対する別 AI プロファイルの Read-Only 客観レビュー構造化出力
@@ -75,9 +75,10 @@
   - `plan_architectural_zoning(...)` : 骨格コア・各階ボリュームのゾーニング検証
   - `apply_draft_blueprint(...)` : グリッド Blueprint の初期構築・決定論コンパイル＆検証
   - `reassign_draft_cells(...)` / `resize_draft_room(...)` / `adjust_draft_opening(...)` / `adjust_draft_stair(...)` : 下書きグリッド上の局所修正（全文再生成の回避）
-  - `apply_draft_patch(...)` : 既存図面の小改修向け mm 単位差分パッチの下書き適用＆非退行検証
+  - `apply_draft_patch(...)` : 既存図面の小改修向け mm 単位差分パッチの下書き適用＆非退行検証（グリッド系とは下書きセッション内で排他）
+  - `reset_draft()` : 下書きモード切替・Mode 2 常駐プロセスでの次ターン初期化
 - **Write 提案・対話系（プレビュー提出またはヒアリングでターン終了・直接確定しない）**:
-  - `submit_draft_for_approval(rationale)` : ハードエラー 0 の下書きを `WAITING_FOR_APPROVAL`（差分プレビュー＋警告一覧）として提出
+  - `submit_draft_for_approval(rationale, use_best_valid_draft?)` : 既定では現在の下書きが Hard Error 0 件の場合のみ受理し、Rust Core 側で `idempotency_key` を自動採番して `WAITING_FOR_APPROVAL`（差分プレビュー＋警告一覧）として提出
   - `ask_user_questions(...)` : クリック選択式ヒアリング質問カードの提示
   - `propose_design_brief(...)` / `propose_circulation_preferences(...)` : 設計思想 7 軸・動線方針の承認制更新提案
 
@@ -108,7 +109,7 @@
 ## 5. BYOK（Bring Your Own Key）とセキュリティ境界
 
 - **プロバイダ抽象化と MCP 統合**: OpenAI / Anthropic Claude / Google Gemini / OpenRouter / ローカルLLM / CLI連携（`agy` / `claude` / `codex` 等）はすべて **Rust Core 内の共通 `DraftToolEngine` および LLM クライアントトレイト** に集約する。対応 CLI には独立ローカル stdio MCP サーバー（`hap-mcp`）をセッション限定の一時設定で動的接続し（Mode 1）、非対応 CLI はテキストエンベロープへフォールバックする。
-- **外部 MCP クライアント連携の境界（Mode 2）**: 設定画面の「外部 MCP 連携を受け入れる」トグルによる**明示オプトイン（既定 OFF）**とし、ON 時のみ Loopback HTTP（`127.0.0.1:<ephemeral_port>`）＋起動毎ランダム Bearer トークン＋PID 付き discovery ファイルで承認キュー（`WAITING_FOR_APPROVAL`）へ接続する。GUI 未起動時は元 `.hap-savefile` を直接上書きせず別名提案／ドラフトファイル出力へフォールバックする。
+- **外部 MCP クライアント連携の境界（Mode 2）**: 設定画面の「外部 MCP 連携を受け入れる」トグルによる**明示オプトイン（既定 OFF）**とし、ON 時のみ Loopback HTTP（`127.0.0.1:<ephemeral_port>`）＋起動毎ランダム Bearer トークン＋`Host`/`Origin`/サイズ制限防御＋PID 付き discovery ファイルで接続する。GUI 側（`hap-app-api`）は外部の検証結果を信頼せず必ず自ら `dry_run`・ロック保護・`hap-validator` 再検証と `base_revision`/既存未承認提案の `409 Conflict` 制御を実行したうえで `WAITING_FOR_APPROVAL` へ登録する。GUI 未起動時は元 `.hap-savefile` を直接上書きせず別名提案／ドラフトファイル出力へフォールバックする。
 - **秘密情報の隔離**: APIキー・認証トークンはOSの安全な資格情報ストア（またはユーザー設定暗号化領域）で管理し、LLMのプロンプト・コンテキスト・監査ログ・`hap-mcp` 一時ファイルには絶対に出力しない。
 - **外部公開APIとの整合**: 利用者が使用する各AIサービスの利用規約に準拠し、ローカル完結モデル利用時は外部送信を行わないことを保証する。
 

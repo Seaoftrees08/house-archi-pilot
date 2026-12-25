@@ -37,7 +37,7 @@
 4. **プラグイン境界（Core 単一モデル経由）**:
    - `Plugins/` 配下の拡張機能（宣言的定義 / WASM / 別プロセス）は Core の単一データモデルを参照し、自プラグイン専用名前空間へ追記するのみとする。プラグイン同士の直接通信や他プラグイン領域の書き換えを禁止する。
 5. **アプリ内 AI の安全装置**:
-   - AI による設計変更は直接上書きを禁止し、「構造化差分パッチ生成 → Rust 決定論的整合性・ロック検査（有界リトライ最大2回）→ `WAITING_FOR_APPROVAL`（UI 差分プレビュー）→ 人間承認 → 冪等性キー確認付き原子的適用」のパイプラインを強制する。
+   - BYOK HTTP 経由・アプリ内蔵 MCP（Mode 1）・外部 MCP クライアント（Mode 2）のいずれにおいても、AI による確定モデル／元 `.hap-savefile` への直接上書きを禁止し、「隔離下書き作業台（`DraftToolEngine`）での構造化ツール実行（`max_tool_steps` 3..=20 既定 10、同一 Hard Error 2 回連続で打ち切り）→ Rust 決定論的整合性・ロック検査（GUI 側再検証含む）→ `WAITING_FOR_APPROVAL`（UI 差分プレビュー）→ 人間承認 → 冪等性キー確認付き原子的適用」のパイプラインを強制する。
 
 ---
 
@@ -96,11 +96,11 @@ flowchart TD
 | `hap-engine` | `PatchBatch` / `PatchOp` の原子的適用、`LockedElementViolation` 強制拒否、`idempotency_key` 重複防止、`ValidationProfile` 連携・非退行判定、Undo/Redo スタック | Phase 4, 1.5a-1 |
 | `hap-storage` | `.hap-savefile`（ZIP + `manifest.json` + `project.json` + `assets/`）の原子的保存・読込・SHA-256 検証・マイグレーション、3D 連携 `live-scene.json` 出力 | Phase 5 |
 | `hap-estimator` | 延床面積（吹抜・施工面積係数）およびグレード別単価に基づくリアルタイム概算計算・内訳出力 | Phase 6 |
-| `hap-ai` | `LlmProvider` トレイト（BYOK・暗号化 Vault）、共通 `DraftToolEngine`（隔離下書き作業台・局所修正ツール・Blueprint コンパイラ）、有界ツールループ（`max_tool_steps`・同一エラー 2 回連続打ち切り）、`WAITING_FOR_APPROVAL` 状態機械、別 AI レビュー（1.5b）、実行トレース・2 層 Evals | Phase 7, 9, 17, 18, 1.5, 8 |
-| `hap-mcp` | `DraftToolEngine` をローカル stdio（JSON-RPC 2.0）で公開する独立 MCP サーバーバイナリ。アプリ内蔵 CLI 向けエフェメラル接続（Mode 1）および外部 MCP クライアント接続（Mode 2：オプトイン Loopback IPC／別名提案ファイル出力）を提供し、確定モデルの直接上書きを禁止する | Phase 8 |
+| `hap-ai` | `LlmProvider` トレイト（BYOK・暗号化 Vault）、共通 `DraftToolEngine`（隔離下書き作業台・局所修正ツール・Blueprint コンパイラ）、有界ツールループ（`max_tool_steps`・同一エラー 2 回連続打ち切り）、`WAITING_FOR_APPROVAL` 状態機械、別 AI レビュー（1.5b）、実行トレース・2 層 Evals | Phase 7, 9, 17, 18, 1.5, 1.5c (008) |
+| `hap-mcp` | `DraftToolEngine` をローカル stdio（JSON-RPC 2.0）で公開する独立 MCP サーバーバイナリ。アプリ内蔵 CLI 向けエフェメラル接続（Mode 1）および外部 MCP クライアント接続（Mode 2：オプトイン Loopback IPC／別名提案ファイル出力）を提供し、確定モデルの直接上書きを禁止する | 1.5c (008) |
 | `hap-plugin-api` | `Plugins/` マニフェスト読込、`ReadOnlyModelView`、`PluginExtensionPatch`（自名前空間のみ追記可） | Phase 8 |
-| `hap-app-api` | 薄い UI 向けのファサード（`AppController`、`UiCommand`、`ViewModel`、`DomainEvent`）、サニタイズ済み診断レポート出力、外部 MCP 連携用オプトイン Loopback IPC（Bearer 認証）。手動性能計算トリガー枠も保持 | Phase 8 |
-| `hap-tauri` | Tauri コマンドバインディングとウィンドウ初期化・`hap-mcp` 同梱管理のみを行う最薄シェル（業務ロジック保持禁止） | Phase 8 |
+| `hap-app-api` | 薄い UI 向けのファサード（`AppController`、`UiCommand`、`ViewModel`、`DomainEvent`）、サニタイズ済み診断レポート出力、外部 MCP 連携用オプトイン Loopback IPC（Bearer 認証・受信側再検証）。手動性能計算トリガー枠も保持 | Phase 8, 1.5c (008) |
+| `hap-tauri` | Tauri コマンドバインディングとウィンドウ初期化・`hap-mcp` 同梱管理のみを行う最薄シェル（業務ロジック保持禁止） | Phase 8, 1.5c (008) |
 
 ---
 
@@ -140,3 +140,6 @@ flowchart TD
 - `003_plan-milestone1-brushup/` — Phase 14〜17（Milestone 1 抜け漏れ監査＆VS Code レイアウト刷新）
 - `004_milestone1-ai-ux-and-security/` — Phase 18（暗号化 Vault・Cline 式 BYOK・マルチセッション AI チャット）
 - `005_plan-milestone1-5-ai-floorplan-quality/` — **Milestone 1.5（Phase 1.5a-1 / 1.5a-2 / 1.5b）**：安全装置正本化・3 ステージ非対称 Blueprint コンパイラ・2 層 Evals・アクティビティ UI・`DesignBrief`・別 AI レビュー
+- `006_implement_stairs_floorplan/` — 階段 9 プリセット・開口・主要設備・静的動線・法規検証・AI Web 検索・マルチモーダル VLM レビュー
+- `007_suppress_command_prompt_window/`（PR #20）— Windows CLI コンソールウィンドウ抑止・AI エンベロープ解析堅牢化・サニタイズ済み診断レポート出力
+- `008_plan-mcp-and-draft-tool-engine/` — **Phase 1.5c (008)**：検証の Hard/Soft 分離＋最良ドラフト救済・Rust Core 共通 `DraftToolEngine`・独立ローカル MCP サーバー（`hap-mcp` Mode 1 / Mode 2）
