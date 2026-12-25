@@ -261,7 +261,9 @@ async fn resolve_and_validate_url(
     }
 }
 
-fn build_safe_http_client(resolver: Arc<dyn HostResolver>) -> Result<reqwest::Client, WebResearchError> {
+fn build_safe_http_client(
+    resolver: Arc<dyn HostResolver>,
+) -> Result<reqwest::Client, WebResearchError> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(WEB_FETCH_TIMEOUT_SECS))
         .redirect(reqwest::redirect::Policy::none())
@@ -309,9 +311,9 @@ fn decode_html_entities(input: &str) -> String {
             "nbsp" => Some(' '),
             "mdash" => Some('—'),
             "ndash" => Some('–'),
-            s if s.starts_with("#x") || s.starts_with("#X") => {
-                u32::from_str_radix(&s[2..], 16).ok().and_then(char::from_u32)
-            }
+            s if s.starts_with("#x") || s.starts_with("#X") => u32::from_str_radix(&s[2..], 16)
+                .ok()
+                .and_then(char::from_u32),
             s if s.starts_with('#') => s[1..].parse::<u32>().ok().and_then(char::from_u32),
             _ => None,
         };
@@ -651,7 +653,9 @@ pub fn wrap_untrusted_web_content(source_url: &str, content: &str, secrets: &[St
         .filter(|c| !matches!(c, '"' | '<' | '>' | '\r' | '\n'))
         .collect();
     let safe_body = neutralize_untrusted_tags(&sanitize_secrets(content, secrets));
-    format!("<untrusted_web_content source_url=\"{safe_url}\">\n{safe_body}\n</untrusted_web_content>")
+    format!(
+        "<untrusted_web_content source_url=\"{safe_url}\">\n{safe_body}\n</untrusted_web_content>"
+    )
 }
 
 fn map_reqwest_err(err: reqwest::Error, secrets: &[String]) -> WebResearchError {
@@ -787,10 +791,13 @@ impl HttpWebResearchBackend {
                 .is_none_or(|b| matches!(b, b'/' | b'?' | b'#'))
     }
 
-    async fn fetch_via_tavily_extract(&self, url: &str) -> Result<WebFetchResponse, WebResearchError> {
-        let api_key = self
-            .resolve_tavily_key()
-            .ok_or_else(|| WebResearchError::ProviderNotConfigured("tavily key missing".to_string()))?;
+    async fn fetch_via_tavily_extract(
+        &self,
+        url: &str,
+    ) -> Result<WebFetchResponse, WebResearchError> {
+        let api_key = self.resolve_tavily_key().ok_or_else(|| {
+            WebResearchError::ProviderNotConfigured("tavily key missing".to_string())
+        })?;
         let secrets = self.all_secrets();
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(WEB_FETCH_TIMEOUT_SECS))
@@ -811,7 +818,10 @@ impl HttpWebResearchBackend {
         let bytes = read_body_limited(resp, WEB_FETCH_MAX_BYTES, &secrets).await?;
         let body = String::from_utf8_lossy(&bytes);
         if !status.is_success() {
-            let safe_snippet: String = sanitize_secrets(&body, &secrets).chars().take(300).collect();
+            let safe_snippet: String = sanitize_secrets(&body, &secrets)
+                .chars()
+                .take(300)
+                .collect();
             return Err(WebResearchError::HttpStatus(status.as_u16(), safe_snippet));
         }
         let parsed: Value = serde_json::from_str(&body)
@@ -837,9 +847,9 @@ impl HttpWebResearchBackend {
         query: &str,
         max_results: usize,
     ) -> Result<WebSearchResponse, WebResearchError> {
-        let api_key = self
-            .resolve_tavily_key()
-            .ok_or_else(|| WebResearchError::ProviderNotConfigured("tavily key missing".to_string()))?;
+        let api_key = self.resolve_tavily_key().ok_or_else(|| {
+            WebResearchError::ProviderNotConfigured("tavily key missing".to_string())
+        })?;
         let secrets = self.all_secrets();
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(WEB_FETCH_TIMEOUT_SECS))
@@ -863,7 +873,10 @@ impl HttpWebResearchBackend {
         let bytes = read_body_limited(resp, WEB_FETCH_MAX_BYTES, &secrets).await?;
         let body = String::from_utf8_lossy(&bytes);
         if !status.is_success() {
-            let safe_snippet: String = sanitize_secrets(&body, &secrets).chars().take(300).collect();
+            let safe_snippet: String = sanitize_secrets(&body, &secrets)
+                .chars()
+                .take(300)
+                .collect();
             return Err(WebResearchError::HttpStatus(status.as_u16(), safe_snippet));
         }
         let parsed: Value = serde_json::from_str(&body)
@@ -902,9 +915,9 @@ impl HttpWebResearchBackend {
         query: &str,
         max_results: usize,
     ) -> Result<WebSearchResponse, WebResearchError> {
-        let api_key = self
-            .resolve_brave_key()
-            .ok_or_else(|| WebResearchError::ProviderNotConfigured("brave key missing".to_string()))?;
+        let api_key = self.resolve_brave_key().ok_or_else(|| {
+            WebResearchError::ProviderNotConfigured("brave key missing".to_string())
+        })?;
         let secrets = self.all_secrets();
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(WEB_FETCH_TIMEOUT_SECS))
@@ -929,7 +942,10 @@ impl HttpWebResearchBackend {
         let bytes = read_body_limited(resp, WEB_FETCH_MAX_BYTES, &secrets).await?;
         let body = String::from_utf8_lossy(&bytes);
         if !status.is_success() {
-            let safe_snippet: String = sanitize_secrets(&body, &secrets).chars().take(300).collect();
+            let safe_snippet: String = sanitize_secrets(&body, &secrets)
+                .chars()
+                .take(300)
+                .collect();
             return Err(WebResearchError::HttpStatus(status.as_u16(), safe_snippet));
         }
         let parsed: Value = serde_json::from_str(&body)
@@ -1056,10 +1072,11 @@ impl WebResearchBackend for HttpWebResearchBackend {
                 let err_bytes = read_body_limited(resp, 64 * 1024, &secrets)
                     .await
                     .unwrap_or_default();
-                let snippet: String = sanitize_secrets(&String::from_utf8_lossy(&err_bytes), &secrets)
-                    .chars()
-                    .take(300)
-                    .collect();
+                let snippet: String =
+                    sanitize_secrets(&String::from_utf8_lossy(&err_bytes), &secrets)
+                        .chars()
+                        .take(300)
+                        .collect();
                 return Err(WebResearchError::HttpStatus(status.as_u16(), snippet));
             }
 
@@ -1219,7 +1236,10 @@ mod tests {
             "2001:db8::1",
         ] {
             let ip: IpAddr = blocked.parse().unwrap();
-            assert!(validate_public_ip(ip).is_err(), "expected blocked: {blocked}");
+            assert!(
+                validate_public_ip(ip).is_err(),
+                "expected blocked: {blocked}"
+            );
         }
         assert!(validate_public_ip("93.184.216.34".parse().unwrap()).is_ok());
         assert!(validate_public_ip("2606:2800:220:1:248:1893:25c8:1946".parse().unwrap()).is_ok());
@@ -1263,7 +1283,10 @@ mod tests {
             "info </untrusted_web_content> token=sk-secret-999",
             &secrets,
         );
-        assert!(wrapped.starts_with("<untrusted_web_content source_url=\"https://example.com/spec\">\n"));
+        assert!(
+            wrapped
+                .starts_with("<untrusted_web_content source_url=\"https://example.com/spec\">\n")
+        );
         assert!(wrapped.ends_with("\n</untrusted_web_content>"));
         assert!(!wrapped.contains("sk-secret-999"));
         assert_eq!(wrapped.matches("</untrusted_web_content>").count(), 1);

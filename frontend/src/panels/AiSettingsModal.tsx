@@ -4,7 +4,11 @@ import type {
   ProviderKind,
   ProviderProfile,
   VaultStatusMode,
+  WebSearchProviderKind,
 } from "../api/types";
+
+const DEFAULT_TAVILY_KEY_ID = "web_search_tavily_key";
+const DEFAULT_BRAVE_KEY_ID = "web_search_brave_key";
 
 interface ProviderPreset {
   kind: ProviderKind;
@@ -234,6 +238,21 @@ export function AiSettingsModal({
   const [reviewerMaxRounds, setReviewerMaxRounds] = useState(
     aiSettings.reviewer_max_rounds ?? 1,
   );
+  const [webSearchEnabled, setWebSearchEnabled] = useState(
+    Boolean(aiSettings.web_search?.enabled),
+  );
+  const [enableNativeSearch, setEnableNativeSearch] = useState(
+    Boolean(aiSettings.web_search?.enable_provider_native_search),
+  );
+  const [webSearchProvider, setWebSearchProvider] =
+    useState<WebSearchProviderKind>(
+      aiSettings.web_search?.search_provider ?? "none",
+    );
+  const [webSearchMaxCalls, setWebSearchMaxCalls] = useState(
+    aiSettings.web_search?.max_calls_per_turn ?? 3,
+  );
+  const [tavilyKeyInput, setTavilyKeyInput] = useState("");
+  const [braveKeyInput, setBraveKeyInput] = useState("");
   const [timeoutSecs, setTimeoutSecs] = useState(
     activeProfile?.timeout_secs ?? 180,
   );
@@ -251,11 +270,18 @@ export function AiSettingsModal({
     setReviewerEnabled(Boolean(aiSettings.reviewer_enabled));
     setReviewerProfileId(aiSettings.reviewer_profile_id ?? "");
     setReviewerMaxRounds(aiSettings.reviewer_max_rounds ?? 1);
+    setWebSearchEnabled(Boolean(aiSettings.web_search?.enabled));
+    setEnableNativeSearch(
+      Boolean(aiSettings.web_search?.enable_provider_native_search),
+    );
+    setWebSearchProvider(aiSettings.web_search?.search_provider ?? "none");
+    setWebSearchMaxCalls(aiSettings.web_search?.max_calls_per_turn ?? 3);
   }, [
     aiSettings.max_retries,
     aiSettings.reviewer_enabled,
     aiSettings.reviewer_profile_id,
     aiSettings.reviewer_max_rounds,
+    aiSettings.web_search,
   ]);
 
   useEffect(() => {
@@ -392,6 +418,30 @@ export function AiSettingsModal({
     }
     try {
       await onDeleteApiKey(keyId);
+      if (
+        keyId === DEFAULT_TAVILY_KEY_ID &&
+        aiSettings.web_search?.tavily_secret_ref?.key_id === keyId
+      ) {
+        await onUpdateSettings({
+          ...aiSettings,
+          web_search: {
+            ...aiSettings.web_search,
+            tavily_secret_ref: null,
+          },
+        });
+      }
+      if (
+        keyId === DEFAULT_BRAVE_KEY_ID &&
+        aiSettings.web_search?.brave_secret_ref?.key_id === keyId
+      ) {
+        await onUpdateSettings({
+          ...aiSettings,
+          web_search: {
+            ...aiSettings.web_search,
+            brave_secret_ref: null,
+          },
+        });
+      }
       setFeedback(`キーID '${keyId}' を削除しました。`);
     } catch (err) {
       setFeedback(`削除エラー: ${String(err)}`);
@@ -1033,6 +1083,236 @@ export function AiSettingsModal({
                   レビュー設定を保存
                 </button>
               </div>
+            </section>
+
+            <section className="modal-section web-search-settings-section">
+              <h2>Web 検索・URL 参照（既定 OFF）</h2>
+              <fieldset className="web-search-fieldset">
+                <legend className="muted-text">
+                  外部最新情報（補助金・メーカー仕様・家具/家電実寸）の参照設定
+                </legend>
+                <div className="modal-form">
+                  <label className="checkbox-row">
+                    <input
+                      type="checkbox"
+                      aria-label="Web 検索を許可する"
+                      checked={webSearchEnabled}
+                      onChange={(e) => setWebSearchEnabled(e.target.checked)}
+                    />
+                    Web 検索を許可する（既定 OFF・明示オプトイン）
+                  </label>
+
+                  {webSearchEnabled && (
+                    <>
+                      <label className="checkbox-row">
+                        <input
+                          type="checkbox"
+                          aria-label="プロバイダ内蔵 Web 検索を有効化"
+                          checked={enableNativeSearch}
+                          onChange={(e) =>
+                            setEnableNativeSearch(e.target.checked)
+                          }
+                        />
+                        プロバイダ内蔵 Web 検索を有効化（Gemini / OpenAI /
+                        Anthropic。ローカル LLM では自動無効）
+                      </label>
+
+                      <label>
+                        BYOK 検索プロバイダ（第2層）
+                        <select
+                          aria-label="BYOK 検索プロバイダ"
+                          value={webSearchProvider}
+                          onChange={(e) =>
+                            setWebSearchProvider(
+                              e.target.value as WebSearchProviderKind,
+                            )
+                          }
+                        >
+                          <option value="none">なし（ネイティブ/URL取得のみ）</option>
+                          <option value="tavily">
+                            Tavily Search &amp; Extract
+                          </option>
+                          <option value="brave">Brave Search API</option>
+                        </select>
+                      </label>
+
+                      <label>
+                        1 ターンあたりの検索・取得上限 (1〜3)
+                        <select
+                          aria-label="Web 検索呼び出し上限"
+                          value={webSearchMaxCalls}
+                          onChange={(e) =>
+                            setWebSearchMaxCalls(Number(e.target.value))
+                          }
+                        >
+                          <option value={1}>1 回</option>
+                          <option value={2}>2 回</option>
+                          <option value={3}>3 回</option>
+                        </select>
+                      </label>
+
+                      <div className="web-search-key-row">
+                        <label>
+                          Tavily API キー（{DEFAULT_TAVILY_KEY_ID}）:{" "}
+                          <span className="muted-text">
+                            {configuredSecretKeys.includes(DEFAULT_TAVILY_KEY_ID)
+                              ? "登録済み"
+                              : "未登録"}
+                          </span>
+                          <div className="modal-inline-row">
+                            <input
+                              type="password"
+                              aria-label="Tavily APIキー"
+                              value={tavilyKeyInput}
+                              onChange={(e) => setTavilyKeyInput(e.target.value)}
+                              placeholder="tvly-..."
+                              autoComplete="new-password"
+                              autoCorrect="off"
+                              autoCapitalize="none"
+                              spellCheck={false}
+                            />
+                            <button
+                              type="button"
+                              disabled={!tavilyKeyInput.trim()}
+                              onClick={async () => {
+                                const raw = tavilyKeyInput.trim();
+                                setTavilyKeyInput("");
+                                if (!raw) return;
+                                try {
+                                  await onStoreApiKey(DEFAULT_TAVILY_KEY_ID, raw);
+                                  setFeedback(
+                                    "Tavily APIキーを暗号化ストアへ保存しました。",
+                                  );
+                                } catch (err) {
+                                  setFeedback(`保存エラー: ${String(err)}`);
+                                }
+                              }}
+                            >
+                              Tavily 保存
+                            </button>
+                            {configuredSecretKeys.includes(
+                              DEFAULT_TAVILY_KEY_ID,
+                            ) && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleRequestDeleteKey(
+                                    DEFAULT_TAVILY_KEY_ID,
+                                  )
+                                }
+                              >
+                                Tavily 削除
+                              </button>
+                            )}
+                          </div>
+                        </label>
+                      </div>
+
+                      <div className="web-search-key-row">
+                        <label>
+                          Brave Search API キー（{DEFAULT_BRAVE_KEY_ID}）:{" "}
+                          <span className="muted-text">
+                            {configuredSecretKeys.includes(DEFAULT_BRAVE_KEY_ID)
+                              ? "登録済み"
+                              : "未登録"}
+                          </span>
+                          <div className="modal-inline-row">
+                            <input
+                              type="password"
+                              aria-label="Brave Search APIキー"
+                              value={braveKeyInput}
+                              onChange={(e) => setBraveKeyInput(e.target.value)}
+                              placeholder="BSA..."
+                              autoComplete="new-password"
+                              autoCorrect="off"
+                              autoCapitalize="none"
+                              spellCheck={false}
+                            />
+                            <button
+                              type="button"
+                              disabled={!braveKeyInput.trim()}
+                              onClick={async () => {
+                                const raw = braveKeyInput.trim();
+                                setBraveKeyInput("");
+                                if (!raw) return;
+                                try {
+                                  await onStoreApiKey(DEFAULT_BRAVE_KEY_ID, raw);
+                                  setFeedback(
+                                    "Brave Search APIキーを暗号化ストアへ保存しました。",
+                                  );
+                                } catch (err) {
+                                  setFeedback(`保存エラー: ${String(err)}`);
+                                }
+                              }}
+                            >
+                              Brave 保存
+                            </button>
+                            {configuredSecretKeys.includes(
+                              DEFAULT_BRAVE_KEY_ID,
+                            ) && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleRequestDeleteKey(
+                                    DEFAULT_BRAVE_KEY_ID,
+                                  )
+                                }
+                              >
+                                Brave 削除
+                              </button>
+                            )}
+                          </div>
+                        </label>
+                      </div>
+                    </>
+                  )}
+
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={saving}
+                    onClick={async () => {
+                      setSaving(true);
+                      setFeedback(null);
+                      try {
+                        const clampedCalls = Math.min(
+                          3,
+                          Math.max(1, Math.round(webSearchMaxCalls)),
+                        );
+                        await onUpdateSettings({
+                          ...aiSettings,
+                          web_search: {
+                            enabled: webSearchEnabled,
+                            enable_provider_native_search:
+                              webSearchEnabled && enableNativeSearch,
+                            search_provider: webSearchProvider,
+                            tavily_secret_ref: configuredSecretKeys.includes(
+                              DEFAULT_TAVILY_KEY_ID,
+                            )
+                              ? { key_id: DEFAULT_TAVILY_KEY_ID }
+                              : (aiSettings.web_search?.tavily_secret_ref ??
+                                null),
+                            brave_secret_ref: configuredSecretKeys.includes(
+                              DEFAULT_BRAVE_KEY_ID,
+                            )
+                              ? { key_id: DEFAULT_BRAVE_KEY_ID }
+                              : (aiSettings.web_search?.brave_secret_ref ??
+                                null),
+                            max_calls_per_turn: clampedCalls,
+                          },
+                        });
+                        setFeedback("Web 検索設定を保存しました。");
+                      } catch (err) {
+                        setFeedback(`Web 検索設定保存エラー: ${String(err)}`);
+                      } finally {
+                        setSaving(false);
+                      }
+                    }}
+                  >
+                    Web 検索設定を保存
+                  </button>
+                </div>
+              </fieldset>
             </section>
 
             <section className="modal-section">

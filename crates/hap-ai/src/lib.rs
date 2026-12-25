@@ -61,6 +61,10 @@ pub use settings::{
     MIN_WEB_SEARCH_CALLS_PER_TURN, ProviderKind, ProviderProfile, WebSearchProviderKind,
     WebSearchSettings, load_ai_settings, save_ai_settings, validate_cli_command,
 };
+pub use vault::{
+    EncryptedVaultCredentialStore, InMemoryVaultBackend, LegacyCredentialMigrator,
+    MasterKeyBackend, OsKeyringMasterKeyBackend, UnavailableVaultCredentialStore, VaultKdfMode,
+};
 pub use web_research::{
     DEFAULT_BRAVE_BASE_URL, DEFAULT_TAVILY_BASE_URL, HostResolver, HttpWebResearchBackend,
     MockWebResearchBackend, SystemHostResolver, WEB_CONTENT_MAX_CHARS, WEB_FETCH_MAX_BYTES,
@@ -68,10 +72,6 @@ pub use web_research::{
     WEB_SEARCH_MAX_RESULTS_CAP, WebFetchResponse, WebResearchBackend, WebResearchError,
     WebSearchResponse, WebSearchResultItem, extract_html_to_markdown, validate_public_ip,
     validate_web_url, wrap_untrusted_web_content,
-};
-pub use vault::{
-    EncryptedVaultCredentialStore, InMemoryVaultBackend, LegacyCredentialMigrator,
-    MasterKeyBackend, OsKeyringMasterKeyBackend, UnavailableVaultCredentialStore, VaultKdfMode,
 };
 pub use zoning::{
     FloorVolumePlan, ZoneRegion, ZoningPlan, ZoningPlanSet, ZoningValidationResult,
@@ -1693,10 +1693,7 @@ async fn execute_ai_attempts(
         && !provider.is_local()
         && provider.supports_native_web_search();
     let max_web_calls: usize = web_cfg
-        .map(|w| {
-            w.max_calls_per_turn
-                .clamp(1, MAX_WEB_SEARCH_CALLS_PER_TURN) as usize
-        })
+        .map(|w| w.max_calls_per_turn.clamp(1, MAX_WEB_SEARCH_CALLS_PER_TURN) as usize)
         .unwrap_or(0);
     let mut web_calls_used: usize = 0;
     let mut accumulated_web_context: Vec<String> = Vec::new();
@@ -1961,8 +1958,7 @@ async fn execute_ai_attempts(
                                 });
                             }
                             Err(err) => {
-                                let safe_err =
-                                    sanitize_secrets(&err.to_string(), &input.secrets);
+                                let safe_err = sanitize_secrets(&err.to_string(), &input.secrets);
                                 accumulated_web_context.push(format!(
                                     "Web search failed for '{safe_query}': {safe_err}"
                                 ));
@@ -2019,7 +2015,9 @@ async fn execute_ai_attempts(
                                     .citations
                                     .first()
                                     .map(|c| c.url.clone())
-                                    .unwrap_or_else(|| "https://native-web-search.local".to_string());
+                                    .unwrap_or_else(|| {
+                                        "https://native-web-search.local".to_string()
+                                    });
                                 collected_citations.extend(search_resp.citations);
                                 let text = search_resp
                                     .assistant_message
@@ -2040,8 +2038,7 @@ async fn execute_ai_attempts(
                                 });
                             }
                             Some(Err(err)) => {
-                                let safe_err =
-                                    sanitize_secrets(&err.to_string(), &input.secrets);
+                                let safe_err = sanitize_secrets(&err.to_string(), &input.secrets);
                                 accumulated_web_context.push(format!(
                                     "Native web search failed for '{safe_query}': {safe_err}"
                                 ));
@@ -2095,10 +2092,8 @@ async fn execute_ai_attempts(
 
                     match cfg.backend.fetch(&url).await {
                         Ok(fetched) => {
-                            let cite_title = fetched
-                                .title
-                                .clone()
-                                .unwrap_or_else(|| fetched.url.clone());
+                            let cite_title =
+                                fetched.title.clone().unwrap_or_else(|| fetched.url.clone());
                             collected_citations.push(WebCitation {
                                 title: sanitize_secrets(&cite_title, &input.secrets),
                                 url: sanitize_secrets(&fetched.url, &input.secrets),
@@ -2118,7 +2113,11 @@ async fn execute_ai_attempts(
                                 detail: Some(format!(
                                     "文字数: {} / 省略: {}",
                                     fetched.content_markdown.chars().count(),
-                                    if fetched.truncated { "あり" } else { "なし" }
+                                    if fetched.truncated {
+                                        "あり"
+                                    } else {
+                                        "なし"
+                                    }
                                 )),
                                 duration_ms: Some(t0.elapsed().as_millis() as u64),
                                 badge: Some("取得完了".to_string()),

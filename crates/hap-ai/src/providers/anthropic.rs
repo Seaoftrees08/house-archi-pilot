@@ -215,10 +215,8 @@ impl LlmProvider for AnthropicProvider {
                     if let Some(arr) = block.get("content").and_then(Value::as_array) {
                         for item in arr {
                             if let Some(url) = item.get("url").and_then(Value::as_str) {
-                                let title = item
-                                    .get("title")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or(url);
+                                let title =
+                                    item.get("title").and_then(Value::as_str).unwrap_or(url);
                                 citations.push(WebCitation {
                                     title: sanitize_secrets(title, &secrets),
                                     url: sanitize_secrets(url, &secrets),
