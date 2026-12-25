@@ -3,6 +3,8 @@ import type {
   CardinalSide,
   ColumnKind,
   ConstructionMethod,
+  Fixture,
+  FixtureSpec,
   LockTarget,
   ModuleGrid,
   OpeningKind,
@@ -15,9 +17,47 @@ import type {
   StairTurnDirection,
   SwingDirection,
   SwingSide,
+  ToiletStyle,
   ViewModel,
   WallRole,
 } from "../api/types";
+
+interface FixturePresetOption {
+  id: string;
+  label: string;
+  name: string;
+  spec: FixtureSpec;
+  width: number;
+  depth: number;
+  height: number;
+}
+
+const STANDARD_FIXTURE_PRESETS: FixturePresetOption[] = [
+  { id: "kitchen_i_2100", label: "I型キッチン 2100×650", name: "システムキッチン", spec: { kind: "kitchen", layout: "i_style", aisle_width_mm: 950, has_cupboard: false }, width: 2100, depth: 650, height: 850 },
+  { id: "kitchen_i_2550", label: "I型キッチン 2550×650 (標準)", name: "システムキッチン", spec: { kind: "kitchen", layout: "i_style", aisle_width_mm: 950, has_cupboard: false }, width: 2550, depth: 650, height: 850 },
+  { id: "kitchen_i_2700", label: "I型キッチン 2700×650", name: "システムキッチン", spec: { kind: "kitchen", layout: "i_style", aisle_width_mm: 950, has_cupboard: false }, width: 2700, depth: 650, height: 850 },
+  { id: "kitchen_peninsula_2550", label: "ペニンシュラ 2550×970", name: "システムキッチン", spec: { kind: "kitchen", layout: "peninsula", aisle_width_mm: 950, has_cupboard: true }, width: 2550, depth: 970, height: 850 },
+  { id: "kitchen_island_2550", label: "アイランド 2550×970", name: "システムキッチン", spec: { kind: "kitchen", layout: "island", aisle_width_mm: 950, has_cupboard: true }, width: 2550, depth: 970, height: 850 },
+  { id: "kitchen_l_2550", label: "L型キッチン 2550×1800", name: "システムキッチン", spec: { kind: "kitchen", layout: "l_style", secondary_length_mm: 1800, l_turn_side: "right", aisle_width_mm: 950, has_cupboard: false }, width: 2550, depth: 650, height: 850 },
+  { id: "kitchen_parallel_1800", label: "II型キッチン 1800×650×2列", name: "システムキッチン", spec: { kind: "kitchen", layout: "parallel_two_row", aisle_width_mm: 950, has_cupboard: false }, width: 1800, depth: 650, height: 850 },
+  { id: "vanity_600", label: "洗面化粧台 600×500", name: "洗面化粧台", spec: { kind: "vanity", style: "single_bowl" }, width: 600, depth: 500, height: 800 },
+  { id: "vanity_750", label: "洗面化粧台 750×500 (標準)", name: "洗面化粧台", spec: { kind: "vanity", style: "single_bowl" }, width: 750, depth: 500, height: 800 },
+  { id: "vanity_900", label: "洗面化粧台 900×550", name: "洗面化粧台", spec: { kind: "vanity", style: "wide_counter" }, width: 900, depth: 550, height: 800 },
+  { id: "vanity_1200", label: "洗面化粧台 1200×550 (ワイド)", name: "洗面化粧台", spec: { kind: "vanity", style: "double_bowl" }, width: 1200, depth: 550, height: 800 },
+  { id: "washer_640", label: "洗濯機パン 640×640 (標準)", name: "洗濯機パン", spec: { kind: "washing_machine", is_drum_type: false }, width: 640, depth: 640, height: 900 },
+  { id: "washer_drum_740", label: "洗濯機パン 740×640 (ドラム式)", name: "洗濯機パン", spec: { kind: "washing_machine", is_drum_type: true }, width: 740, depth: 640, height: 1050 },
+  { id: "toilet_tanked", label: "トイレ タンクあり 400×760", name: "トイレ", spec: { kind: "toilet", style: "tanked", has_handwash_counter: false }, width: 400, depth: 760, height: 900 },
+  { id: "toilet_tankless", label: "トイレ タンクレス 380×670", name: "トイレ", spec: { kind: "toilet", style: "tankless", has_handwash_counter: false }, width: 380, depth: 670, height: 550 },
+  { id: "bath_1616", label: "ユニットバス浴槽 1616 (1600×800)", name: "浴槽", spec: { kind: "bathtub", unit_size_code: "1616" }, width: 1600, depth: 800, height: 550 },
+  { id: "bath_1620", label: "ユニットバス浴槽 1620 (1600×850)", name: "浴槽", spec: { kind: "bathtub", unit_size_code: "1620" }, width: 1600, depth: 850, height: 550 },
+];
+
+const ROTATE_CW_SIDE: Record<CardinalSide, CardinalSide> = {
+  north: "east",
+  east: "south",
+  south: "west",
+  west: "north",
+};
 import {
   buildRemoveFloorBatch,
   buildRemoveSelectionBatch,
@@ -50,6 +90,8 @@ function lockTargetForSelection(sel: SelectedElementProperties): LockTarget {
       return { kind: "opening", id: sel.opening.id };
     case "stair":
       return { kind: "stair", id: sel.stair.id };
+    case "fixture":
+      return { kind: "fixture", id: sel.fixture.id };
   }
 }
 
@@ -1411,6 +1453,251 @@ export function PropertiesPanel({
           </form>
         </details>
       )}
+
+      {sel?.kind === "fixture" && (() => {
+        const fx = sel.fixture;
+        const persistFixture = (next: Fixture, description: string) => {
+          onApplyHumanPatch({
+            idempotency_key: crypto.randomUUID(),
+            source: "human",
+            description,
+            operations: [
+              fx.is_auto_placed
+                ? { op: "add_fixture", floor_id: sel.floor_id, fixture: next }
+                : { op: "update_fixture", floor_id: sel.floor_id, fixture: next },
+            ],
+          });
+        };
+        const toModel = (overrides?: Partial<Fixture>): Fixture => ({
+          id: fx.id,
+          room_id: fx.room_id,
+          name: fx.name,
+          spec: fx.spec,
+          origin: fx.origin,
+          facing: fx.facing,
+          width: fx.width_mm,
+          depth: fx.depth_mm,
+          height: fx.height_mm,
+          elevation: fx.elevation_mm,
+          preset_id: fx.preset_id,
+          ...overrides,
+        });
+        return (
+          <details open className="prop-section" data-testid="fixture-properties-section">
+            <summary>
+              主要住宅設備{fx.is_auto_placed ? "（自動配置プレビュー）" : ""}
+            </summary>
+            <div className="prop-form">
+              <label>
+                定番プリセット
+                <select
+                  aria-label="設備プリセット"
+                  value={fx.preset_id ?? ""}
+                  disabled={locked}
+                  onChange={(e) => {
+                    const preset = STANDARD_FIXTURE_PRESETS.find(
+                      (p) => p.id === e.target.value,
+                    );
+                    if (!preset) return;
+                    persistFixture(
+                      toModel({
+                        name: preset.name,
+                        spec: preset.spec,
+                        width: preset.width,
+                        depth: preset.depth,
+                        height: preset.height,
+                        preset_id: preset.id,
+                      }),
+                      `設備プリセットを変更: ${preset.label}`,
+                    );
+                  }}
+                >
+                  <option value="">カスタム</option>
+                  {STANDARD_FIXTURE_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                幅 (mm)
+                <input
+                  type="number"
+                  min={200}
+                  disabled={locked}
+                  value={fx.width_mm}
+                  onChange={(e) => {
+                    const w = Math.max(200, Number(e.target.value) || fx.width_mm);
+                    persistFixture(toModel({ width: w, preset_id: null }), "設備幅を変更");
+                  }}
+                />
+              </label>
+              <label>
+                奥行 (mm)
+                <input
+                  type="number"
+                  min={200}
+                  disabled={locked}
+                  value={fx.depth_mm}
+                  onChange={(e) => {
+                    const d = Math.max(200, Number(e.target.value) || fx.depth_mm);
+                    persistFixture(toModel({ depth: d, preset_id: null }), "設備奥行を変更");
+                  }}
+                />
+              </label>
+              <label>
+                向き
+                <select
+                  value={fx.facing}
+                  disabled={locked}
+                  onChange={(e) =>
+                    persistFixture(
+                      toModel({ facing: e.target.value as CardinalSide }),
+                      "設備の向きを変更",
+                    )
+                  }
+                >
+                  <option value="north">北向き</option>
+                  <option value="east">東向き</option>
+                  <option value="south">南向き</option>
+                  <option value="west">西向き</option>
+                </select>
+              </label>
+              <button
+                type="button"
+                disabled={locked}
+                onClick={() =>
+                  persistFixture(
+                    toModel({ facing: ROTATE_CW_SIDE[fx.facing] }),
+                    "設備を90°回転",
+                  )
+                }
+              >
+                90°回転
+              </button>
+
+              {fx.spec.kind === "kitchen" && (
+                <>
+                  <label>
+                    <input
+                      type="checkbox"
+                      disabled={locked}
+                      checked={Boolean(fx.spec.has_cupboard)}
+                      onChange={(e) => {
+                        if (fx.spec.kind !== "kitchen") return;
+                        persistFixture(
+                          toModel({
+                            spec: { ...fx.spec, has_cupboard: e.target.checked },
+                          }),
+                          "背面カップボードを切替",
+                        );
+                      }}
+                    />
+                    背面カップボードあり
+                  </label>
+                  {fx.spec.layout === "l_style" && (
+                    <label>
+                      L型折れ方向
+                      <select
+                        value={fx.spec.l_turn_side ?? "right"}
+                        disabled={locked}
+                        onChange={(e) => {
+                          if (fx.spec.kind !== "kitchen") return;
+                          persistFixture(
+                            toModel({
+                              spec: {
+                                ...fx.spec,
+                                l_turn_side: e.target.value as SwingSide,
+                              },
+                            }),
+                            "L型折れ方向を変更",
+                          );
+                        }}
+                      >
+                        <option value="right">右折れ</option>
+                        <option value="left">左折れ</option>
+                      </select>
+                    </label>
+                  )}
+                </>
+              )}
+
+              {fx.spec.kind === "toilet" && (
+                <>
+                  <label>
+                    トイレ様式
+                    <select
+                      value={fx.spec.style}
+                      disabled={locked}
+                      onChange={(e) => {
+                        if (fx.spec.kind !== "toilet") return;
+                        const style = e.target.value as ToiletStyle;
+                        persistFixture(
+                          toModel({
+                            spec: { ...fx.spec, style },
+                            depth: style === "tanked" ? 760 : 670,
+                            preset_id:
+                              style === "tanked" ? "toilet_tanked" : "toilet_tankless",
+                          }),
+                          "トイレ様式を変更",
+                        );
+                      }}
+                    >
+                      <option value="tanked">タンクあり</option>
+                      <option value="tankless">タンクレス</option>
+                    </select>
+                  </label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      disabled={locked}
+                      checked={Boolean(fx.spec.has_handwash_counter)}
+                      onChange={(e) => {
+                        if (fx.spec.kind !== "toilet") return;
+                        persistFixture(
+                          toModel({
+                            spec: {
+                              ...fx.spec,
+                              has_handwash_counter: e.target.checked,
+                            },
+                          }),
+                          "手洗いカウンターを切替",
+                        );
+                      }}
+                    />
+                    側面手洗いカウンターあり
+                  </label>
+                </>
+              )}
+
+              {!fx.is_auto_placed && (
+                <button
+                  type="button"
+                  className="danger-btn"
+                  disabled={locked}
+                  onClick={() =>
+                    onApplyHumanPatch({
+                      idempotency_key: crypto.randomUUID(),
+                      source: "human",
+                      description: `設備「${fx.name}」を削除`,
+                      operations: [
+                        {
+                          op: "remove_fixture",
+                          floor_id: sel.floor_id,
+                          fixture_id: fx.id,
+                        },
+                      ],
+                    })
+                  }
+                >
+                  設備を削除
+                </button>
+              )}
+            </div>
+          </details>
+        );
+      })()}
     </div>
   );
 }

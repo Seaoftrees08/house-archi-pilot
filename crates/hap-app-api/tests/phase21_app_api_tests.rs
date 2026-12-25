@@ -59,6 +59,7 @@ fn setup_controller_with_1f() -> (AppController, FloorId) {
         columns: vec![],
         openings: vec![],
         stairs: vec![],
+        fixtures: Vec::new(),
     });
     let ctrl = AppController::with_default_store(doc, None)
         .with_validation_profile(ValidationProfile::BlueprintFull);

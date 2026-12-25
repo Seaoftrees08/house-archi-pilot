@@ -162,6 +162,7 @@ fn t_st_04_circ_rules_and_preferences() {
             },
         ],
         stairs: vec![],
+        fixtures: Vec::new(),
     });
 
     let rep = validate_document(&doc2, &bp_cfg());

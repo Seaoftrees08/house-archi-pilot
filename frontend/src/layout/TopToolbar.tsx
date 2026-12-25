@@ -32,6 +32,10 @@ export function TopToolbar({
   const setShowUnderlay = useUiStore((s) => s.setShowUnderlay);
   const showCirculation = useUiStore((s) => s.showCirculation);
   const setShowCirculation = useUiStore((s) => s.setShowCirculation);
+  const showFixtures = useUiStore((s) => s.showFixtures);
+  const setShowFixtures = useUiStore((s) => s.setShowFixtures);
+  const showFurnitureGuides = useUiStore((s) => s.showFurnitureGuides);
+  const setShowFurnitureGuides = useUiStore((s) => s.setShowFurnitureGuides);
   const rightSidebarOpen = useUiStore((s) => s.rightSidebarOpen);
   const setRightSidebarOpen = useUiStore((s) => s.setRightSidebarOpen);
   const bottomPanelOpen = useUiStore((s) => s.bottomPanelOpen);
@@ -148,6 +152,26 @@ export function TopToolbar({
           title="全館の静的動線グラフと到達不能室を表示"
         >
           動線表示
+        </button>
+
+        <button
+          type="button"
+          className={showFixtures ? "toggle-on" : ""}
+          aria-pressed={showFixtures}
+          onClick={() => setShowFixtures(!showFixtures)}
+          title="主要住宅設備シンボルの表示切替"
+        >
+          設備表示
+        </button>
+
+        <button
+          type="button"
+          className={showFurnitureGuides ? "toggle-on" : ""}
+          aria-pressed={showFurnitureGuides}
+          onClick={() => setShowFurnitureGuides(!showFurnitureGuides)}
+          title="家具スケール視覚ガイドの表示切替（スコア非連動）"
+        >
+          家具目安
         </button>
 
         <label htmlFor="area-unit-selector">単位:</label>

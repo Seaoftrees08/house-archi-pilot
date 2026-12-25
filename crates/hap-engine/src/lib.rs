@@ -1,10 +1,10 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use hap_model::{
-    CirculationPreferences, Column, ColumnId, ConstructionMethod, CoreError, DesignBrief, Floor,
-    FloorId, LockTarget, Mm, ModuleGrid, Opening, OpeningId, PluginId, Point2, ProjectDocument,
-    Roof, Room, RoomId, Site, Stair, StairId, Wall, WallId, point_on_polygon_boundary,
-    wall_touches_room_boundary,
+    CirculationPreferences, Column, ColumnId, ConstructionMethod, CoreError, DesignBrief, Fixture,
+    FixtureId, Floor, FloorId, LockTarget, Mm, ModuleGrid, Opening, OpeningId, PluginId, Point2,
+    ProjectDocument, Roof, Room, RoomId, Site, Stair, StairId, Wall, WallId,
+    point_on_polygon_boundary, wall_touches_room_boundary,
 };
 use hap_validator::{
     FloorPlanMetrics, Severity, ValidationConfig, ValidationProfile, ValidationReport,
@@ -131,6 +131,18 @@ pub enum PatchOp {
     RemoveStair {
         floor_id: FloorId,
         stair_id: StairId,
+    },
+    AddFixture {
+        floor_id: FloorId,
+        fixture: Fixture,
+    },
+    UpdateFixture {
+        floor_id: FloorId,
+        fixture: Fixture,
+    },
+    RemoveFixture {
+        floor_id: FloorId,
+        fixture_id: FixtureId,
     },
     SetLock {
         target: LockTarget,
@@ -803,6 +815,30 @@ impl PatchEngine {
                         violations.push(stair_id.to_string());
                     }
                 }
+                PatchOp::AddFixture { floor_id, fixture } => {
+                    if locks.is_effectively_locked(doc, &LockTarget::Floor(*floor_id))
+                        || locks.is_effectively_locked(doc, &LockTarget::Fixture(fixture.id))
+                    {
+                        violations.push(fixture.id.to_string());
+                    }
+                }
+                PatchOp::UpdateFixture { floor_id, fixture } => {
+                    if locks.is_effectively_locked(doc, &LockTarget::Floor(*floor_id))
+                        || locks.is_effectively_locked(doc, &LockTarget::Fixture(fixture.id))
+                    {
+                        violations.push(fixture.id.to_string());
+                    }
+                }
+                PatchOp::RemoveFixture {
+                    floor_id,
+                    fixture_id,
+                } => {
+                    if locks.is_effectively_locked(doc, &LockTarget::Floor(*floor_id))
+                        || locks.is_effectively_locked(doc, &LockTarget::Fixture(*fixture_id))
+                    {
+                        violations.push(fixture_id.to_string());
+                    }
+                }
                 PatchOp::UpdateDesignBrief { .. }
                 | PatchOp::UpdateCirculationPreferences { .. } => {
                     // DesignBrief / CirculationPreferences は部材ロック（LockSet）対象外（AI変更は承認制のみで保護）。
@@ -1065,6 +1101,42 @@ fn apply_single_op(doc: &mut ProjectDocument, op: &PatchOp) -> Result<(), Engine
                 return Err(EngineError::EntityNotFound(format!("stair {stair_id}")));
             }
             doc.locks.locked_stairs.remove(stair_id);
+        }
+        PatchOp::AddFixture { floor_id, fixture } => {
+            if doc
+                .building
+                .floors
+                .iter()
+                .any(|f| f.fixtures.iter().any(|fx| fx.id == fixture.id))
+            {
+                return Err(EngineError::DuplicateEntityId(format!(
+                    "fixture {}",
+                    fixture.id
+                )));
+            }
+            let floor = find_floor_mut(doc, *floor_id)?;
+            floor.fixtures.push(fixture.clone());
+        }
+        PatchOp::UpdateFixture { floor_id, fixture } => {
+            let floor = find_floor_mut(doc, *floor_id)?;
+            let target = floor
+                .fixtures
+                .iter_mut()
+                .find(|fx| fx.id == fixture.id)
+                .ok_or_else(|| EngineError::EntityNotFound(format!("fixture {}", fixture.id)))?;
+            *target = fixture.clone();
+        }
+        PatchOp::RemoveFixture {
+            floor_id,
+            fixture_id,
+        } => {
+            let floor = find_floor_mut(doc, *floor_id)?;
+            let before = floor.fixtures.len();
+            floor.fixtures.retain(|fx| fx.id != *fixture_id);
+            if floor.fixtures.len() == before {
+                return Err(EngineError::EntityNotFound(format!("fixture {fixture_id}")));
+            }
+            doc.locks.locked_fixtures.remove(fixture_id);
         }
         PatchOp::SetLock { target, locked } => {
             doc.locks.set_locked(target, *locked);

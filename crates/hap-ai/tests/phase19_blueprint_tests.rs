@@ -44,6 +44,7 @@ fn setup_doc(grid: ModuleGrid, north_deg: f64, road_edge_idx: usize) -> hap_mode
         columns: Vec::new(),
         openings: Vec::new(),
         stairs: Vec::new(),
+        fixtures: Vec::new(),
     });
     doc
 }

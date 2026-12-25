@@ -48,6 +48,7 @@ fn make_base_doc_and_valid_proposal(secret_token: &str) -> (PatchEngine, Pending
         columns: vec![],
         openings: vec![],
         stairs: vec![],
+        fixtures: Vec::new(),
     });
     let engine = PatchEngine::with_config(
         doc,

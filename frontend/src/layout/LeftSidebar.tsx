@@ -351,6 +351,27 @@ export function LeftSidebar({
                           {inc.is_locked && <span>🔒</span>}
                         </button>
                       ))}
+                      {(f.fixtures ?? []).map((fx) => (
+                        <button
+                          key={fx.id}
+                          type="button"
+                          className={`tree-item child ${
+                            properties.selection.kind === "fixture" &&
+                            properties.selection.id === fx.id
+                              ? "selected"
+                              : ""
+                          }`}
+                          onClick={() =>
+                            onSelectElement({ kind: "fixture", id: fx.id })
+                          }
+                        >
+                          <span>
+                            {fx.name}
+                            {fx.is_auto_placed ? " (自動)" : ""}
+                          </span>
+                          {fx.is_locked && <span>🔒</span>}
+                        </button>
+                      ))}
                     </div>
                   )}
                 </div>

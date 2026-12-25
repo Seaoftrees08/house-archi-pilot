@@ -676,4 +676,116 @@ describe("Phase 22 Slice A: 複数モデル登録・レビュー選択ダイア�
       ).toBeInTheDocument();
     });
   });
+
+  it("Slice B-3: 設備シンボル・家具ガイド表示切替・自動配置設備のadd_fixture永続化", async () => {
+    const user = userEvent.setup();
+    const vm = createDefaultMockViewModel();
+    const f1 = vm.floorplan.floors[0];
+    f1.fixtures = [
+      {
+        id: "fx-auto-kitchen",
+        room_id: "r1",
+        name: "システムキッチン",
+        spec: {
+          kind: "kitchen",
+          layout: "i_style",
+          aisle_width_mm: 950,
+          has_cupboard: false,
+        },
+        origin: { x: 2600, y: 3500 },
+        polygon: [
+          { x: 50, y: 3500 },
+          { x: 2600, y: 3500 },
+          { x: 2600, y: 2850 },
+          { x: 50, y: 2850 },
+        ],
+        facing: "south",
+        width_mm: 2550,
+        depth_mm: 650,
+        height_mm: 850,
+        elevation_mm: 0,
+        preset_id: "kitchen_i_2550",
+        is_auto_placed: true,
+        is_locked: false,
+      },
+      {
+        id: "fx-toilet-tanked",
+        room_id: "r2",
+        name: "トイレ",
+        spec: {
+          kind: "toilet",
+          style: "tanked",
+          has_handwash_counter: false,
+        },
+        origin: { x: 4000, y: 3500 },
+        polygon: [
+          { x: 3600, y: 3500 },
+          { x: 4000, y: 3500 },
+          { x: 4000, y: 2740 },
+          { x: 3600, y: 2740 },
+        ],
+        facing: "south",
+        width_mm: 400,
+        depth_mm: 760,
+        height_mm: 900,
+        elevation_mm: 0,
+        preset_id: "toilet_tanked",
+        is_auto_placed: false,
+        is_locked: false,
+      },
+    ];
+    f1.furniture_guides = [
+      {
+        room_id: "r1",
+        kind: "dining_set",
+        polygon: [
+          { x: 500, y: 500 },
+          { x: 2000, y: 500 },
+          { x: 2000, y: 1350 },
+          { x: 500, y: 1350 },
+        ],
+        facing: "south",
+        width_mm: 1500,
+        depth_mm: 850,
+        label: "ダイニング",
+      },
+    ];
+
+    const baseClient = createInMemoryMockClient(vm);
+    const dispatchSpy = vi.spyOn(baseClient, "dispatchCommand");
+    render(<App client={baseClient} />);
+
+    // Layer 3.5: 設備シンボルと家具ガイドが初期表示されている
+    const svg = await screen.findByTestId("floorplan-svg");
+    expect(svg.querySelector('[data-layer="fixtures"]')).not.toBeNull();
+    expect(svg.querySelector('[data-fixture-kind="kitchen"]')).not.toBeNull();
+    expect(svg.querySelector('[data-fixture-kind="toilet"]')).not.toBeNull();
+    expect(svg.querySelector('[data-layer="furniture-guides"]')).not.toBeNull();
+
+    // 表示トグル OFF で非表示になる
+    await user.click(screen.getByRole("button", { name: "家具目安" }));
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("floorplan-svg").querySelector('[data-layer="furniture-guides"]'),
+      ).toBeNull();
+    });
+
+    // 自動配置キッチンを選択してプリセット変更 -> add_fixture が発行される
+    const kitchenEl = screen
+      .getByTestId("floorplan-svg")
+      .querySelector('[data-fixture-id="fx-auto-kitchen"]');
+    expect(kitchenEl).not.toBeNull();
+    await user.click(kitchenEl!);
+    await user.click(screen.getByRole("tab", { name: "Properties" }));
+    const presetSelect = await screen.findByLabelText("設備プリセット");
+    await user.selectOptions(presetSelect, "kitchen_l_2550");
+
+    await waitFor(() => {
+      const calledAdd = dispatchSpy.mock.calls.some(([cmd]) => {
+        if (cmd.command !== "apply_human_patch") return false;
+        return cmd.batch.operations.some((op) => op.op === "add_fixture");
+      });
+      expect(calledAdd).toBe(true);
+    });
+  });
 });

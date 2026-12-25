@@ -240,7 +240,8 @@ export type LockTarget =
   | { kind: "wall"; id: string }
   | { kind: "column"; id: string }
   | { kind: "opening"; id: string }
-  | { kind: "stair"; id: string };
+  | { kind: "stair"; id: string }
+  | { kind: "fixture"; id: string };
 
 export type SelectionTarget =
   | { kind: "none" }
@@ -251,7 +252,8 @@ export type SelectionTarget =
   | { kind: "wall"; id: string }
   | { kind: "column"; id: string }
   | { kind: "opening"; id: string }
-  | { kind: "stair"; id: string };
+  | { kind: "stair"; id: string }
+  | { kind: "fixture"; id: string };
 
 export type SelectedElementProperties =
   | { kind: "site"; site: Site; is_effectively_locked: boolean }
@@ -270,7 +272,13 @@ export type SelectedElementProperties =
   | { kind: "wall"; floor_id: string; wall: Wall; is_effectively_locked: boolean }
   | { kind: "column"; floor_id: string; column: Column; is_effectively_locked: boolean }
   | { kind: "opening"; floor_id: string; opening: Opening; is_effectively_locked: boolean }
-  | { kind: "stair"; floor_id: string; stair: Stair; is_effectively_locked: boolean };
+  | { kind: "stair"; floor_id: string; stair: Stair; is_effectively_locked: boolean }
+  | {
+      kind: "fixture";
+      floor_id: string;
+      fixture: FixtureViewDto;
+      is_effectively_locked: boolean;
+    };
 
 export type ChangeSource = "human" | "ai_proposal";
 
@@ -357,6 +365,9 @@ export type PatchOp =
   | { op: "add_stair"; floor_id: string; stair: Stair }
   | { op: "update_stair"; floor_id: string; stair: Stair }
   | { op: "remove_stair"; floor_id: string; stair_id: string }
+  | { op: "add_fixture"; floor_id: string; fixture: Fixture }
+  | { op: "update_fixture"; floor_id: string; fixture: Fixture }
+  | { op: "remove_fixture"; floor_id: string; fixture_id: string }
   | { op: "set_lock"; target: LockTarget; locked: boolean }
   | { op: "update_design_brief"; brief: DesignBrief | null }
   | {
@@ -528,6 +539,94 @@ export interface RoofViewDto {
   is_locked: boolean;
 }
 
+export type KitchenLayout =
+  | "i_style"
+  | "l_style"
+  | "peninsula"
+  | "island"
+  | "parallel_two_row";
+
+export type ToiletStyle = "tanked" | "tankless";
+
+export type VanityStyle = "single_bowl" | "wide_counter" | "double_bowl";
+
+export type FixtureSpec =
+  | {
+      kind: "kitchen";
+      layout: KitchenLayout;
+      secondary_length_mm?: number | null;
+      l_turn_side?: SwingSide | null;
+      aisle_width_mm?: number | null;
+      has_cupboard?: boolean;
+    }
+  | {
+      kind: "toilet";
+      style: ToiletStyle;
+      has_handwash_counter?: boolean;
+    }
+  | {
+      kind: "vanity";
+      style: VanityStyle;
+    }
+  | {
+      kind: "washing_machine";
+      is_drum_type?: boolean;
+    }
+  | {
+      kind: "bathtub";
+      unit_size_code: string;
+    };
+
+export interface Fixture {
+  id: string;
+  room_id?: string | null;
+  name: string;
+  spec: FixtureSpec;
+  origin: Point2;
+  facing: CardinalSide;
+  width: number;
+  depth: number;
+  height: number;
+  elevation?: number;
+  preset_id?: string | null;
+}
+
+export interface FixtureViewDto {
+  id: string;
+  room_id: string | null;
+  name: string;
+  spec: FixtureSpec;
+  origin: Point2;
+  polygon: Point2[];
+  secondary_polygons?: Point2[][];
+  facing: CardinalSide;
+  width_mm: number;
+  depth_mm: number;
+  height_mm: number;
+  elevation_mm: number;
+  preset_id: string | null;
+  is_auto_placed: boolean;
+  is_locked: boolean;
+}
+
+export type FurnitureGuideKind =
+  | "dining_set"
+  | "sofa"
+  | "low_table"
+  | "double_bed"
+  | "single_bed"
+  | "study_desk";
+
+export interface FurnitureGuideViewDto {
+  room_id: string;
+  kind: FurnitureGuideKind;
+  polygon: Point2[];
+  facing: CardinalSide;
+  width_mm: number;
+  depth_mm: number;
+  label: string;
+}
+
 export interface FloorViewDto {
   id: string;
   floor_index: number;
@@ -542,6 +641,8 @@ export interface FloorViewDto {
   stairs: StairViewDto[];
   incoming_stairs?: IncomingStairViewDto[];
   outer_dimensions?: DimensionLineViewDto[];
+  fixtures?: FixtureViewDto[];
+  furniture_guides?: FurnitureGuideViewDto[];
   is_locked: boolean;
 }
 

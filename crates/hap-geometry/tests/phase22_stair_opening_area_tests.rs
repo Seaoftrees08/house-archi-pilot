@@ -210,6 +210,7 @@ fn t_st_02_opening_semantic_role_classification_all_seven_roles() {
         columns: vec![],
         openings: vec![],
         stairs: vec![],
+        fixtures: Vec::new(),
     };
 
     let op = |wall_id, kind, off, w, h, sill| Opening {

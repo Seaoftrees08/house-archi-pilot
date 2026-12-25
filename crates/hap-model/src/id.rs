@@ -61,6 +61,7 @@ define_uuid_id!(WallId);
 define_uuid_id!(ColumnId);
 define_uuid_id!(OpeningId);
 define_uuid_id!(StairId);
+define_uuid_id!(FixtureId);
 define_uuid_id!(MaterialRefId);
 
 /// プラグイン識別子（小文字英数字・`-`・`_` のみ許可）。

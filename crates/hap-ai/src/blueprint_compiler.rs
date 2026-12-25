@@ -83,7 +83,8 @@ fn check_locks(engine: &PatchEngine, scope: &BlueprintScope) -> Result<(), Bluep
                 || !locks.locked_walls.is_empty()
                 || !locks.locked_columns.is_empty()
                 || !locks.locked_openings.is_empty()
-                || !locks.locked_stairs.is_empty();
+                || !locks.locked_stairs.is_empty()
+                || !locks.locked_fixtures.is_empty();
             if any_lock {
                 return Err(BlueprintCompileError::DocumentContainsLockedElement);
             }
@@ -115,6 +116,10 @@ fn check_locks(engine: &PatchEngine, scope: &BlueprintScope) -> Result<(), Bluep
                     .stairs
                     .iter()
                     .any(|s| locks.locked_stairs.contains(&s.id))
+                || floor
+                    .fixtures
+                    .iter()
+                    .any(|fx| locks.locked_fixtures.contains(&fx.id))
                 || doc.building.floors.iter().any(|f| {
                     f.stairs.iter().any(|s| {
                         (s.from_floor == *floor_id || s.to_floor == *floor_id)
@@ -2199,6 +2204,7 @@ pub fn compile_floorplan_blueprint(
                             columns: Vec::new(),
                             openings: Vec::new(),
                             stairs: Vec::new(),
+                            fixtures: Vec::new(),
                         },
                     });
                 } else {

@@ -65,6 +65,7 @@ fn t_st_03_stair_no_double_count_and_standalone_stair_included() {
             turn_direction: StairTurnDirection::Clockwise,
             corner_style: StairCornerStyle::FlatLanding,
         }],
+        fixtures: Vec::new(),
     });
     let est_s = estimate_project(&standalone).unwrap();
     assert!((est_s.floor_breakdown[0].stair_area_m2 - 8.0).abs() < 1e-6);
@@ -114,6 +115,7 @@ fn t_st_03_balcony_1m_2m_and_inner_balcony_rules() {
         columns: vec![],
         openings: vec![],
         stairs: vec![],
+        fixtures: Vec::new(),
     });
 
     let est = estimate_project(&doc).unwrap();
@@ -178,6 +180,7 @@ fn t_st_03_balcony_1m_2m_and_inner_balcony_rules() {
         columns: vec![],
         openings: vec![],
         stairs: vec![],
+        fixtures: Vec::new(),
     });
     let est_in = estimate_project(&inner_doc).unwrap();
     let fi = &est_in.floor_breakdown[0];

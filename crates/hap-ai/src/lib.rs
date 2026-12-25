@@ -1342,6 +1342,10 @@ pub(crate) fn floor_has_any_locked_element(
             .stairs
             .iter()
             .any(|s| doc.locks.locked_stairs.contains(&s.id))
+        || floor
+            .fixtures
+            .iter()
+            .any(|fx| doc.locks.locked_fixtures.contains(&fx.id))
 }
 
 fn build_existing_floors_grid_context(doc: &ProjectDocument) -> Vec<serde_json::Value> {
@@ -2998,6 +3002,9 @@ pub(crate) fn op_priority_bucket(op: &PatchOp) -> u8 {
         PatchOp::AddStair { .. }
         | PatchOp::UpdateStair { .. }
         | PatchOp::RemoveStair { .. }
+        | PatchOp::AddFixture { .. }
+        | PatchOp::UpdateFixture { .. }
+        | PatchOp::RemoveFixture { .. }
         | PatchOp::AddRoom { .. }
         | PatchOp::UpdateRoom { .. }
         | PatchOp::AddColumn { .. }

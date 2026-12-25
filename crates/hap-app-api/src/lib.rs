@@ -27,11 +27,13 @@ pub use hap_model::{
     ALL_DESIGN_PRINCIPLE_AXES, AiActivityItem, AiActivityKind, AiActivityStatus,
     AiChatMessageRecord, AiSessionRecord, CardinalSide, CirculationGoalPriority,
     CirculationPreferences, CirculationTemplateId, Column, ColumnId, ColumnKind,
-    ConstructionMethod, DesignBrief, DesignPrincipleAxis, Floor, FloorId,
-    LifestyleCirculationGoal, LockTarget, MaterialRefId, Mm, ModuleGrid, Opening, OpeningId,
-    OpeningKind, OpeningSemanticRole, PluginId, Point2, ProjectDocument, RoadEdge, Roof, RoofKind,
-    Room, RoomId, RoomKind, Site, SiteRegulations, Stair, StairCornerStyle, StairId, StairKind,
-    StairTurnDirection, StoredBlueprintSnapshot, SwingDirection, SwingSide, Wall, WallId, WallRole,
+    ConstructionMethod, DesignBrief, DesignPrincipleAxis, Fixture, FixtureId, FixtureSpec, Floor,
+    FloorId, FurnitureGuideKind, KitchenLayout, LifestyleCirculationGoal, LockTarget,
+    MaterialRefId, Mm, ModuleGrid, Opening, OpeningId, OpeningKind, OpeningSemanticRole, PluginId,
+    Point2, ProjectDocument, RoadEdge, Roof, RoofKind, Room, RoomId, RoomKind, Site,
+    SiteRegulations, Stair, StairCornerStyle, StairId, StairKind, StairTurnDirection,
+    StoredBlueprintSnapshot, SwingDirection, SwingSide, ToiletStyle, VanityStyle, Wall, WallId,
+    WallRole,
 };
 use hap_plugin_api::{PluginError, PluginExtensionPatch, PluginHost};
 use hap_storage::{
@@ -96,6 +98,9 @@ pub enum SelectionTarget {
     Stair {
         id: StairId,
     },
+    Fixture {
+        id: FixtureId,
+    },
 }
 
 /// 選択中要素の現在パラメータと有効ロック状態（Properties パネル表示用）。
@@ -142,6 +147,11 @@ pub enum SelectedElementProperties {
     Stair {
         floor_id: FloorId,
         stair: Stair,
+        is_effectively_locked: bool,
+    },
+    Fixture {
+        floor_id: FloorId,
+        fixture: FixtureViewDto,
         is_effectively_locked: bool,
     },
 }
@@ -394,6 +404,39 @@ pub struct RoofViewDto {
 }
 
 /// 描画用の階 DTO（Read-Only）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FixtureViewDto {
+    pub id: String,
+    pub room_id: Option<String>,
+    pub name: String,
+    pub spec: FixtureSpec,
+    pub origin: Point2,
+    pub polygon: Vec<Point2>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secondary_polygons: Vec<Vec<Point2>>,
+    pub facing: CardinalSide,
+    pub width_mm: i64,
+    pub depth_mm: i64,
+    pub height_mm: i64,
+    pub elevation_mm: i64,
+    pub preset_id: Option<String>,
+    pub is_auto_placed: bool,
+    pub is_locked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FurnitureGuideViewDto {
+    pub room_id: String,
+    pub kind: FurnitureGuideKind,
+    pub polygon: Vec<Point2>,
+    pub facing: CardinalSide,
+    pub width_mm: i64,
+    pub depth_mm: i64,
+    pub label: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FloorViewDto {
@@ -412,7 +455,63 @@ pub struct FloorViewDto {
     pub incoming_stairs: Vec<IncomingStairViewDto>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outer_dimensions: Vec<DimensionLineViewDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixtures: Vec<FixtureViewDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub furniture_guides: Vec<FurnitureGuideViewDto>,
     pub is_locked: bool,
+}
+
+fn fixture_to_dto(
+    doc: &ProjectDocument,
+    floor: &Floor,
+    fx: &Fixture,
+    is_auto_placed: bool,
+) -> FixtureViewDto {
+    let geom = geometry::compute_fixture_polygons(fx);
+    let is_locked = if is_auto_placed {
+        doc.locks
+            .is_effectively_locked(doc, &LockTarget::Floor(floor.id))
+    } else {
+        doc.locks
+            .is_effectively_locked(doc, &LockTarget::Fixture(fx.id))
+    };
+    FixtureViewDto {
+        id: fx.id.to_string(),
+        room_id: fx.room_id.map(|r| r.to_string()),
+        name: fx.name.clone(),
+        spec: fx.spec.clone(),
+        origin: fx.origin,
+        polygon: geom.polygon,
+        secondary_polygons: geom.secondary_polygons,
+        facing: fx.facing,
+        width_mm: fx.width.0,
+        depth_mm: fx.depth.0,
+        height_mm: fx.height.0,
+        elevation_mm: fx.elevation.0,
+        preset_id: fx.preset_id.clone(),
+        is_auto_placed,
+        is_locked,
+    }
+}
+
+fn build_floor_fixture_dtos(doc: &ProjectDocument, floor: &Floor) -> Vec<FixtureViewDto> {
+    let mut out: Vec<FixtureViewDto> = floor
+        .fixtures
+        .iter()
+        .map(|fx| fixture_to_dto(doc, floor, fx, false))
+        .collect();
+    let explicit_rooms: std::collections::BTreeSet<RoomId> =
+        floor.fixtures.iter().filter_map(|fx| fx.room_id).collect();
+    for room in &floor.rooms {
+        if explicit_rooms.contains(&room.id) {
+            continue;
+        }
+        for fx in geometry::compute_default_room_fixtures(floor, room) {
+            out.push(fixture_to_dto(doc, floor, &fx, true));
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2256,6 +2355,19 @@ impl AppController {
                     stairs,
                     incoming_stairs,
                     outer_dimensions,
+                    fixtures: build_floor_fixture_dtos(doc, f),
+                    furniture_guides: geometry::compute_floor_furniture_guides(f)
+                        .into_iter()
+                        .map(|g| FurnitureGuideViewDto {
+                            room_id: g.room_id.to_string(),
+                            kind: g.kind,
+                            polygon: g.polygon,
+                            facing: g.facing,
+                            width_mm: g.width_mm,
+                            depth_mm: g.depth_mm,
+                            label: g.label,
+                        })
+                        .collect(),
                 }
             })
             .collect();
@@ -2582,6 +2694,19 @@ impl AppController {
                             .is_effectively_locked(doc, &LockTarget::Stair(s.id)),
                     })
             }),
+            SelectionTarget::Fixture { id } => {
+                let id_str = id.to_string();
+                doc.building.floors.iter().find_map(|f| {
+                    build_floor_fixture_dtos(doc, f)
+                        .into_iter()
+                        .find(|fx| fx.id == id_str)
+                        .map(|fixture| SelectedElementProperties::Fixture {
+                            floor_id: f.id,
+                            is_effectively_locked: fixture.is_locked,
+                            fixture,
+                        })
+                })
+            }
         }
     }
 
@@ -2664,6 +2789,26 @@ impl AppController {
                     "floor_id": floor_id,
                     "floor_name": floor_name,
                     "stair_kind": stair.kind,
+                }))
+            }
+            SelectedElementProperties::Fixture {
+                floor_id, fixture, ..
+            } => {
+                let floor_name = doc
+                    .building
+                    .floors
+                    .iter()
+                    .find(|f| f.id == floor_id)
+                    .map(|f| f.name.as_str())
+                    .unwrap_or("?");
+                Some(serde_json::json!({
+                    "kind": "fixture",
+                    "id": fixture.id,
+                    "floor_id": floor_id,
+                    "floor_name": floor_name,
+                    "name": fixture.name,
+                    "width_mm": fixture.width_mm,
+                    "depth_mm": fixture.depth_mm,
                 }))
             }
             SelectedElementProperties::Column {

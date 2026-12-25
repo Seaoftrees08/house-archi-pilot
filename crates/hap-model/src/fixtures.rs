@@ -283,6 +283,7 @@ pub fn sample_two_story_house() -> ProjectDocument {
             turn_direction: StairTurnDirection::default(),
             corner_style: StairCornerStyle::default(),
         }],
+        fixtures: Vec::new(),
     };
 
     let f2 = Floor {
@@ -438,6 +439,7 @@ pub fn sample_two_story_house() -> ProjectDocument {
             swing_direction: SwingDirection::None,
         }],
         stairs: vec![],
+        fixtures: Vec::new(),
     };
 
     ProjectDocument {
@@ -507,6 +509,7 @@ pub fn starter_project(name: &str, grid: ModuleGrid) -> ProjectDocument {
         columns: Vec::new(),
         openings: Vec::new(),
         stairs: Vec::new(),
+        fixtures: Vec::new(),
     });
     doc
 }

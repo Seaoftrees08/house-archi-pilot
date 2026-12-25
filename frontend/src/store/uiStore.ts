@@ -92,6 +92,8 @@ interface UiState {
   showUnderlay: boolean;
   showDimensions: boolean;
   showCirculation: boolean;
+  showFixtures: boolean;
+  showFurnitureGuides: boolean;
   aiActivitiesBySession: Record<string, AiActivityItem[]>;
 
   setActiveTool: (tool: ActiveTool) => void;
@@ -124,6 +126,8 @@ interface UiState {
   setShowUnderlay: (show: boolean) => void;
   setShowDimensions: (show: boolean) => void;
   setShowCirculation: (show: boolean) => void;
+  setShowFixtures: (show: boolean) => void;
+  setShowFurnitureGuides: (show: boolean) => void;
   upsertAiActivity: (item: AiActivityItem, sessionId?: string) => void;
   clearAiActivities: (sessionId?: string) => void;
 }
@@ -179,6 +183,8 @@ export const useUiStore = create<UiState>((set) => ({
   showUnderlay: false,
   showDimensions: true,
   showCirculation: false,
+  showFixtures: true,
+  showFurnitureGuides: true,
   aiActivitiesBySession: {},
 
   setActiveTool: (activeTool) => set({ activeTool }),
@@ -217,6 +223,8 @@ export const useUiStore = create<UiState>((set) => ({
   setShowUnderlay: (showUnderlay) => set({ showUnderlay }),
   setShowDimensions: (showDimensions) => set({ showDimensions }),
   setShowCirculation: (showCirculation) => set({ showCirculation }),
+  setShowFixtures: (showFixtures) => set({ showFixtures }),
+  setShowFurnitureGuides: (showFurnitureGuides) => set({ showFurnitureGuides }),
   upsertAiActivity: (item, sessionId = "default") =>
     set((s) => {
       const prev = s.aiActivitiesBySession[sessionId] ?? [];

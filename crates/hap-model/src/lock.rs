@@ -3,7 +3,9 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ColumnId, FloorId, OpeningId, Point2, ProjectDocument, RoomId, StairId, Wall, WallId};
+use crate::{
+    ColumnId, FixtureId, FloorId, OpeningId, Point2, ProjectDocument, RoomId, StairId, Wall, WallId,
+};
 
 /// 3 階層（階・部屋・個別部材）＋敷地/屋根のロック管理セット。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -15,6 +17,8 @@ pub struct LockSet {
     pub locked_columns: BTreeSet<ColumnId>,
     pub locked_openings: BTreeSet<OpeningId>,
     pub locked_stairs: BTreeSet<StairId>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub locked_fixtures: BTreeSet<FixtureId>,
     pub site_locked: bool,
     pub roof_locked: bool,
 }
@@ -36,6 +40,7 @@ pub enum LockTarget {
     Column(ColumnId),
     Opening(OpeningId),
     Stair(StairId),
+    Fixture(FixtureId),
 }
 
 /// AI の `get_locked_elements` ツール等で利用する解決済み有効ロック一覧。
@@ -50,6 +55,8 @@ pub struct ResolvedLocks {
     pub column_ids: BTreeSet<ColumnId>,
     pub opening_ids: BTreeSet<OpeningId>,
     pub stair_ids: BTreeSet<StairId>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub fixture_ids: BTreeSet<FixtureId>,
 }
 
 impl LockSet {
@@ -118,6 +125,17 @@ impl LockSet {
                 }
                 false
             }
+            LockTarget::Fixture(fixture_id) => {
+                if self.locked_fixtures.contains(fixture_id) {
+                    return true;
+                }
+                for floor in &doc.building.floors {
+                    if floor.fixtures.iter().any(|fx| &fx.id == fixture_id) {
+                        return self.locked_floors.contains(&floor.id);
+                    }
+                }
+                false
+            }
         }
     }
 
@@ -132,6 +150,7 @@ impl LockSet {
             LockTarget::Column(id) => update_set(&mut self.locked_columns, *id, locked),
             LockTarget::Opening(id) => update_set(&mut self.locked_openings, *id, locked),
             LockTarget::Stair(id) => update_set(&mut self.locked_stairs, *id, locked),
+            LockTarget::Fixture(id) => update_set(&mut self.locked_fixtures, *id, locked),
         }
     }
 
@@ -170,6 +189,11 @@ impl LockSet {
             for stair in &floor.stairs {
                 if self.is_effectively_locked(doc, &LockTarget::Stair(stair.id)) {
                     resolved.stair_ids.insert(stair.id);
+                }
+            }
+            for fixture in &floor.fixtures {
+                if self.is_effectively_locked(doc, &LockTarget::Fixture(fixture.id)) {
+                    resolved.fixture_ids.insert(fixture.id);
                 }
             }
         }

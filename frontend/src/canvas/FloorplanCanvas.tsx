@@ -197,6 +197,8 @@ export function FloorplanCanvas({
   const showUnderlay = useUiStore((s) => s.showUnderlay);
   const showDimensions = useUiStore((s) => s.showDimensions);
   const showCirculation = useUiStore((s) => s.showCirculation);
+  const showFixtures = useUiStore((s) => s.showFixtures);
+  const showFurnitureGuides = useUiStore((s) => s.showFurnitureGuides);
   const setViewport = useUiStore((s) => s.setViewport);
   const setGhostPreview = useUiStore((s) => s.setGhostPreview);
   const setStatusMessage = useUiStore((s) => s.setStatusMessage);
@@ -917,6 +919,206 @@ export function FloorplanCanvas({
             });
           })()}
         </g>
+
+        {/* Layer 3.5: 家具スケール視覚ガイド（スコア非連動・控えめ破線） */}
+        {showFurnitureGuides && (displayFloor?.furniture_guides ?? []).length > 0 && (
+          <g data-layer="furniture-guides" pointerEvents="none" opacity={0.45}>
+            {(displayFloor?.furniture_guides ?? []).map((g, idx) => {
+              const pts = g.polygon
+                .map((p) => {
+                  const s = mmToScreen(p, viewport);
+                  return `${s.sx},${s.sy}`;
+                })
+                .join(" ");
+              const cx =
+                g.polygon.reduce((acc, p) => acc + mmToScreen(p, viewport).sx, 0) /
+                Math.max(1, g.polygon.length);
+              const cy =
+                g.polygon.reduce((acc, p) => acc + mmToScreen(p, viewport).sy, 0) /
+                Math.max(1, g.polygon.length);
+              return (
+                <g key={`furn-${g.room_id}-${g.kind}-${idx}`}>
+                  <polygon
+                    points={pts}
+                    fill="rgba(148, 163, 184, 0.08)"
+                    stroke="#94a3b8"
+                    strokeWidth={1}
+                    strokeDasharray="4 3"
+                  />
+                  <text
+                    x={cx}
+                    y={cy}
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    fill="#94a3b8"
+                    fontSize={9}
+                  >
+                    {g.label}
+                  </text>
+                </g>
+              );
+            })}
+          </g>
+        )}
+
+        {/* Layer 3.5: 主要住宅設備シンボル */}
+        {showFixtures && (displayFloor?.fixtures ?? []).length > 0 && (
+          <g data-layer="fixtures">
+            {(displayFloor?.fixtures ?? []).map((fx) => {
+              const pts = fx.polygon
+                .map((p) => {
+                  const s = mmToScreen(p, viewport);
+                  return `${s.sx},${s.sy}`;
+                })
+                .join(" ");
+              const sPts = fx.polygon.map((p) => mmToScreen(p, viewport));
+              const minX = Math.min(...sPts.map((p) => p.sx));
+              const maxX = Math.max(...sPts.map((p) => p.sx));
+              const minY = Math.min(...sPts.map((p) => p.sy));
+              const maxY = Math.max(...sPts.map((p) => p.sy));
+              const w = Math.max(4, maxX - minX);
+              const h = Math.max(4, maxY - minY);
+              const cx = (minX + maxX) / 2;
+              const cy = (minY + maxY) / 2;
+              const isSelected =
+                viewModel.properties.selection.kind === "fixture" &&
+                viewModel.properties.selection.id === fx.id;
+              const stroke = isSelected ? "#3b82f6" : fx.is_auto_placed ? "#64748b" : "#cbd5e1";
+              const fill = isSelected
+                ? "rgba(59, 130, 246, 0.22)"
+                : fx.spec.kind === "kitchen"
+                  ? "rgba(251, 191, 36, 0.14)"
+                  : fx.spec.kind === "bathtub"
+                    ? "rgba(56, 189, 248, 0.18)"
+                    : "rgba(148, 163, 184, 0.16)";
+              return (
+                <g
+                  key={fx.id}
+                  data-fixture-id={fx.id}
+                  data-fixture-kind={fx.spec.kind}
+                  style={{ cursor: "pointer" }}
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    onSelectElement({ kind: "fixture", id: fx.id });
+                  }}
+                >
+                  {(fx.secondary_polygons ?? []).map((sp, sIdx) => (
+                    <polygon
+                      key={`sec-${sIdx}`}
+                      points={sp
+                        .map((p) => {
+                          const s = mmToScreen(p, viewport);
+                          return `${s.sx},${s.sy}`;
+                        })
+                        .join(" ")}
+                      fill={fill}
+                      stroke={stroke}
+                      strokeWidth={1.1}
+                      strokeDasharray={fx.is_auto_placed ? "3 2" : undefined}
+                    />
+                  ))}
+                  <polygon
+                    points={pts}
+                    fill={fill}
+                    stroke={stroke}
+                    strokeWidth={isSelected ? 2 : 1.3}
+                    strokeDasharray={fx.is_auto_placed ? "3 2" : undefined}
+                  />
+                  {fx.spec.kind === "kitchen" && (
+                    <g pointerEvents="none">
+                      <rect
+                        x={minX + w * 0.12}
+                        y={minY + h * 0.2}
+                        width={w * 0.26}
+                        height={h * 0.55}
+                        rx={2}
+                        fill="none"
+                        stroke={stroke}
+                        strokeWidth={0.9}
+                      />
+                      <circle cx={minX + w * 0.72} cy={minY + h * 0.35} r={Math.max(1.8, Math.min(w, h) * 0.12)} fill="none" stroke={stroke} strokeWidth={0.9} />
+                      <circle cx={minX + w * 0.84} cy={minY + h * 0.52} r={Math.max(1.6, Math.min(w, h) * 0.1)} fill="none" stroke={stroke} strokeWidth={0.9} />
+                      <circle cx={minX + w * 0.72} cy={minY + h * 0.68} r={Math.max(1.6, Math.min(w, h) * 0.1)} fill="none" stroke={stroke} strokeWidth={0.9} />
+                    </g>
+                  )}
+                  {fx.spec.kind === "toilet" && (
+                    <g pointerEvents="none">
+                      {fx.spec.style === "tanked" && (
+                        <rect
+                          x={minX + w * 0.12}
+                          y={minY + h * 0.08}
+                          width={w * 0.76}
+                          height={h * 0.24}
+                          rx={1}
+                          fill={fill}
+                          stroke={stroke}
+                          strokeWidth={0.9}
+                        />
+                      )}
+                      <ellipse
+                        cx={cx}
+                        cy={fx.spec.style === "tanked" ? minY + h * 0.64 : cy}
+                        rx={w * 0.34}
+                        ry={fx.spec.style === "tanked" ? h * 0.28 : h * 0.38}
+                        fill="none"
+                        stroke={stroke}
+                        strokeWidth={1}
+                      />
+                    </g>
+                  )}
+                  {fx.spec.kind === "vanity" && (
+                    <ellipse
+                      pointerEvents="none"
+                      cx={cx}
+                      cy={cy}
+                      rx={w * 0.28}
+                      ry={h * 0.28}
+                      fill="none"
+                      stroke={stroke}
+                      strokeWidth={0.9}
+                    />
+                  )}
+                  {fx.spec.kind === "washing_machine" && (
+                    <g pointerEvents="none">
+                      <circle
+                        cx={cx}
+                        cy={cy}
+                        r={Math.min(w, h) * 0.32}
+                        fill="none"
+                        stroke={stroke}
+                        strokeWidth={0.9}
+                        strokeDasharray={fx.spec.is_drum_type ? "3 2" : undefined}
+                      />
+                      <text
+                        x={cx}
+                        y={cy}
+                        textAnchor="middle"
+                        dominantBaseline="central"
+                        fill={stroke}
+                        fontSize={8}
+                      >
+                        W
+                      </text>
+                    </g>
+                  )}
+                  {fx.spec.kind === "bathtub" && (
+                    <rect
+                      pointerEvents="none"
+                      x={minX + w * 0.1}
+                      y={minY + h * 0.12}
+                      width={w * 0.8}
+                      height={h * 0.76}
+                      rx={4}
+                      fill="none"
+                      stroke={stroke}
+                      strokeWidth={1}
+                    />
+                  )}
+                </g>
+              );
+            })}
+          </g>
+        )}
 
         {/* Layer 4: 階段（下階投影 incoming_stairs -> 当該階 stairs） */}
         <g data-layer="stairs">

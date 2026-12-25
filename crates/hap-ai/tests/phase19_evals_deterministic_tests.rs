@@ -42,6 +42,7 @@ fn setup_doc(grid: ModuleGrid, north_deg: f64, road_idx: usize) -> hap_model::Pr
         columns: Vec::new(),
         openings: Vec::new(),
         stairs: Vec::new(),
+        fixtures: Vec::new(),
     });
     doc
 }
@@ -1258,6 +1259,7 @@ fn eval_l1_abnormal_8_fixtures() {
         columns: vec![],
         openings: vec![],
         stairs: vec![],
+        fixtures: Vec::new(),
     });
     let rep_a6 = validate_document(&doc_a6, &bp_cfg());
     assert!(

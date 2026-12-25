@@ -1,4 +1,6 @@
 pub mod area;
+pub mod fixture;
+pub mod furniture;
 pub mod opening;
 pub mod stair;
 
@@ -7,6 +9,11 @@ pub use area::{
     analyze_balcony_legal, compute_building_legal_areas, compute_floor_legal_areas,
     compute_floor_outer_dimensions,
 };
+pub use fixture::{
+    FixtureGeometry, FixturePreset, compute_default_room_fixtures, compute_fixture_polygons,
+    deterministic_auto_fixture_id, fixture_local_to_world, standard_fixture_presets,
+};
+pub use furniture::{FurnitureGuide, compute_floor_furniture_guides};
 pub use opening::{classify_opening_semantic_role, opening_endpoints, opening_exterior_normal_x1000};
 pub use stair::{
     STAIR_HALF_DIVIDER_MM, Segment2, StairGeometry2D, StairTreadLine, compute_stair_geometry,

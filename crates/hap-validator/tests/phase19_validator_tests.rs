@@ -57,6 +57,7 @@ fn make_floor(index: i32, name: &str) -> Floor {
         columns: Vec::new(),
         openings: Vec::new(),
         stairs: Vec::new(),
+        fixtures: Vec::new(),
     }
 }
 

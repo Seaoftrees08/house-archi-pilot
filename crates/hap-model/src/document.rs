@@ -415,6 +415,8 @@ pub struct Floor {
     pub columns: Vec<Column>,
     pub openings: Vec<Opening>,
     pub stairs: Vec<Stair>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixtures: Vec<Fixture>,
 }
 
 /// 部屋。
@@ -699,4 +701,108 @@ pub enum RoofKind {
     Hip,
     Shed,
     Flat,
+}
+
+/// キッチンレイアウト種別（5形状）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum KitchenLayout {
+    #[default]
+    IStyle,
+    LStyle,
+    Peninsula,
+    Island,
+    ParallelTwoRow,
+}
+
+/// トイレ様式（タンクあり / タンクレス）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ToiletStyle {
+    /// タンクあり（標準：奥行 760mm、背面タンク形状）
+    #[default]
+    Tanked,
+    /// タンクレス（一体型：奥行 670mm）
+    Tankless,
+}
+
+/// 洗面化粧台スタイル。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum VanityStyle {
+    #[default]
+    SingleBowl,
+    WideCounter,
+    DoubleBowl,
+}
+
+/// 主要住宅設備の仕様（種別別タグ付き）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FixtureSpec {
+    Kitchen {
+        layout: KitchenLayout,
+        /// L型時の副カウンター長（主カウンター端から正面側へ伸びる長さ、mm）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        secondary_length_mm: Option<Mm>,
+        /// L型時の左右勝手（`facing` 正面から見て Left 側へ折れるか Right 側へ折れるか）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        l_turn_side: Option<SwingSide>,
+        /// II型（ParallelTwoRow）の列間通路幅、または has_cupboard 時の背面カップボード離隔（mm、未指定時既定 950mm）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        aisle_width_mm: Option<Mm>,
+        /// 背面カップボード有無（奥行 450mm 固定基準、背面側へ aisle_width_mm 離して配置）。
+        #[serde(default)]
+        has_cupboard: bool,
+    },
+    Toilet {
+        style: ToiletStyle,
+        #[serde(default)]
+        has_handwash_counter: bool,
+    },
+    Vanity {
+        style: VanityStyle,
+    },
+    WashingMachine {
+        #[serde(default)]
+        is_drum_type: bool,
+    },
+    Bathtub {
+        unit_size_code: String,
+    },
+}
+
+/// 主要住宅設備（2D ポリゴン・3D メッシュを一意復元可能な永続モデル）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fixture {
+    pub id: crate::FixtureId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_id: Option<RoomId>,
+    pub name: String,
+    pub spec: FixtureSpec,
+    /// 設備ローカル原点（mm）：`facing`（正面＝使用者側）方向を +V、その右手を +U としたときの
+    /// **背面左端コーナー `(u=0, v=0)`** の建物ローカル座標。
+    pub origin: Point2,
+    pub facing: CardinalSide,
+    /// ローカル +U 方向（間口幅 W）、+V 方向（奥行 D）、高さ H、床面からの設置高さ elevation。
+    pub width: Mm,
+    pub depth: Mm,
+    pub height: Mm,
+    #[serde(default)]
+    pub elevation: Mm,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_id: Option<String>,
+}
+
+/// 家具スケール視覚ガイド種別（診断・スコア非連動の人間確認用ガイド）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum FurnitureGuideKind {
+    DiningSet,
+    Sofa,
+    LowTable,
+    DoubleBed,
+    SingleBed,
+    StudyDesk,
 }
