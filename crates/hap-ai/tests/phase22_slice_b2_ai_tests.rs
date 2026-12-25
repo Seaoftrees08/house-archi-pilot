@@ -289,4 +289,15 @@ fn t_st_05_compiler_auto_entrance_door_and_safe_2f_windows_and_stair_upgrade() {
             );
         }
     }
+
+    // 3. propose_circulation_preferences ツールが LLM 定義に登録されていること
+    let tools = hap_ai::providers::tool_definitions_for_mode(hap_ai::AiToolMode::DesignRouter);
+    let circ_tool = tools
+        .iter()
+        .find(|t| t.name == "propose_circulation_preferences")
+        .expect("propose_circulation_preferences must be registered in Stage1OrPatch");
+    assert!(
+        circ_tool.parameters["properties"]["lifestyle_goals"].is_object(),
+        "tool schema must declare lifestyle_goals"
+    );
 }

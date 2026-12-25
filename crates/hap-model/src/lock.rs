@@ -130,8 +130,11 @@ impl LockSet {
                     return true;
                 }
                 for floor in &doc.building.floors {
-                    if floor.fixtures.iter().any(|fx| &fx.id == fixture_id) {
-                        return self.locked_floors.contains(&floor.id);
+                    if let Some(fx) = floor.fixtures.iter().find(|fx| &fx.id == fixture_id) {
+                        return self.locked_floors.contains(&floor.id)
+                            || fx
+                                .room_id
+                                .is_some_and(|rid| self.locked_rooms.contains(&rid));
                     }
                 }
                 false

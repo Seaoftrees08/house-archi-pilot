@@ -1,6 +1,4 @@
-use hap_geometry::{
-    abs_double_area, analyze_balcony_legal, is_valid_simple_polygon, polygons_overlap_positive_area,
-};
+use hap_geometry::{abs_double_area, analyze_balcony_legal, is_valid_simple_polygon};
 use hap_model::{OpeningKind, ProjectDocument, Room, RoomKind, SQM_PER_TSUBO, WallRole};
 
 use crate::diagnostic::{Diagnostic, Severity, ValidationReport};
@@ -118,8 +116,6 @@ pub fn validate_laws_and_balance(doc: &ProjectDocument, report: &mut ValidationR
     let mut floors: Vec<_> = doc.building.floors.iter().collect();
     floors.sort_by_key(|f| f.floor_index);
 
-    let mut total_floor_area_m2 = 0.0_f64;
-
     for floor in &floors {
         let mut interior_area_m2 = 0.0_f64;
         let mut balcony_total_m2 = 0.0_f64;
@@ -159,7 +155,6 @@ pub fn validate_laws_and_balance(doc: &ProjectDocument, report: &mut ValidationR
                 }
             } else if !r.is_void && r.kind != RoomKind::Void {
                 interior_area_m2 += a_m2;
-                total_floor_area_m2 += a_m2;
             }
         }
 
@@ -321,7 +316,8 @@ pub fn validate_laws_and_balance(doc: &ProjectDocument, report: &mut ValidationR
 
     // PLAN-007: 目標延床坪数との大幅乖離（±15% または ±3.0坪 超）
     if let Some(target_tsubo) = extract_target_tsubo_from_brief(doc) {
-        let actual_tsubo = total_floor_area_m2 / SQM_PER_TSUBO;
+        let legal_total_m2 = hap_geometry::compute_building_legal_areas(doc).total_floor_area_m2;
+        let actual_tsubo = legal_total_m2 / SQM_PER_TSUBO;
         let diff = (actual_tsubo - target_tsubo).abs();
         if diff > 3.0 || (target_tsubo > 0.0 && diff / target_tsubo > 0.15) {
             report.diagnostics.push(Diagnostic {
@@ -358,7 +354,9 @@ pub fn validate_laws_and_balance(doc: &ProjectDocument, report: &mut ValidationR
                 {
                     continue;
                 }
-                if polygons_overlap_positive_area(&u_room.polygon, &l_room.polygon) {
+                if hap_geometry::polygon_overlap_area_m2(&u_room.polygon, &l_room.polygon)
+                    >= 0.25 - 1e-6
+                {
                     report.diagnostics.push(Diagnostic {
                         rule_id: "PLAN-008".to_string(),
                         severity: Severity::Warning,

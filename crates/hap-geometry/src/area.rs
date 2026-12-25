@@ -99,36 +99,123 @@ fn uncovered_area_mm2(target: &[Point2], subtractors: &[&[Point2]]) -> f64 {
     remaining.iter().map(|p| convex_area_f64(p)).sum()
 }
 
-fn edge_touches_interior_room(floor: &Floor, room_id: RoomId, a: Point2, b: Point2) -> bool {
+/// 2 つの単純ポリゴンの重複面積（m²）を三角分割・差集合で厳密算出する。
+pub fn polygon_overlap_area_m2(a: &[Point2], b: &[Point2]) -> f64 {
+    if !is_valid_simple_polygon(a) || !is_valid_simple_polygon(b) {
+        return 0.0;
+    }
+    let area_a_mm2 = abs_double_area(a) as f64 / 2.0;
+    let uncovered_mm2 = uncovered_area_mm2(a, &[b]);
+    (area_a_mm2 - uncovered_mm2).max(0.0) / 1_000_000.0
+}
+
+fn collinear_segment_overlap_mm(a: Point2, b: Point2, c: Point2, d: Point2) -> f64 {
+    let abx = (b.x.0 - a.x.0) as f64;
+    let aby = (b.y.0 - a.y.0) as f64;
+    let len = (abx * abx + aby * aby).sqrt();
+    if len <= 1.0 {
+        return 0.0;
+    }
+    let ux = abx / len;
+    let uy = aby / len;
+    // c, d が直線 ab 上から 50mm 以内にあるか
+    let dc_perp = (((c.x.0 - a.x.0) as f64) * (-uy) + ((c.y.0 - a.y.0) as f64) * ux).abs();
+    let dd_perp = (((d.x.0 - a.x.0) as f64) * (-uy) + ((d.y.0 - a.y.0) as f64) * ux).abs();
+    if dc_perp > 50.0 || dd_perp > 50.0 {
+        return 0.0;
+    }
+    let t0 = (c.x.0 - a.x.0) as f64 * ux + (c.y.0 - a.y.0) as f64 * uy;
+    let t1 = (d.x.0 - a.x.0) as f64 * ux + (d.y.0 - a.y.0) as f64 * uy;
+    let lo = t0.min(t1).max(0.0);
+    let hi = t0.max(t1).min(len);
+    (hi - lo).max(0.0)
+}
+
+fn edge_interior_contact_len_mm(floor: &Floor, room_id: RoomId, a: Point2, b: Point2) -> f64 {
     let dx = (b.x.0 - a.x.0) as f64;
     let dy = (b.y.0 - a.y.0) as f64;
     let len = (dx * dx + dy * dy).sqrt();
     if len <= 1.0 {
-        return false;
+        return 0.0;
     }
-    let mx = 0.5 * (a.x.0 + b.x.0) as f64;
-    let my = 0.5 * (a.y.0 + b.y.0) as f64;
-    let n1 = (-dy / len, dx / len);
-    let n2 = (dy / len, -dx / len);
 
-    for n in [n1, n2] {
-        let probe = Point2::new(
-            (mx + n.0 * 50.0).round() as i64,
-            (my + n.1 * 50.0).round() as i64,
-        );
-        let hits_interior = floor.rooms.iter().any(|r| {
-            r.id != room_id
-                && !r.is_void
-                && r.kind != RoomKind::Void
-                && r.kind != RoomKind::Balcony
-                && is_valid_simple_polygon(&r.polygon)
-                && point_in_polygon_strict(probe, &r.polygon)
-        });
-        if hits_interior {
-            return true;
+    // 1. 室内側部屋ポリゴン辺との共線重複区間をマージして接触長を算出（2室またぎバルコニー対応）
+    let ux = dx / len;
+    let uy = dy / len;
+    let mut intervals: Vec<(f64, f64)> = Vec::new();
+    for r in &floor.rooms {
+        if r.id == room_id
+            || r.is_void
+            || r.kind == RoomKind::Void
+            || r.kind == RoomKind::Balcony
+            || !is_valid_simple_polygon(&r.polygon)
+        {
+            continue;
+        }
+        let rn = r.polygon.len();
+        for j in 0..rn {
+            let c = r.polygon[j];
+            let d = r.polygon[(j + 1) % rn];
+            if collinear_segment_overlap_mm(a, b, c, d) > 0.0 {
+                let t0 = (c.x.0 - a.x.0) as f64 * ux + (c.y.0 - a.y.0) as f64 * uy;
+                let t1 = (d.x.0 - a.x.0) as f64 * ux + (d.y.0 - a.y.0) as f64 * uy;
+                let lo = t0.min(t1).max(0.0);
+                let hi = t0.max(t1).min(len);
+                if hi > lo + 1e-3 {
+                    intervals.push((lo, hi));
+                }
+            }
         }
     }
-    false
+    if !intervals.is_empty() {
+        intervals.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let mut merged_len = 0.0;
+        let (mut cur_lo, mut cur_hi) = intervals[0];
+        for &(lo, hi) in &intervals[1..] {
+            if lo <= cur_hi + 1.0 {
+                cur_hi = cur_hi.max(hi);
+            } else {
+                merged_len += cur_hi - cur_lo;
+                cur_lo = lo;
+                cur_hi = hi;
+            }
+        }
+        merged_len += cur_hi - cur_lo;
+        if merged_len >= 100.0 {
+            return merged_len;
+        }
+    }
+
+    // 2. フォールバック: 複数サンプル点 (t = 0.25, 0.5, 0.75) の法線プローブ
+    let n1 = (-dy / len, dx / len);
+    let n2 = (dy / len, -dx / len);
+    let mut hits = 0usize;
+    for t in [0.25_f64, 0.5_f64, 0.75_f64] {
+        let px = a.x.0 as f64 + dx * t;
+        let py = a.y.0 as f64 + dy * t;
+        let hit = [n1, n2].into_iter().any(|n| {
+            let probe = Point2::new(
+                (px + n.0 * 50.0).round() as i64,
+                (py + n.1 * 50.0).round() as i64,
+            );
+            floor.rooms.iter().any(|r| {
+                r.id != room_id
+                    && !r.is_void
+                    && r.kind != RoomKind::Void
+                    && r.kind != RoomKind::Balcony
+                    && is_valid_simple_polygon(&r.polygon)
+                    && point_in_polygon_strict(probe, &r.polygon)
+            })
+        });
+        if hit {
+            hits += 1;
+        }
+    }
+    if hits > 0 {
+        (len * (hits as f64 / 3.0)).max(100.0_f64.min(len))
+    } else {
+        0.0
+    }
 }
 
 /// バルコニーの開放辺数・出幅（mm）・インナーバルコニー判定を行う。
@@ -153,11 +240,16 @@ pub fn analyze_balcony_legal(floor: &Floor, room: &hap_model::Room) -> BalconyLe
     }
 
     let mut interior_edge_is_horiz = None;
+    let mut best_interior_contact_len = 0.0_f64;
     for i in 0..n {
         let a = room.polygon[i];
         let b = room.polygon[(i + 1) % n];
-        if edge_touches_interior_room(floor, room.id, a, b) {
-            interior_edge_is_horiz = Some((a.y.0 - b.y.0).abs() <= (a.x.0 - b.x.0).abs());
+        let contact_len = edge_interior_contact_len_mm(floor, room.id, a, b);
+        if contact_len >= 100.0 {
+            if contact_len > best_interior_contact_len {
+                best_interior_contact_len = contact_len;
+                interior_edge_is_horiz = Some((a.y.0 - b.y.0).abs() <= (a.x.0 - b.x.0).abs());
+            }
         } else {
             open_edge_count += 1;
         }

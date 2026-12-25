@@ -6,9 +6,10 @@ pub mod plan_quality;
 pub mod site;
 
 pub use circulation::{
-    BuildingCirculationAnalysis, BuildingCirculationGraph, CirculationEdge, CirculationEdgeKind,
-    CirculationNode, CirculationOverlayEdge, LifestyleGoalResult, LifestyleGoalStatus,
-    analyze_building_circulation, validate_building_circulation,
+    BuildingCirculationAnalysis, BuildingCirculationGraph, CirculationBlockedPoint,
+    CirculationEdge, CirculationEdgeKind, CirculationNode, CirculationOverlayEdge,
+    LifestyleGoalResult, LifestyleGoalStatus, analyze_building_circulation,
+    validate_building_circulation,
 };
 pub use diagnostic::{Diagnostic, Severity, ValidationReport, plain_explanation_for_rule};
 pub use document::{ValidationConfig, ValidationProfile, validate_document};
@@ -36,8 +37,8 @@ pub mod geometry {
         deterministic_auto_fixture_id, door_sweep_geometry, door_sweep_intersects_polygon,
         door_sweep_intersects_segment, door_sweeps_interfere, fixture_local_to_world,
         is_valid_simple_polygon, opening_endpoints, opening_exterior_normal_x1000,
-        recommended_stair_dimensions, resolve_stair_sides, signed_double_area,
-        stair_corner_consumed_treads, standard_fixture_presets,
+        polygon_overlap_area_m2, recommended_stair_dimensions, resolve_stair_sides,
+        signed_double_area, stair_corner_consumed_treads, standard_fixture_presets,
         wall_segments_covered_within_tolerance,
     };
 }

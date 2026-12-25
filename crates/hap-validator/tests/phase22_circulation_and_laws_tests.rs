@@ -295,3 +295,307 @@ fn t_st_04_laws_and_balance_six_rules() {
         assert!(!plain_explanation_for_rule(rule).is_empty());
     }
 }
+
+#[test]
+fn pr17_review_plan008_threshold_and_lifestyle_goal_evaluations() {
+    // 1. PLAN-008: 重複面積 < 0.25m² は非警告、>= 0.25m² は警告
+    let mut doc = empty_project("PLAN-008閾値", ModuleGrid::Meter1000 {});
+    let f1_id = FloorId::new_v4();
+    let f2_id = FloorId::new_v4();
+    doc.building.floors.push(Floor {
+        id: f1_id,
+        floor_index: 1,
+        name: "1F".to_string(),
+        fl_elevation: Mm(450),
+        floor_height: Mm(2_900),
+        default_ceiling_height: Mm(2_400),
+        rooms: vec![Room {
+            id: RoomId::new_v4(),
+            name: "LDK".to_string(),
+            kind: RoomKind::Living,
+            polygon: rect(0, 0, 4_000, 4_000),
+            ceiling_height_override: None,
+            is_void: false,
+            finish_ref_id: None,
+            notes: String::new(),
+        }],
+        walls: vec![],
+        columns: vec![],
+        openings: vec![],
+        stairs: vec![],
+        fixtures: vec![],
+    });
+    doc.building.floors.push(Floor {
+        id: f2_id,
+        floor_index: 2,
+        name: "2F".to_string(),
+        fl_elevation: Mm(3_350),
+        floor_height: Mm(2_700),
+        default_ceiling_height: Mm(2_400),
+        rooms: vec![Room {
+            id: RoomId::new_v4(),
+            name: "2Fトイレ".to_string(),
+            kind: RoomKind::Toilet,
+            // LDK と 400 x 500 = 0.20m² 重複 (< 0.25m²)
+            polygon: rect(3_600, 3_500, 4_600, 4_500),
+            ceiling_height_override: None,
+            is_void: false,
+            finish_ref_id: None,
+            notes: String::new(),
+        }],
+        walls: vec![],
+        columns: vec![],
+        openings: vec![],
+        stairs: vec![],
+        fixtures: vec![],
+    });
+    assert!(!validate_document(&doc, &bp_cfg()).has_rule("PLAN-008"));
+
+    // 500 x 500 = 0.25m² 重複 (>= 0.25m²) -> PLAN-008 警告
+    doc.building.floors[1].rooms[0].polygon = rect(3_500, 3_500, 4_500, 4_500);
+    assert!(validate_document(&doc, &bp_cfg()).has_rule("PLAN-008"));
+
+    // 2. GroceryToPantry: 勝手口のある Kitchen 自身が始点・終点なら経由 0 室 (hops == 0)
+    let mut doc_g = empty_project("買物動線0経由", ModuleGrid::Meter1000 {});
+    let g_f1 = FloorId::new_v4();
+    let k_id = RoomId::new_v4();
+    let w_ext = Wall {
+        id: WallId::new_v4(),
+        start: Point2::new(0, 0),
+        end: Point2::new(3_000, 0),
+        thickness: Mm(150),
+        height: Mm(2_900),
+        role: WallRole::Exterior,
+        is_load_bearing: true,
+        material_ref_id: None,
+    };
+    doc_g.building.floors.push(Floor {
+        id: g_f1,
+        floor_index: 1,
+        name: "1F".to_string(),
+        fl_elevation: Mm(450),
+        floor_height: Mm(2_900),
+        default_ceiling_height: Mm(2_400),
+        rooms: vec![Room {
+            id: k_id,
+            name: "キッチン".to_string(),
+            kind: RoomKind::Kitchen,
+            polygon: rect(0, 0, 3_000, 3_000),
+            ceiling_height_override: None,
+            is_void: false,
+            finish_ref_id: None,
+            notes: String::new(),
+        }],
+        walls: vec![w_ext.clone()],
+        columns: vec![],
+        openings: vec![Opening {
+            id: OpeningId::new_v4(),
+            wall_id: w_ext.id,
+            kind: OpeningKind::HingedDoor,
+            offset_from_start: Mm(1_000),
+            width: Mm(850),
+            height: Mm(2_100),
+            sill_height: Mm(0),
+            swing_side: SwingSide::Left,
+            swing_direction: SwingDirection::Pull,
+        }],
+        stairs: vec![],
+        fixtures: vec![],
+    });
+    doc_g
+        .circulation_preferences
+        .lifestyle_goals
+        .push(LifestyleCirculationGoal {
+            id: "grocery".to_string(),
+            template_id: CirculationTemplateId::GroceryToPantry,
+            name: "買物搬入".to_string(),
+            max_intermediate_rooms: 1,
+            max_distance_mm: None,
+            priority: CirculationGoalPriority::Prefer,
+            rationale: "勝手口直結キッチン".to_string(),
+        });
+    let circ_g = analyze_building_circulation(&doc_g);
+    assert_eq!(
+        circ_g.lifestyle_goal_results[0].status,
+        LifestyleGoalStatus::Passed
+    );
+    assert_eq!(circ_g.lifestyle_goal_results[0].intermediate_rooms, Some(0));
+    assert_eq!(circ_g.lifestyle_goal_results[0].distance_mm, Some(0));
+
+    // 3. GuestSeparation: トイレが寝室経由のみなら LDK が玄関直結でも Failed
+    let mut doc_gs = empty_project("来客分離", ModuleGrid::Meter1000 {});
+    let gs_f1 = FloorId::new_v4();
+    let w_e1 = Wall {
+        id: WallId::new_v4(),
+        start: Point2::new(0, 0),
+        end: Point2::new(2_000, 0),
+        thickness: Mm(150),
+        height: Mm(2_900),
+        role: WallRole::Exterior,
+        is_load_bearing: true,
+        material_ref_id: None,
+    };
+    let w_ent_ldk = Wall {
+        id: WallId::new_v4(),
+        start: Point2::new(2_000, 0),
+        end: Point2::new(2_000, 2_000),
+        thickness: Mm(120),
+        height: Mm(2_900),
+        role: WallRole::InteriorPartition,
+        is_load_bearing: false,
+        material_ref_id: None,
+    };
+    let w_ent_bed = Wall {
+        id: WallId::new_v4(),
+        start: Point2::new(0, 2_000),
+        end: Point2::new(2_000, 2_000),
+        thickness: Mm(120),
+        height: Mm(2_900),
+        role: WallRole::InteriorPartition,
+        is_load_bearing: false,
+        material_ref_id: None,
+    };
+    let w_bed_wc = Wall {
+        id: WallId::new_v4(),
+        start: Point2::new(2_000, 2_000),
+        end: Point2::new(2_000, 4_000),
+        thickness: Mm(120),
+        height: Mm(2_900),
+        role: WallRole::InteriorPartition,
+        is_load_bearing: false,
+        material_ref_id: None,
+    };
+    let w_ldk_wc = Wall {
+        id: WallId::new_v4(),
+        start: Point2::new(2_000, 2_000),
+        end: Point2::new(4_000, 2_000),
+        thickness: Mm(120),
+        height: Mm(2_900),
+        role: WallRole::InteriorPartition,
+        is_load_bearing: false,
+        material_ref_id: None,
+    };
+    doc_gs.building.floors.push(Floor {
+        id: gs_f1,
+        floor_index: 1,
+        name: "1F".to_string(),
+        fl_elevation: Mm(450),
+        floor_height: Mm(2_900),
+        default_ceiling_height: Mm(2_400),
+        rooms: vec![
+            Room {
+                id: RoomId::new_v4(),
+                name: "玄関".to_string(),
+                kind: RoomKind::Entrance,
+                polygon: rect(0, 0, 2_000, 2_000),
+                ceiling_height_override: None,
+                is_void: false,
+                finish_ref_id: None,
+                notes: String::new(),
+            },
+            Room {
+                id: RoomId::new_v4(),
+                name: "LDK".to_string(),
+                kind: RoomKind::Living,
+                polygon: rect(2_000, 0, 4_000, 2_000),
+                ceiling_height_override: None,
+                is_void: false,
+                finish_ref_id: None,
+                notes: String::new(),
+            },
+            Room {
+                id: RoomId::new_v4(),
+                name: "寝室".to_string(),
+                kind: RoomKind::Bedroom,
+                polygon: rect(0, 2_000, 2_000, 4_000),
+                ceiling_height_override: None,
+                is_void: false,
+                finish_ref_id: None,
+                notes: String::new(),
+            },
+            Room {
+                id: RoomId::new_v4(),
+                name: "トイレ".to_string(),
+                kind: RoomKind::Toilet,
+                polygon: rect(2_000, 2_000, 4_000, 4_000),
+                ceiling_height_override: None,
+                is_void: false,
+                finish_ref_id: None,
+                notes: String::new(),
+            },
+        ],
+        walls: vec![
+            w_e1.clone(),
+            w_ent_ldk.clone(),
+            w_ent_bed.clone(),
+            w_bed_wc.clone(),
+            w_ldk_wc,
+        ],
+        columns: vec![],
+        openings: vec![
+            Opening {
+                id: OpeningId::new_v4(),
+                wall_id: w_e1.id,
+                kind: OpeningKind::HingedDoor,
+                offset_from_start: Mm(500),
+                width: Mm(850),
+                height: Mm(2_100),
+                sill_height: Mm(0),
+                swing_side: SwingSide::Left,
+                swing_direction: SwingDirection::Pull,
+            },
+            Opening {
+                id: OpeningId::new_v4(),
+                wall_id: w_ent_ldk.id,
+                kind: OpeningKind::HingedDoor,
+                offset_from_start: Mm(500),
+                width: Mm(800),
+                height: Mm(2_000),
+                sill_height: Mm(0),
+                swing_side: SwingSide::Left,
+                swing_direction: SwingDirection::Pull,
+            },
+            Opening {
+                id: OpeningId::new_v4(),
+                wall_id: w_ent_bed.id,
+                kind: OpeningKind::HingedDoor,
+                offset_from_start: Mm(500),
+                width: Mm(800),
+                height: Mm(2_000),
+                sill_height: Mm(0),
+                swing_side: SwingSide::Left,
+                swing_direction: SwingDirection::Pull,
+            },
+            Opening {
+                id: OpeningId::new_v4(),
+                wall_id: w_bed_wc.id,
+                kind: OpeningKind::HingedDoor,
+                offset_from_start: Mm(500),
+                width: Mm(750),
+                height: Mm(2_000),
+                sill_height: Mm(0),
+                swing_side: SwingSide::Left,
+                swing_direction: SwingDirection::Pull,
+            },
+        ],
+        stairs: vec![],
+        fixtures: vec![],
+    });
+    doc_gs
+        .circulation_preferences
+        .lifestyle_goals
+        .push(LifestyleCirculationGoal {
+            id: "guest".to_string(),
+            template_id: CirculationTemplateId::GuestSeparation,
+            name: "来客分離".to_string(),
+            max_intermediate_rooms: 2,
+            max_distance_mm: None,
+            priority: CirculationGoalPriority::Must,
+            rationale: "寝室非経由".to_string(),
+        });
+    let circ_gs = analyze_building_circulation(&doc_gs);
+    assert_eq!(
+        circ_gs.lifestyle_goal_results[0].status,
+        LifestyleGoalStatus::Failed
+    );
+}

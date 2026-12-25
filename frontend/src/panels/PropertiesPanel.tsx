@@ -1327,11 +1327,17 @@ export function PropertiesPanel({
                   const rotCw = (s: CardinalSide): CardinalSide =>
                     s === "north" ? "east" : s === "east" ? "south" : s === "south" ? "west" : "north";
                   const curEntry: CardinalSide = stairEntrySide || "south";
+                  const opp: CardinalSide =
+                    curEntry === "north" ? "south" : curEntry === "south" ? "north" : curEntry === "east" ? "west" : "east";
                   const curExit: CardinalSide =
                     stairExitSide ||
                     (stairKind === "straight"
-                      ? curEntry === "north" ? "south" : curEntry === "south" ? "north" : curEntry === "east" ? "west" : "east"
-                      : curEntry);
+                      ? opp
+                      : stairKind === "l_shaped"
+                        ? stairTurnDirection === "clockwise"
+                          ? rotCw(opp)
+                          : rotCw(rotCw(rotCw(opp)))
+                        : curEntry);
                   setStairEntrySide(rotCw(curEntry));
                   setStairExitSide(rotCw(curExit));
                 }}

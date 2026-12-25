@@ -236,3 +236,47 @@ fn t_st_06_default_fixtures_and_furniture_guides() {
             .any(|g| g.kind == FurnitureGuideKind::StudyDesk)
     );
 }
+
+#[test]
+fn pr17_review_narrow_washroom_washer_and_separate_kitchen_no_duplicate() {
+    // 1. 幅 1550mm の洗面室では洗濯機が東側にはみ出さないこと（洗濯機は省略）
+    let narrow_wash = Room {
+        id: RoomId::new_v4(),
+        name: "洗面".to_string(),
+        kind: RoomKind::Washroom,
+        polygon: rect(0, 0, 1_550, 1_800),
+        ceiling_height_override: None,
+        is_void: false,
+        finish_ref_id: None,
+        notes: String::new(),
+    };
+    let floor1 = empty_floor(vec![narrow_wash.clone()]);
+    let fx_wash = compute_default_room_fixtures(&floor1, &narrow_wash);
+    assert_eq!(fx_wash.len(), 1);
+    assert!(matches!(fx_wash[0].spec, FixtureSpec::Vanity { .. }));
+
+    // 2. 独立した Kitchen と Living が同一階にある場合、Living にキッチンを重複配置しないこと
+    let living = Room {
+        id: RoomId::new_v4(),
+        name: "リビング".to_string(),
+        kind: RoomKind::Living,
+        polygon: rect(0, 0, 4_000, 4_000),
+        ceiling_height_override: None,
+        is_void: false,
+        finish_ref_id: None,
+        notes: String::new(),
+    };
+    let kitchen = Room {
+        id: RoomId::new_v4(),
+        name: "キッチン".to_string(),
+        kind: RoomKind::Kitchen,
+        polygon: rect(4_000, 0, 7_000, 3_000),
+        ceiling_height_override: None,
+        is_void: false,
+        finish_ref_id: None,
+        notes: String::new(),
+    };
+    let floor2 = empty_floor(vec![living.clone(), kitchen.clone()]);
+    assert!(compute_default_room_fixtures(&floor2, &living).is_empty());
+    assert_eq!(compute_default_room_fixtures(&floor2, &kitchen).len(), 1);
+}

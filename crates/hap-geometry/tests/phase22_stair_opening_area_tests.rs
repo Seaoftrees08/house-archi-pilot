@@ -288,3 +288,58 @@ fn t_st_02_opening_semantic_role_classification_all_seven_roles() {
     let dims = compute_floor_outer_dimensions(&floor);
     assert_eq!(dims.len(), 4);
 }
+
+#[test]
+fn pr17_review_multi_room_balcony_is_open_not_inner() {
+    // 同幅2室（x: 0..2730, 2730..5460）にまたがるバルコニー（中点が間仕切り境界上）
+    let bal = Room {
+        id: RoomId::new_v4(),
+        name: "バルコニー".to_string(),
+        kind: RoomKind::Balcony,
+        polygon: rect(0, 0, 5_460, 1_500),
+        ceiling_height_override: None,
+        is_void: false,
+        finish_ref_id: None,
+        notes: String::new(),
+    };
+    let floor = Floor {
+        id: FloorId::new_v4(),
+        floor_index: 2,
+        name: "2F".to_string(),
+        fl_elevation: Mm(2_900),
+        floor_height: Mm(2_700),
+        default_ceiling_height: Mm(2_400),
+        rooms: vec![
+            Room {
+                id: RoomId::new_v4(),
+                name: "子ども室A".to_string(),
+                kind: RoomKind::Bedroom,
+                polygon: rect(0, 1_500, 2_730, 5_140),
+                ceiling_height_override: None,
+                is_void: false,
+                finish_ref_id: None,
+                notes: String::new(),
+            },
+            Room {
+                id: RoomId::new_v4(),
+                name: "子ども室B".to_string(),
+                kind: RoomKind::Bedroom,
+                polygon: rect(2_730, 1_500, 5_460, 5_140),
+                ceiling_height_override: None,
+                is_void: false,
+                finish_ref_id: None,
+                notes: String::new(),
+            },
+            bal.clone(),
+        ],
+        walls: vec![],
+        columns: vec![],
+        openings: vec![],
+        stairs: vec![],
+        fixtures: vec![],
+    };
+    let info = hap_geometry::analyze_balcony_legal(&floor, &bal);
+    assert!(!info.is_inner_balcony);
+    assert_eq!(info.open_edge_count, 3);
+    assert_eq!(info.projection_mm, 1_500);
+}

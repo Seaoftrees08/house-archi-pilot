@@ -1205,15 +1205,27 @@ fn has_any_stair_edge_clearance(floor: &Floor, footprint: &[Point2]) -> bool {
     false
 }
 
-fn has_stair_edge_clearance(floor: &Floor, footprint: &[Point2], edge: Segment2) -> bool {
+struct StairEdgeOpenIntervals {
+    sx: f64,
+    sy: f64,
+    ux: f64,
+    uy: f64,
+    open_ivs: Vec<(f64, f64)>,
+}
+
+fn stair_edge_open_intervals(
+    floor: &Floor,
+    footprint: &[Point2],
+    edge: Segment2,
+) -> Option<StairEdgeOpenIntervals> {
     if !is_valid_simple_polygon(footprint) {
-        return false;
+        return None;
     }
     let e0 = edge.start;
     let e1 = edge.end;
     let edge_len = segment_length_mm(e0, e1);
     if edge_len < 750.0 - 1e-3 {
-        return false;
+        return None;
     }
     let ux = (e1.x.0 - e0.x.0) as f64 / edge_len;
     let uy = (e1.y.0 - e0.y.0) as f64 / edge_len;
@@ -1230,7 +1242,7 @@ fn has_stair_edge_clearance(floor: &Floor, footprint: &[Point2], edge: Segment2)
         })
         .unwrap_or((0.0, 0.0));
     if nx == 0.0 && ny == 0.0 {
-        return false;
+        return None;
     }
 
     let mut blocked: Vec<(f64, f64)> = Vec::new();
@@ -1280,6 +1292,61 @@ fn has_stair_edge_clearance(floor: &Floor, footprint: &[Point2], edge: Segment2)
     let open_ivs = subtract_intervals((0.0, edge_len), &merge_intervals(blocked));
     let sx = e0.x.0 as f64 + nx * 100.0;
     let sy = e0.y.0 as f64 + ny * 100.0;
+    Some(StairEdgeOpenIntervals {
+        sx,
+        sy,
+        ux,
+        uy,
+        open_ivs,
+    })
+}
+
+/// 階段の指定乗降辺 `edge` が壁閉塞（ドア除く）なしで幅 750mm 以上 `room` へ開放接続しているか判定する。
+pub(crate) fn stair_edge_open_for_room(
+    floor: &Floor,
+    footprint: &[Point2],
+    edge: Segment2,
+    room: &hap_model::Room,
+) -> bool {
+    if room.is_void || !is_valid_simple_polygon(&room.polygon) {
+        return false;
+    }
+    let Some(StairEdgeOpenIntervals {
+        sx,
+        sy,
+        ux,
+        uy,
+        open_ivs,
+    }) = stair_edge_open_intervals(floor, footprint, edge)
+    else {
+        return false;
+    };
+    for (lo, hi) in open_ivs {
+        if hi - lo < 750.0 - 1e-3 {
+            continue;
+        }
+        let covered = segment_polygon_covered_intervals(sx, sy, ux, uy, lo, hi, &room.polygon);
+        if merge_intervals(covered)
+            .iter()
+            .any(|(clo, chi)| chi - clo >= 750.0 - 1e-3)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_stair_edge_clearance(floor: &Floor, footprint: &[Point2], edge: Segment2) -> bool {
+    let Some(StairEdgeOpenIntervals {
+        sx,
+        sy,
+        ux,
+        uy,
+        open_ivs,
+    }) = stair_edge_open_intervals(floor, footprint, edge)
+    else {
+        return false;
+    };
     for (lo, hi) in open_ivs {
         if hi - lo < 750.0 - 1e-3 {
             continue;

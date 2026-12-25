@@ -9,9 +9,8 @@ interface DiagnosticsPanelProps {
 }
 
 const GOAL_STATUS_LABELS: Record<LifestyleGoalResult["status"], string> = {
-  satisfied: "達成",
-  exceeded: "超過",
-  unreachable: "未接続",
+  passed: "達成",
+  failed: "未達",
   not_applicable: "対象外",
 };
 

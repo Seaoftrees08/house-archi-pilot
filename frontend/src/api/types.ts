@@ -687,11 +687,7 @@ export interface CirculationOverlayEdge {
   kind: CirculationEdgeKind;
 }
 
-export type LifestyleGoalStatus =
-  | "satisfied"
-  | "exceeded"
-  | "unreachable"
-  | "not_applicable";
+export type LifestyleGoalStatus = "passed" | "failed" | "not_applicable";
 
 export interface LifestyleGoalResult {
   goal_id: string;
@@ -700,13 +696,19 @@ export interface LifestyleGoalResult {
   priority: CirculationGoalPriority;
   status: LifestyleGoalStatus;
   intermediate_rooms?: number | null;
+  max_intermediate_rooms: number;
   distance_mm?: number | null;
   detail: string;
 }
 
+export interface CirculationBlockedPoint {
+  floor_id: string;
+  point: Point2;
+}
+
 export interface BuildingCirculationAnalysis {
   edges: CirculationOverlayEdge[];
-  blocked_points: Point2[];
+  blocked_points: CirculationBlockedPoint[];
   unreachable_room_ids: string[];
   lifestyle_goal_results: LifestyleGoalResult[];
 }

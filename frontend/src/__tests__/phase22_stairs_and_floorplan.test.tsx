@@ -593,7 +593,7 @@ describe("Phase 22 Slice A: 複数モデル登録・レビュー選択ダイア�
           kind: "exterior_door",
         },
       ],
-      blocked_points: [{ x: 3640, y: 3640 }],
+      blocked_points: [{ floor_id: f1.id, point: { x: 3640, y: 3640 } }],
       unreachable_room_ids: [],
       lifestyle_goal_results: [
         {
@@ -601,8 +601,9 @@ describe("Phase 22 Slice A: 複数モデル登録・レビュー選択ダイア�
           template_id: "return_handwash",
           name: "帰宅ただいま手洗い",
           priority: "prefer",
-          status: "satisfied",
+          status: "passed",
           intermediate_rooms: 1,
+          max_intermediate_rooms: 1,
           distance_mm: 2730,
           detail: "経由1室で接続されています",
         },

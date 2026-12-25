@@ -90,12 +90,20 @@ pub struct CirculationOverlayEdge {
     pub kind: CirculationEdgeKind,
 }
 
+/// 2D 動線オーバーレイ用の到達不能/閉塞ポイント（所属階 ID 付き）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CirculationBlockedPoint {
+    pub floor_id: String,
+    pub point: Point2,
+}
+
 /// 建物全体の動線解析サマリ（オーバーレイ＋生活動線評価）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BuildingCirculationAnalysis {
     pub edges: Vec<CirculationOverlayEdge>,
-    pub blocked_points: Vec<Point2>,
+    pub blocked_points: Vec<CirculationBlockedPoint>,
     pub unreachable_room_ids: Vec<String>,
     pub lifestyle_goal_results: Vec<LifestyleGoalResult>,
 }
@@ -154,29 +162,6 @@ fn nearest_exterior_side(floor: &Floor, wall: &Wall, pt: Point2) -> Option<Cardi
     .into_iter()
     .max_by(|a, b| (ox * a.1 + oy * a.2).total_cmp(&(ox * b.1 + oy * b.2)))
     .map(|x| x.0)
-}
-
-fn edge_touches_room(room: &Room, start: Point2, end: Point2) -> bool {
-    if !is_valid_simple_polygon(&room.polygon) {
-        return false;
-    }
-    let mx = (start.x.0 + end.x.0) / 2;
-    let my = (start.y.0 + end.y.0) / 2;
-    let dx = (end.x.0 - start.x.0) as f64;
-    let dy = (end.y.0 - start.y.0) as f64;
-    let len = (dx * dx + dy * dy).sqrt().max(1.0);
-    let n1 = (-dy / len, dx / len);
-    let n2 = (dy / len, -dx / len);
-    for n in [n1, n2] {
-        let probe = Point2::new(
-            (mx as f64 + n.0 * 100.0).round() as i64,
-            (my as f64 + n.1 * 100.0).round() as i64,
-        );
-        if hap_geometry::point_in_polygon_inclusive(probe, &room.polygon) {
-            return true;
-        }
-    }
-    false
 }
 
 fn push_edge(graph: &mut BuildingCirculationGraph, edge: CirculationEdge) {
@@ -379,17 +364,22 @@ impl BuildingCirculationGraph {
                         if r.is_void || r.kind == RoomKind::Void || r.kind == RoomKind::Balcony {
                             continue;
                         }
-                        if edge_touches_room(
+                        if crate::document::stair_edge_open_for_room(
+                            from_f,
+                            &stair.footprint,
+                            geom.entry_opening_edge,
                             r,
-                            geom.entry_opening_edge.start,
-                            geom.entry_opening_edge.end,
                         ) || (stair.entry_side.is_none()
                             && stair.exit_side.is_none()
                             && (0..stair.footprint.len()).any(|i| {
-                                edge_touches_room(
+                                crate::document::stair_edge_open_for_room(
+                                    from_f,
+                                    &stair.footprint,
+                                    hap_geometry::Segment2 {
+                                        start: stair.footprint[i],
+                                        end: stair.footprint[(i + 1) % stair.footprint.len()],
+                                    },
                                     r,
-                                    stair.footprint[i],
-                                    stair.footprint[(i + 1) % stair.footprint.len()],
                                 )
                             }))
                         {
@@ -423,17 +413,22 @@ impl BuildingCirculationGraph {
                         if r.is_void || r.kind == RoomKind::Void || r.kind == RoomKind::Balcony {
                             continue;
                         }
-                        if edge_touches_room(
+                        if crate::document::stair_edge_open_for_room(
+                            to_f,
+                            &stair.footprint,
+                            geom.exit_opening_edge,
                             r,
-                            geom.exit_opening_edge.start,
-                            geom.exit_opening_edge.end,
                         ) || (stair.entry_side.is_none()
                             && stair.exit_side.is_none()
                             && (0..stair.footprint.len()).any(|i| {
-                                edge_touches_room(
+                                crate::document::stair_edge_open_for_room(
+                                    to_f,
+                                    &stair.footprint,
+                                    hap_geometry::Segment2 {
+                                        start: stair.footprint[i],
+                                        end: stair.footprint[(i + 1) % stair.footprint.len()],
+                                    },
                                     r,
-                                    stair.footprint[i],
-                                    stair.footprint[(i + 1) % stair.footprint.len()],
                                 )
                             }))
                         {
@@ -577,10 +572,22 @@ impl BuildingCirculationGraph {
         starts: &[CirculationNode],
         is_target: impl Fn(CirculationNode) -> bool,
     ) -> Option<(usize, u8, i64)> {
+        self.shortest_path_filtered(starts, is_target, |_| true)
+    }
+
+    pub fn shortest_path_filtered(
+        &self,
+        starts: &[CirculationNode],
+        is_target: impl Fn(CirculationNode) -> bool,
+        allow_transit: impl Fn(CirculationNode) -> bool,
+    ) -> Option<(usize, u8, i64)> {
         let mut best: Option<(usize, u8, i64)> = None;
         let mut dist: BTreeMap<CirculationNode, (usize, i64)> = BTreeMap::new();
         let mut q = VecDeque::new();
         for &s in starts {
+            if is_target(s) {
+                return Some((0, 0, 0));
+            }
             dist.insert(s, (0, 0));
             q.push_back(s);
         }
@@ -594,7 +601,7 @@ impl BuildingCirculationGraph {
                 }
                 continue;
             }
-            if hops >= 12 {
+            if hops >= 12 || (hops > 0 && !allow_transit(u)) {
                 continue;
             }
             for (v, e) in self.neighbors(u) {
@@ -693,6 +700,102 @@ fn evaluate_lifestyle_goal(
             }),
         ),
     };
+
+    if matches!(
+        goal.template_id,
+        CirculationTemplateId::GuestSeparation | CirculationTemplateId::OneFloorAging
+    ) {
+        let (starts, groups, is_guest) = match goal.template_id {
+            CirculationTemplateId::GuestSeparation => {
+                let s = rooms_matching(&|k, _, _| k == RoomKind::Entrance);
+                let living = rooms_matching(&|k, fi, _| fi <= 1 && k == RoomKind::Living);
+                let toilet = rooms_matching(&|k, fi, _| fi <= 1 && k == RoomKind::Toilet);
+                (s, vec![("LDK", living), ("トイレ", toilet)], true)
+            }
+            CirculationTemplateId::OneFloorAging => {
+                let s = rooms_matching(&|k, fi, _| fi <= 1 && k == RoomKind::Bedroom);
+                let toilet = rooms_matching(&|k, fi, _| fi <= 1 && k == RoomKind::Toilet);
+                let bath = rooms_matching(&|k, fi, _| fi <= 1 && k == RoomKind::Bathroom);
+                let living = rooms_matching(&|k, fi, _| fi <= 1 && k == RoomKind::Living);
+                (
+                    s,
+                    vec![("トイレ", toilet), ("浴室", bath), ("LDK", living)],
+                    false,
+                )
+            }
+            _ => unreachable!(),
+        };
+        let active_groups: Vec<(&str, Vec<CirculationNode>)> =
+            groups.into_iter().filter(|(_, v)| !v.is_empty()).collect();
+        if starts.is_empty() || active_groups.is_empty() {
+            return LifestyleGoalResult {
+                goal_id: goal.id.clone(),
+                template_id: goal.template_id,
+                name: goal.name.clone(),
+                priority: goal.priority,
+                status: LifestyleGoalStatus::NotApplicable,
+                intermediate_rooms: None,
+                max_intermediate_rooms: goal.max_intermediate_rooms,
+                distance_mm: None,
+                detail: "該当する起点・終点の部屋が図面に存在しないため評価対象外（非減点）"
+                    .to_string(),
+            };
+        }
+
+        let mut worst_inter = 0u8;
+        let mut worst_dist = 0i64;
+        let mut failures = Vec::new();
+        for (label, tgt_list) in active_groups {
+            let tgt_set: BTreeSet<CirculationNode> = tgt_list.into_iter().collect();
+            let path = graph.shortest_path_filtered(
+                &starts,
+                |n| tgt_set.contains(&n),
+                |n| {
+                    if is_guest {
+                        !matches!(
+                            graph.room_kind(n),
+                            Some(RoomKind::Bedroom | RoomKind::Washroom | RoomKind::Bathroom)
+                        )
+                    } else {
+                        matches!(n, CirculationNode::Room(_, rid) if graph.room_meta.get(&rid).is_some_and(|m| m.1 <= 1))
+                    }
+                },
+            );
+            match path {
+                Some((_hops, inter, dist_mm)) => {
+                    worst_inter = worst_inter.max(inter);
+                    worst_dist = worst_dist.max(dist_mm);
+                    let dist_ok = goal.max_distance_mm.is_none_or(|max_d| dist_mm <= max_d);
+                    if inter > goal.max_intermediate_rooms || !dist_ok {
+                        failures.push(format!("{label}: 経由{inter}室/{dist_mm}mm"));
+                    }
+                }
+                None => failures.push(format!("{label}: 制約を満たす経路なし")),
+            }
+        }
+        let passed = failures.is_empty();
+        return LifestyleGoalResult {
+            goal_id: goal.id.clone(),
+            template_id: goal.template_id,
+            name: goal.name.clone(),
+            priority: goal.priority,
+            status: if passed {
+                LifestyleGoalStatus::Passed
+            } else {
+                LifestyleGoalStatus::Failed
+            },
+            intermediate_rooms: if passed { Some(worst_inter) } else { None },
+            max_intermediate_rooms: goal.max_intermediate_rooms,
+            distance_mm: if passed { Some(worst_dist) } else { None },
+            detail: if passed {
+                format!(
+                    "全対象室を条件内で接続（最大経由 {worst_inter} 室・最大距離 {worst_dist}mm）"
+                )
+            } else {
+                format!("未達: {}", failures.join(", "))
+            },
+        };
+    }
 
     if starts.is_empty() || targets.is_empty() {
         return LifestyleGoalResult {
@@ -871,7 +974,13 @@ pub fn validate_building_circulation(doc: &ProjectDocument, report: &mut Validat
             rule_id: "CIRC-003".to_string(),
             severity,
             floor_id,
-            target_ids: vec![],
+            target_ids: [edge.from, edge.to]
+                .into_iter()
+                .filter_map(|n| match n {
+                    CirculationNode::Room(_, rid) => Some(rid.to_string()),
+                    _ => None,
+                })
+                .collect(),
             location: Some(edge.portal_point),
             message: if is_bed_storage {
                 "寝室と付属収納が壁なしオープン接続です（建具設置を推奨）".to_string()
@@ -959,9 +1068,14 @@ pub fn analyze_building_circulation(doc: &ProjectDocument) -> BuildingCirculatio
     }
 
     let unreachable = graph.unreachable_rooms_from_entrance();
-    let blocked_points: Vec<Point2> = unreachable
+    let blocked_points: Vec<CirculationBlockedPoint> = unreachable
         .iter()
-        .filter_map(|rid| graph.room_meta.get(rid).map(|m| m.4))
+        .filter_map(|rid| {
+            graph.room_meta.get(rid).map(|m| CirculationBlockedPoint {
+                floor_id: m.0.to_string(),
+                point: m.4,
+            })
+        })
         .collect();
     let lifestyle_goal_results: Vec<LifestyleGoalResult> = doc
         .circulation_preferences

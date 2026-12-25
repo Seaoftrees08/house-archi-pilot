@@ -7,7 +7,7 @@ pub mod stair;
 pub use area::{
     BalconyLegalInfo, BuildingLegalAreaSummary, FloorLegalAreaBreakdown, OuterDimensionLine,
     analyze_balcony_legal, compute_building_legal_areas, compute_floor_legal_areas,
-    compute_floor_outer_dimensions,
+    compute_floor_outer_dimensions, polygon_overlap_area_m2,
 };
 pub use fixture::{
     FixtureGeometry, FixturePreset, compute_default_room_fixtures, compute_fixture_polygons,

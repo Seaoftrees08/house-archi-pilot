@@ -414,7 +414,7 @@ fn room_bbox(poly: &[Point2]) -> (i64, i64, i64, i64) {
 }
 
 /// 設備未配置の部屋に対し、標準プリセットの自動プレビュー設備を算出する（永続化なし・`is_auto_placed = true`）。
-pub fn compute_default_room_fixtures(_floor: &Floor, room: &Room) -> Vec<Fixture> {
+pub fn compute_default_room_fixtures(floor: &Floor, room: &Room) -> Vec<Fixture> {
     if room.is_void || !is_valid_simple_polygon(&room.polygon) {
         return Vec::new();
     }
@@ -425,7 +425,16 @@ pub fn compute_default_room_fixtures(_floor: &Floor, room: &Room) -> Vec<Fixture
 
     match room.kind {
         RoomKind::Kitchen | RoomKind::Living => {
-            if rw >= 2_550 && rh >= 2_000 {
+            let has_separate_kitchen_or_fixture = room.kind == RoomKind::Living
+                && (floor
+                    .rooms
+                    .iter()
+                    .any(|r| r.kind == RoomKind::Kitchen && !r.is_void)
+                    || floor
+                        .fixtures
+                        .iter()
+                        .any(|fx| matches!(fx.spec, FixtureSpec::Kitchen { .. })));
+            if !has_separate_kitchen_or_fixture && rw >= 2_550 && rh >= 2_000 {
                 // facing = South (+V = (0,-1), +U = (-1,0)): origin は北東隅（背面左端）
                 let w = 2_550.min(rw - 200).max(1_800);
                 let d = 650;
@@ -472,7 +481,7 @@ pub fn compute_default_room_fixtures(_floor: &Floor, room: &Room) -> Vec<Fixture
             }
         }
         RoomKind::Washroom => {
-            if rw >= 1_500 && rh >= 900 {
+            if rw >= 900 && rh >= 900 {
                 out.push(Fixture {
                     id: deterministic_auto_fixture_id(room.id, 0),
                     room_id: Some(room.id),
@@ -488,6 +497,8 @@ pub fn compute_default_room_fixtures(_floor: &Floor, room: &Room) -> Vec<Fixture
                     elevation: Mm(0),
                     preset_id: Some("vanity_750".to_string()),
                 });
+            }
+            if rw >= 1_600 && rh >= 900 {
                 out.push(Fixture {
                     id: deterministic_auto_fixture_id(room.id, 1),
                     room_id: Some(room.id),
@@ -495,7 +506,7 @@ pub fn compute_default_room_fixtures(_floor: &Floor, room: &Room) -> Vec<Fixture
                     spec: FixtureSpec::WashingMachine {
                         is_drum_type: false,
                     },
-                    origin: Point2::new(min_x + 1_600, max_y - 60),
+                    origin: Point2::new((min_x + 1_600).min(max_x - 60), max_y - 60),
                     facing: CardinalSide::South,
                     width: Mm(640),
                     depth: Mm(640),

@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use hap_model::{
     CirculationPreferences, Column, ColumnId, ConstructionMethod, CoreError, DesignBrief, Fixture,
-    FixtureId, Floor, FloorId, LockTarget, Mm, ModuleGrid, Opening, OpeningId, PluginId, Point2,
-    ProjectDocument, Roof, Room, RoomId, Site, Stair, StairId, Wall, WallId,
+    FixtureId, Floor, FloorId, LockSet, LockTarget, Mm, ModuleGrid, Opening, OpeningId, PluginId,
+    Point2, ProjectDocument, Roof, Room, RoomId, RoomKind, Site, Stair, StairId, Wall, WallId,
     point_on_polygon_boundary, wall_touches_room_boundary,
 };
 use hap_validator::{
@@ -642,6 +642,13 @@ impl PatchEngine {
                             }
                         }
                     }
+                    if let Some(floor) = doc.building.floors.iter().find(|f| f.id == *floor_id) {
+                        for fx in &floor.fixtures {
+                            if locks.is_effectively_locked(doc, &LockTarget::Fixture(fx.id)) {
+                                violations.push(fx.id.to_string());
+                            }
+                        }
+                    }
                 }
                 PatchOp::AddRoom { floor_id, room } => {
                     if locks.is_effectively_locked(doc, &LockTarget::Floor(*floor_id))
@@ -804,17 +811,39 @@ impl PatchEngine {
                     }
                 }
                 PatchOp::UpdateStair { floor_id, stair } => {
+                    let old_stair = doc
+                        .building
+                        .floors
+                        .iter()
+                        .find(|f| f.id == *floor_id)
+                        .and_then(|f| f.stairs.iter().find(|s| s.id == stair.id));
+                    let old_blocked = old_stair.is_some_and(|os| {
+                        locks.is_effectively_locked(doc, &LockTarget::Floor(os.to_floor))
+                            || has_locked_matching_void(doc, locks, os.to_floor, &os.footprint)
+                    });
                     if locks.is_effectively_locked(doc, &LockTarget::Floor(*floor_id))
                         || locks.is_effectively_locked(doc, &LockTarget::Stair(stair.id))
                         || locks.is_effectively_locked(doc, &LockTarget::Floor(stair.from_floor))
                         || locks.is_effectively_locked(doc, &LockTarget::Floor(stair.to_floor))
+                        || old_blocked
+                        || has_locked_matching_void(doc, locks, stair.to_floor, &stair.footprint)
                     {
                         violations.push(stair.id.to_string());
                     }
                 }
                 PatchOp::RemoveStair { floor_id, stair_id } => {
+                    let old_stair = doc
+                        .building
+                        .floors
+                        .iter()
+                        .find(|f| f.id == *floor_id)
+                        .and_then(|f| f.stairs.iter().find(|s| s.id == *stair_id));
+                    let old_void_locked = old_stair.is_some_and(|os| {
+                        has_locked_matching_void(doc, locks, os.to_floor, &os.footprint)
+                    });
                     if locks.is_effectively_locked(doc, &LockTarget::Floor(*floor_id))
                         || locks.is_effectively_locked(doc, &LockTarget::Stair(*stair_id))
+                        || old_void_locked
                     {
                         violations.push(stair_id.to_string());
                     }
@@ -822,6 +851,9 @@ impl PatchEngine {
                 PatchOp::AddFixture { floor_id, fixture } => {
                     if locks.is_effectively_locked(doc, &LockTarget::Floor(*floor_id))
                         || locks.is_effectively_locked(doc, &LockTarget::Fixture(fixture.id))
+                        || fixture.room_id.is_some_and(|rid| {
+                            locks.is_effectively_locked(doc, &LockTarget::Room(rid))
+                        })
                     {
                         violations.push(fixture.id.to_string());
                     }
@@ -829,6 +861,9 @@ impl PatchEngine {
                 PatchOp::UpdateFixture { floor_id, fixture } => {
                     if locks.is_effectively_locked(doc, &LockTarget::Floor(*floor_id))
                         || locks.is_effectively_locked(doc, &LockTarget::Fixture(fixture.id))
+                        || fixture.room_id.is_some_and(|rid| {
+                            locks.is_effectively_locked(doc, &LockTarget::Room(rid))
+                        })
                     {
                         violations.push(fixture.id.to_string());
                     }
@@ -939,6 +974,9 @@ fn apply_single_op(doc: &mut ProjectDocument, op: &PatchOp) -> Result<(), Engine
             }
             for s in &removed.stairs {
                 doc.locks.locked_stairs.remove(&s.id);
+            }
+            for fx in &removed.fixtures {
+                doc.locks.locked_fixtures.remove(&fx.id);
             }
         }
         PatchOp::AddRoom { floor_id, room } => {
@@ -1153,6 +1191,42 @@ fn apply_single_op(doc: &mut ProjectDocument, op: &PatchOp) -> Result<(), Engine
         }
     }
     Ok(())
+}
+
+fn polygon_bbox(poly: &[Point2]) -> Option<(i64, i64, i64, i64)> {
+    if poly.is_empty() {
+        return None;
+    }
+    let mut min_x = i64::MAX;
+    let mut min_y = i64::MAX;
+    let mut max_x = i64::MIN;
+    let mut max_y = i64::MIN;
+    for p in poly {
+        min_x = min_x.min(p.x.0);
+        min_y = min_y.min(p.y.0);
+        max_x = max_x.max(p.x.0);
+        max_y = max_y.max(p.y.0);
+    }
+    Some((min_x, min_y, max_x, max_y))
+}
+
+fn has_locked_matching_void(
+    doc: &ProjectDocument,
+    locks: &LockSet,
+    to_floor: FloorId,
+    footprint: &[Point2],
+) -> bool {
+    let Some(target_bbox) = polygon_bbox(footprint) else {
+        return false;
+    };
+    let Some(floor) = doc.building.floors.iter().find(|f| f.id == to_floor) else {
+        return false;
+    };
+    floor.rooms.iter().any(|r| {
+        (r.is_void || r.kind == RoomKind::Void)
+            && polygon_bbox(&r.polygon) == Some(target_bbox)
+            && locks.is_effectively_locked(doc, &LockTarget::Room(r.id))
+    })
 }
 
 fn check_reference_integrity(doc: &ProjectDocument) -> Result<(), EngineError> {

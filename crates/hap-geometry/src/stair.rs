@@ -373,12 +373,11 @@ pub fn compute_stair_geometry(stair: &Stair) -> StairGeometry2D {
                     ));
                 }
                 StairCornerStyle::Winder3Per90 => {
-                    let cx = run1 + WINDER3_CENTER_OFFSET_MM;
-                    let cy = w_flight + WINDER3_CENTER_OFFSET_MM;
                     for (k, deg) in [30.0_f64, 60.0_f64].into_iter().enumerate() {
                         let rad = deg.to_radians();
-                        let ex = (cx + (l - cx) * rad.cos()).min(l);
-                        let ey = (cy - (cy) * rad.sin()).max(0.0);
+                        let dist = ((l - run1) / rad.cos()).min(w_flight / rad.sin());
+                        let ex = (run1 + dist * rad.cos()).min(l);
+                        let ey = (w_flight - dist * rad.sin()).max(0.0);
                         let step_idx = half_t + 1 + k as u16;
                         tread_lines.push(StairTreadLine {
                             segment: frame.seg(run1, w_flight, ex, ey),

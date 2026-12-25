@@ -1792,16 +1792,18 @@ export function FloorplanCanvas({
                     />
                   );
                 })}
-              {viewModel.floorplan.circulation.blocked_points.map((pt, idx) => {
-                const sp = mmToScreen(pt, viewport);
-                return (
-                  <g key={`circ-block-${idx}`} transform={`translate(${sp.sx},${sp.sy})`}>
-                    <circle r={7} fill="#ef4444" opacity={0.9} />
-                    <line x1={-3.5} y1={-3.5} x2={3.5} y2={3.5} stroke="#fff" strokeWidth={1.6} />
-                    <line x1={3.5} y1={-3.5} x2={-3.5} y2={3.5} stroke="#fff" strokeWidth={1.6} />
-                  </g>
-                );
-              })}
+              {viewModel.floorplan.circulation.blocked_points
+                .filter((bp) => bp.floor_id === displayFloor.id)
+                .map((bp, idx) => {
+                  const sp = mmToScreen(bp.point, viewport);
+                  return (
+                    <g key={`circ-block-${idx}`} transform={`translate(${sp.sx},${sp.sy})`}>
+                      <circle r={7} fill="#ef4444" opacity={0.9} />
+                      <line x1={-3.5} y1={-3.5} x2={3.5} y2={3.5} stroke="#fff" strokeWidth={1.6} />
+                      <line x1={3.5} y1={-3.5} x2={-3.5} y2={3.5} stroke="#fff" strokeWidth={1.6} />
+                    </g>
+                  );
+                })}
             </g>
           )}
 
