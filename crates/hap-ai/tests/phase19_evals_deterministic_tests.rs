@@ -1327,3 +1327,57 @@ fn eval_l1_abnormal_8_fixtures() {
         Err(EngineError::LockedElementViolation { .. })
     ));
 }
+
+#[test]
+fn eval_slice_c_compiled_two_story_png_preview_and_legend_coverage() {
+    let mut engine = PatchEngine::new(setup_doc(ModuleGrid::Shaku910 {}, 0.0, 0));
+    engine.set_validation_config(bp_cfg());
+    let bp = CompileFloorplanBlueprintArgs {
+        scope: BlueprintScope::FullBuilding,
+        subdivision: 1,
+        grid_cols: 10,
+        grid_rows: 8,
+        floors: vec![base_1f_floor("1F"), base_2f_floor()],
+        stairs: vec![BlueprintStair {
+            from_floor_index: 1,
+            to_floor_index: 2,
+            rect: GridRect {
+                x: 2,
+                y: 4,
+                w: 2,
+                h: 2,
+            },
+            kind: StairKind::UShaped,
+            entry_side_1f: CardinalSide::South,
+            exit_side_2f: CardinalSide::South,
+            turn_direction: hap_model::StairTurnDirection::Clockwise,
+            corner_style: hap_model::StairCornerStyle::Winder3Per90,
+        }],
+        roof_kind: None,
+        idempotency_key: "eval-slice-c-png".to_string(),
+        rationale: "Eval Slice C PNG preview".to_string(),
+    };
+    let compiled = compile_floorplan_blueprint(&engine, &bp, None, &bp_cfg()).unwrap();
+    engine
+        .apply_with_profile(&compiled.batch, ValidationProfile::BlueprintFull)
+        .unwrap();
+
+    let bundle = hap_ai::render_floorplan_preview_bundle(engine.document());
+    assert_eq!(bundle.floors.len(), 2);
+    let legend_text = hap_ai::build_floorplan_legend_text(engine.document());
+    for (floor, preview) in engine.document().building.floors.iter().zip(&bundle.floors) {
+        let (w, h, rgb) = hap_ai::decode_rgb_png(&preview.png_bytes).expect("valid preview PNG");
+        assert_eq!(w, hap_ai::PREVIEW_IMAGE_WIDTH);
+        assert_eq!(h, hap_ai::PREVIEW_IMAGE_HEIGHT);
+        assert_eq!(rgb.len(), (w * h * 3) as usize);
+        let expected_rooms = floor.rooms.iter().filter(|r| !r.is_void).count();
+        assert!(
+            preview.legend.len() >= expected_rooms,
+            "floor {} legend must cover all non-void rooms",
+            floor.name
+        );
+        for entry in &preview.legend {
+            assert!(legend_text.contains(&format!("{} = {}", entry.code, entry.room_name)));
+        }
+    }
+}

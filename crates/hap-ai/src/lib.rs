@@ -2,6 +2,7 @@ pub mod blueprint;
 pub mod blueprint_compiler;
 pub mod budget;
 pub mod credentials;
+pub mod floorplan_preview;
 pub mod providers;
 pub mod reviewer;
 pub mod settings;
@@ -42,6 +43,11 @@ pub use budget::{
 };
 pub use credentials::{
     CredentialError, ManagedCredentialStore, OsKeyringCredentialStore, VaultStatusMode,
+};
+pub use floorplan_preview::{
+    FloorLegendEntry, FloorplanPreviewBundle, MAX_PREVIEW_FLOORS, PREVIEW_IMAGE_HEIGHT,
+    PREVIEW_IMAGE_WIDTH, RenderedFloorPreview, assign_floor_room_codes,
+    build_floorplan_legend_text, decode_rgb_png, render_floorplan_preview_bundle,
 };
 pub use providers::{
     AgyCliProvider, AnthropicProvider, CliSubprocessProvider, GeminiProvider,
@@ -397,6 +403,16 @@ pub struct LlmToolCall {
 }
 
 /// LLM リクエストペイロード（秘密情報は一切含めない）。
+/// マルチモーダル VLM 向け添付画像（PNG 等、Base64 エンコード済み）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImageAttachment {
+    pub mime_type: String,
+    pub data_base64: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LlmRequest {
@@ -421,6 +437,9 @@ pub struct LlmRequest {
     /// Slice D: `WebSearchOnly` 時にプロバイダ内蔵ネイティブ検索を有効化するか。
     #[serde(default)]
     pub enable_native_web_search: bool,
+    /// Slice C: マルチモーダル VLM 向け添付画像（既定空・後方互換）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub image_attachments: Vec<ImageAttachment>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -469,6 +488,9 @@ pub trait LlmProvider: Send + Sync {
     fn supports_native_web_search(&self) -> bool {
         false
     }
+    fn supports_image_attachments(&self) -> bool {
+        false
+    }
     async fn generate(&self, request: LlmRequest) -> Result<LlmResponse, AiProviderError>;
 }
 
@@ -478,6 +500,7 @@ pub struct MockLlmProvider {
     provider_id: String,
     local: bool,
     native_web_search: bool,
+    image_attachments_supported: bool,
     responses: Arc<Mutex<Vec<Result<LlmResponse, AiProviderError>>>>,
     recorded_requests: Arc<Mutex<Vec<LlmRequest>>>,
 }
@@ -493,6 +516,7 @@ impl MockLlmProvider {
             provider_id: provider_id.into(),
             local: false,
             native_web_search: false,
+            image_attachments_supported: false,
             responses: Arc::new(Mutex::new(reversed)),
             recorded_requests: Arc::new(Mutex::new(Vec::new())),
         }
@@ -505,6 +529,11 @@ impl MockLlmProvider {
 
     pub fn with_native_web_search(mut self, enabled: bool) -> Self {
         self.native_web_search = enabled;
+        self
+    }
+
+    pub fn with_image_attachments(mut self, supported: bool) -> Self {
+        self.image_attachments_supported = supported;
         self
     }
 
@@ -529,6 +558,10 @@ impl LlmProvider for MockLlmProvider {
 
     fn supports_native_web_search(&self) -> bool {
         self.native_web_search && !self.local
+    }
+
+    fn supports_image_attachments(&self) -> bool {
+        self.image_attachments_supported
     }
 
     async fn generate(&self, request: LlmRequest) -> Result<LlmResponse, AiProviderError> {
@@ -1743,6 +1776,7 @@ async fn execute_ai_attempts(
             allow_web_search_tool,
             allow_web_fetch_tool,
             enable_native_web_search: false,
+            image_attachments: Vec::new(),
         };
         llm_calls_used += 1;
 
@@ -1977,6 +2011,7 @@ async fn execute_ai_attempts(
                             allow_web_search_tool: false,
                             allow_web_fetch_tool: false,
                             enable_native_web_search: true,
+                            image_attachments: Vec::new(),
                         };
                         llm_calls_used += 1;
                         match generate_with_thinking_activity(
@@ -3793,6 +3828,7 @@ async fn execute_three_stage_pipeline(
             allow_web_search_tool: false,
             allow_web_fetch_tool: false,
             enable_native_web_search: false,
+            image_attachments: Vec::new(),
         };
         llm_calls_used += 1;
 
@@ -4045,6 +4081,7 @@ async fn execute_three_stage_pipeline(
             allow_web_search_tool: false,
             allow_web_fetch_tool: false,
             enable_native_web_search: false,
+            image_attachments: Vec::new(),
         };
         llm_calls_used += 1;
 
@@ -4462,6 +4499,7 @@ async fn execute_incremental_patch_fallback(
         allow_web_search_tool: false,
         allow_web_fetch_tool: false,
         enable_native_web_search: false,
+        image_attachments: Vec::new(),
     };
     llm_calls_used += 1;
     let _ = llm_calls_used;

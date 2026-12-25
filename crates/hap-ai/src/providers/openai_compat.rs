@@ -21,6 +21,7 @@ pub struct OpenAiCompatibleProvider {
     base_url: String,
     local: bool,
     native_web_search_supported: bool,
+    image_attachments_supported: bool,
     secret_ref: Option<SecretRef>,
     credentials: Arc<dyn CredentialStore>,
     client: reqwest::Client,
@@ -44,6 +45,7 @@ impl OpenAiCompatibleProvider {
             base_url,
             local: false,
             native_web_search_supported: true,
+            image_attachments_supported: true,
             secret_ref,
             credentials,
             client,
@@ -67,6 +69,7 @@ impl OpenAiCompatibleProvider {
             base_url,
             local: false,
             native_web_search_supported: false,
+            image_attachments_supported: true,
             secret_ref,
             credentials,
             client,
@@ -88,6 +91,7 @@ impl OpenAiCompatibleProvider {
             base_url,
             local: true,
             native_web_search_supported: false,
+            image_attachments_supported: false,
             secret_ref,
             credentials,
             client,
@@ -119,6 +123,7 @@ impl OpenAiCompatibleProvider {
             base_url,
             local: is_local,
             native_web_search_supported: false,
+            image_attachments_supported: false,
             secret_ref,
             credentials,
             client,
@@ -138,6 +143,10 @@ impl LlmProvider for OpenAiCompatibleProvider {
 
     fn supports_native_web_search(&self) -> bool {
         self.native_web_search_supported && !self.local
+    }
+
+    fn supports_image_attachments(&self) -> bool {
+        self.image_attachments_supported && !self.local
     }
 
     async fn generate(&self, request: LlmRequest) -> Result<LlmResponse, AiProviderError> {
@@ -175,10 +184,39 @@ impl LlmProvider for OpenAiCompatibleProvider {
                 "content": turn.content
             }));
         }
-        messages.push(json!({
-            "role": "user",
-            "content": format_user_payload(&request)
-        }));
+        let user_payload = format_user_payload(&request);
+        if request.image_attachments.is_empty() || !self.supports_image_attachments() {
+            messages.push(json!({
+                "role": "user",
+                "content": user_payload
+            }));
+        } else {
+            let mut parts = vec![json!({
+                "type": "text",
+                "text": user_payload
+            })];
+            for att in &request.image_attachments {
+                if let Some(label) = &att.label
+                    && !label.is_empty()
+                {
+                    parts.push(json!({
+                        "type": "text",
+                        "text": label
+                    }));
+                }
+                parts.push(json!({
+                    "type": "image_url",
+                    "image_url": {
+                        "url": format!("data:{};base64,{}", att.mime_type, att.data_base64),
+                        "detail": "high"
+                    }
+                }));
+            }
+            messages.push(json!({
+                "role": "user",
+                "content": parts
+            }));
+        }
 
         let use_native_search = self.native_web_search_supported
             && !self.local

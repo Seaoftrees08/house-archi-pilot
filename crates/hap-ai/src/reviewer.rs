@@ -17,10 +17,12 @@ use uuid::Uuid;
 use crate::blueprint::CompileFloorplanBlueprintArgs;
 use crate::blueprint_compiler::compile_floorplan_blueprint;
 use crate::budget::AreaBudgetReport;
+use crate::floorplan_preview::{build_floorplan_legend_text, render_floorplan_preview_bundle};
 use crate::zoning::ZoningPlan;
 use crate::{
-    AiToolMode, LlmProvider, LlmRequest, PendingProposal, ProposeLayoutPatchArgs, ThinkingEffort,
-    TokenUsage, sanitize_secrets, strip_markdown_json_fence,
+    AiProviderError, AiToolMode, LlmProvider, LlmRequest, LlmResponse, PendingProposal,
+    ProposeLayoutPatchArgs, ThinkingEffort, TokenUsage, sanitize_secrets,
+    strip_markdown_json_fence,
 };
 
 /// 別 AI レビューの判定結果。
@@ -146,6 +148,7 @@ pub fn reviewer_system_instruction() -> &'static str {
         "- Call the `review_floorplan` tool EXACTLY once.\n",
         "- You MUST NOT propose patches or blueprints directly.\n",
         "- Base ALL findings strictly on the Rust-measured ASCII grids (with D=Door, W=Window, UP=StairUp, DN=StairDown, and road edges), room dimensions/aspect ratios/max_inscribed rectangles, areas (tatami), hallway/storage ratios, circulation hops, quality score, Must-Haves Checklist, and DesignBrief provided.\n",
+        "- When PNG floorplan preview images are attached, cross-check the visual layout (spatial proportions, circulation, daylighting, stairs, fixtures) against the Rust-measured metrics using the 1:1 `PNG Image Legend` mapping ASCII codes inside the PNG to Japanese room names.\n",
         "- Any unsatisfied `must_haves` requirement (whether verified_by_rust=true with satisfied=false, OR verified_by_rust=false and missing from the plan) MUST be reported as `critical` severity.\n",
         "- Return at most 3 actionable_issues ordered by severity (critical/major/minor). If the plan is already solid against the DesignBrief, set verdict to \"approve\".\n",
         "- Respond in Japanese for summary/description/suggestion fields."
@@ -923,7 +926,128 @@ pub fn build_reviewer_input_report(
             ));
         }
     }
+
+    // PNG preview 1:1 ASCII-to-Japanese legend (Slice C)
+    let legend_text = build_floorplan_legend_text(doc);
+    if !legend_text.is_empty() {
+        out.push('\n');
+        out.push_str(&legend_text);
+    }
     out
+}
+
+/// 画像対応宣言プロバイダでもモデル側が画像入力を拒否した（HTTP 400/422 vision/image 等）か判定する。
+fn is_multimodal_rejection_error(err: &AiProviderError) -> bool {
+    let AiProviderError::Other(msg) = err else {
+        return false;
+    };
+    let lower = msg.to_ascii_lowercase();
+    let is_client_err = lower.contains("http 400") || lower.contains("http 422");
+    if !is_client_err {
+        return false;
+    }
+    const KEYWORDS: &[&str] = &[
+        "image",
+        "vision",
+        "multimodal",
+        "inlinedata",
+        "inline_data",
+        "image_url",
+        "media_type",
+        "expected a string",
+        "unsupported content",
+    ];
+    KEYWORDS.iter().any(|kw| lower.contains(kw))
+}
+
+async fn await_generate_or_cancel(
+    provider: &dyn LlmProvider,
+    req: LlmRequest,
+    cancel_rx: &mut Option<tokio::sync::watch::Receiver<bool>>,
+) -> Option<Result<LlmResponse, AiProviderError>> {
+    tokio::select! {
+        res = provider.generate(req) => Some(res),
+        _ = async {
+            if let Some(rx) = cancel_rx.as_mut() {
+                while !*rx.borrow() {
+                    if rx.changed().await.is_err() {
+                        std::future::pending::<()>().await;
+                    }
+                }
+            } else {
+                std::future::pending::<()>().await;
+            }
+        } => None,
+    }
+}
+
+/// VLM PNG 添付＋非対応プロバイダ/HTTP 400 拒否時の自動テキストフォールバック付きレビュー送信。
+#[allow(clippy::too_many_arguments)]
+async fn send_review_request_with_vlm_fallback(
+    provider: &dyn LlmProvider,
+    doc: &ProjectDocument,
+    mut review_req: LlmRequest,
+    activity_id_prefix: &str,
+    secrets: &[String],
+    vlm_disabled: &mut bool,
+    cancel_rx: &mut Option<tokio::sync::watch::Receiver<bool>>,
+    emit_activity: &mut impl FnMut(AiActivityItem),
+) -> Option<Result<LlmResponse, AiProviderError>> {
+    if !*vlm_disabled && provider.supports_image_attachments() {
+        let preview = render_floorplan_preview_bundle(doc);
+        let attachments = preview.to_image_attachments();
+        if !attachments.is_empty() {
+            let count = attachments.len();
+            emit_activity(AiActivityItem {
+                id: format!("{activity_id_prefix}-vlm"),
+                kind: AiActivityKind::Review,
+                status: AiActivityStatus::Completed,
+                summary: format!("VLM画像レビュー (PNG {count}枚)"),
+                detail: Some(
+                    "ASCII 短縮記号付き 2D 平面図 PNG と凡例テキストを添付してレビューを実行します。"
+                        .to_string(),
+                ),
+                duration_ms: None,
+                badge: Some(format!("PNG {count}枚")),
+            });
+            review_req.image_attachments = attachments;
+        }
+    } else if !*vlm_disabled {
+        emit_activity(AiActivityItem {
+            id: format!("{activity_id_prefix}-vlm-skip"),
+            kind: AiActivityKind::Review,
+            status: AiActivityStatus::Completed,
+            summary: "テキスト＋リッチASCIIレビュー（画像非対応モデル）".to_string(),
+            detail: None,
+            duration_ms: None,
+            badge: Some("ASCII".to_string()),
+        });
+    }
+
+    let had_images = !review_req.image_attachments.is_empty();
+    let first_res = await_generate_or_cancel(provider, review_req.clone(), cancel_rx).await?;
+    match first_res {
+        Err(ref err) if had_images && is_multimodal_rejection_error(err) => {
+            if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+                return None;
+            }
+            *vlm_disabled = true;
+            let safe_err = sanitize_secrets(&err.to_string(), secrets);
+            emit_activity(AiActivityItem {
+                id: format!("{activity_id_prefix}-vlm-fallback"),
+                kind: AiActivityKind::Review,
+                status: AiActivityStatus::Completed,
+                summary: "画像非対応モデルのためテキスト＋リッチASCIIへ自動フォールバック"
+                    .to_string(),
+                detail: Some(safe_err),
+                duration_ms: None,
+                badge: Some("フォールバック".to_string()),
+            });
+            review_req.image_attachments.clear();
+            await_generate_or_cancel(provider, review_req, cancel_rx).await
+        }
+        other => Some(other),
+    }
 }
 
 fn parse_review_report(raw: &str) -> Result<FloorplanReviewReport, String> {
@@ -1040,6 +1164,7 @@ pub(crate) async fn run_auto_review_rounds(
     }
     let all_secrets = all_secrets.as_slice();
     let max_rounds = ctx.reviewer.max_rounds.clamp(1, 2);
+    let mut vlm_disabled = false;
 
     for round in 1..=max_rounds {
         if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
@@ -1078,22 +1203,20 @@ pub(crate) async fn run_auto_review_rounds(
             allow_web_search_tool: false,
             allow_web_fetch_tool: false,
             enable_native_web_search: false,
+            image_attachments: Vec::new(),
         };
         tool_calls.push("review_floorplan".to_string());
-        let review_resp_opt = tokio::select! {
-            res = ctx.reviewer.provider.generate(review_req) => Some(res),
-            _ = async {
-                if let Some(rx) = cancel_rx.as_mut() {
-                    while !*rx.borrow() {
-                        if rx.changed().await.is_err() {
-                            std::future::pending::<()>().await;
-                        }
-                    }
-                } else {
-                    std::future::pending::<()>().await;
-                }
-            } => None,
-        };
+        let review_resp_opt = send_review_request_with_vlm_fallback(
+            ctx.reviewer.provider.as_ref(),
+            &best_doc,
+            review_req,
+            &rid,
+            all_secrets,
+            &mut vlm_disabled,
+            cancel_rx,
+            emit_activity,
+        )
+        .await;
         let Some(review_resp_res) = review_resp_opt else {
             return AutoReviewResult {
                 proposal: best_proposal,
@@ -1217,6 +1340,7 @@ pub(crate) async fn run_auto_review_rounds(
                 allow_web_search_tool: false,
                 allow_web_fetch_tool: false,
                 enable_native_web_search: false,
+                image_attachments: Vec::new(),
             };
             tool_calls.push("compile_floorplan_blueprint".to_string());
             let rev_resp_opt = tokio::select! {
@@ -1470,23 +1594,22 @@ pub async fn execute_detached_review_with_activities(
         allow_web_search_tool: false,
         allow_web_fetch_tool: false,
         enable_native_web_search: false,
+        image_attachments: Vec::new(),
     };
 
     let mut cancel_opt = Some(cancel_rx);
-    let review_resp_opt = tokio::select! {
-        res = reviewer_provider.generate(review_req) => Some(res),
-        _ = async {
-            if let Some(rx) = cancel_opt.as_mut() {
-                while !*rx.borrow() {
-                    if rx.changed().await.is_err() {
-                        std::future::pending::<()>().await;
-                    }
-                }
-            } else {
-                std::future::pending::<()>().await;
-            }
-        } => None,
-    };
+    let mut vlm_disabled = false;
+    let review_resp_opt = send_review_request_with_vlm_fallback(
+        reviewer_provider,
+        &best_doc,
+        review_req,
+        &rid,
+        &input.secrets,
+        &mut vlm_disabled,
+        &mut cancel_opt,
+        &mut |item| recorder.emit(item),
+    )
+    .await;
 
     let Some(review_resp_res) = review_resp_opt else {
         return DetachedReviewOutcome {
@@ -1656,6 +1779,7 @@ pub async fn execute_detached_review_with_activities(
                 allow_web_search_tool: false,
                 allow_web_fetch_tool: false,
                 enable_native_web_search: false,
+                image_attachments: Vec::new(),
             };
             let rev_resp_opt = tokio::select! {
                 res = designer_provider.generate(revise_req) => Some(res),
@@ -1863,6 +1987,7 @@ pub async fn execute_detached_review_with_activities(
         allow_web_search_tool: false,
         allow_web_fetch_tool: false,
         enable_native_web_search: false,
+        image_attachments: Vec::new(),
     };
 
     let rev_resp_opt = tokio::select! {

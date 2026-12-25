@@ -844,6 +844,7 @@ async fn review_fix_openai_native_search_gate_and_no_silent_400_fallback() {
             allow_web_search_tool: false,
             allow_web_fetch_tool: false,
             enable_native_web_search: true,
+            image_attachments: Vec::new(),
         })
         .await
         .expect_err("400 web_search_options must NOT silently retry without web search");
