@@ -819,3 +819,404 @@ async fn t_st_05_auto_review_attaches_png_and_falls_back_on_http400() {
         operations: Vec::<PatchOp>::new(),
     };
 }
+
+#[tokio::test]
+async fn pr19_fix1_non_multimodal_http400_does_not_false_fallback() {
+    let engine = setup_empty_two_story_engine();
+    let pending = build_sample_pending_proposal(&engine);
+    let rev_input = DetachedReviewInput {
+        session_id: "s-fix1".to_string(),
+        engine_snapshot: engine,
+        pending_proposal: pending,
+        designer_model_name: "designer".to_string(),
+        reviewer_model_name: "reviewer".to_string(),
+        thinking_effort: ThinkingEffort::Low,
+        secrets: Vec::new(),
+    };
+    let designer_idle = MockLlmProvider::new("designer", Vec::new());
+
+    for err_msg in [
+        "HTTP 400: content_policy_violation triggered by prompt",
+        "HTTP 400: unsupported parameter: reasoning_effort",
+    ] {
+        let reviewer = MockLlmProvider::new(
+            "rev-err",
+            vec![
+                Err(AiProviderError::Other(err_msg.to_string())),
+                Ok(approve_review_response()),
+            ],
+        )
+        .with_image_attachments(true);
+        let (_tx, rx) = tokio::sync::watch::channel(false);
+        let outcome = execute_detached_review_with_activities(
+            &rev_input,
+            &designer_idle,
+            &reviewer,
+            rx,
+            None,
+        )
+        .await;
+        assert_eq!(
+            reviewer.recorded_requests().len(),
+            1,
+            "should NOT retry/fallback for non-multimodal error: {err_msg}"
+        );
+        assert!(outcome.review_report.is_none());
+        assert!(
+            !outcome
+                .activities
+                .iter()
+                .any(|a| a.summary.contains("自動フォールバック")),
+            "must not emit false fallback activity for: {err_msg}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn pr19_fix2_local_provider_ignores_image_attachments_guard() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{ "message": { "content": "ok" } }]
+        })))
+        .mount(&server)
+        .await;
+    let creds = Arc::new(InMemoryCredentialStore::default());
+    let local = OpenAiCompatibleProvider::local("loc", server.uri(), None, 10, creds).unwrap();
+    assert!(!local.supports_image_attachments());
+    local
+        .generate(LlmRequest {
+            model_name: "local-m".to_string(),
+            system_instruction: "sys".to_string(),
+            user_prompt: "review".to_string(),
+            context_json: "{}".to_string(),
+            feedback_diagnostics: None,
+            attempt: 0,
+            conversation_history: Vec::new(),
+            thinking_effort: ThinkingEffort::Low,
+            tool_mode: AiToolMode::ReviewerReadOnly,
+            allow_web_search_tool: false,
+            allow_web_fetch_tool: false,
+            enable_native_web_search: false,
+            image_attachments: vec![ImageAttachment {
+                mime_type: "image/png".to_string(),
+                data_base64: "iVBORw0KGgo=".to_string(),
+                label: Some("1F".to_string()),
+            }],
+        })
+        .await
+        .unwrap();
+    let received = server.received_requests().await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&received[0].body).unwrap();
+    assert!(
+        body["messages"][1]["content"].is_string(),
+        "local provider must keep string content even when image_attachments is non-empty"
+    );
+}
+
+#[tokio::test]
+async fn pr19_fix3_auto_review_round2_reuses_vlm_disabled_flag() {
+    let engine = setup_empty_two_story_engine();
+    let bp = build_valid_blueprint_args();
+    let budget_call = LlmToolCall {
+        name: "calculate_area_budget".to_string(),
+        arguments_json: json!({
+            "target_floors": 2,
+            "target_total_tsubo": 30.0,
+            "subdivision": 1,
+            "desired_rooms": [
+                {"name": "LDK", "kind": "living", "desired_tatami": 18.0, "floor_index": 1},
+                {"name": "主寝室", "kind": "bedroom", "desired_tatami": 8.0, "floor_index": 2}
+            ]
+        })
+        .to_string(),
+    };
+    let zoning_call = LlmToolCall {
+        name: "plan_architectural_zoning".to_string(),
+        arguments_json: json!({
+            "entrance_side": "south",
+            "daylight_rooms_side": "south",
+            "stair_region": "center",
+            "wet_zone_region": "north_west",
+            "floor_volumes": [
+                {"floor_index": 1, "cols": 10, "rows": 8, "is_partial_upper_floor": false, "hallway_hub_connected_rooms": ["LDK", "玄関", "トイレ", "洗面"]},
+                {"floor_index": 2, "cols": 10, "rows": 8, "is_partial_upper_floor": false, "hallway_hub_connected_rooms": ["主寝室", "子ども室", "WIC"]}
+            ],
+            "acoustic_buffer_strategy": "水回りを北西に集約",
+            "rationale": "南側LDK"
+        })
+        .to_string(),
+    };
+    let bp_call = LlmToolCall {
+        name: "compile_floorplan_blueprint".to_string(),
+        arguments_json: serde_json::to_string(&bp).unwrap(),
+    };
+    let revise_review = LlmResponse {
+        raw_tool_json: String::new(),
+        raw_questions_json: None,
+        token_usage: TokenUsage::default(),
+        tool_calls: vec![LlmToolCall {
+            name: "review_floorplan".to_string(),
+            arguments_json: json!({
+                "verdict": "revise",
+                "summary": "収納位置を微調整してください。",
+                "actionable_issues": [{
+                    "severity": "major",
+                    "floor_index": 1,
+                    "room_keys": ["SC"],
+                    "principle_axis": null,
+                    "description": "収納の使い勝手を改善可能",
+                    "suggestion": "現行構成を維持しつつ再確認"
+                }]
+            })
+            .to_string(),
+        }],
+        assistant_message: None,
+        thinking_summary: None,
+        citations: Vec::new(),
+    };
+    let designer = MockLlmProvider::new(
+        "designer",
+        vec![
+            Ok(LlmResponse {
+                raw_tool_json: String::new(),
+                raw_questions_json: None,
+                token_usage: TokenUsage::default(),
+                tool_calls: vec![budget_call],
+                assistant_message: None,
+                thinking_summary: None,
+                citations: Vec::new(),
+            }),
+            Ok(LlmResponse {
+                raw_tool_json: String::new(),
+                raw_questions_json: None,
+                token_usage: TokenUsage::default(),
+                tool_calls: vec![zoning_call],
+                assistant_message: None,
+                thinking_summary: None,
+                citations: Vec::new(),
+            }),
+            Ok(LlmResponse {
+                raw_tool_json: String::new(),
+                raw_questions_json: None,
+                token_usage: TokenUsage::default(),
+                tool_calls: vec![bp_call.clone()],
+                assistant_message: None,
+                thinking_summary: None,
+                citations: Vec::new(),
+            }),
+            Ok(LlmResponse {
+                raw_tool_json: String::new(),
+                raw_questions_json: None,
+                token_usage: TokenUsage::default(),
+                tool_calls: vec![bp_call],
+                assistant_message: None,
+                thinking_summary: None,
+                citations: Vec::new(),
+            }),
+        ],
+    );
+    let reviewer = Arc::new(
+        MockLlmProvider::new(
+            "auto-rev-2r",
+            vec![
+                Err(AiProviderError::Other(
+                    "HTTP 400: image input unsupported".to_string(),
+                )),
+                Ok(revise_review),
+                Ok(approve_review_response()),
+            ],
+        )
+        .with_image_attachments(true),
+    );
+    let input = DetachedAiInput {
+        run_id: "auto-vlm-2r".to_string(),
+        base_revision: engine.document().revision,
+        engine_snapshot: engine,
+        model_name: "designer-m".to_string(),
+        safe_prompt: "2階建て住宅を作成してください".to_string(),
+        context_str: "{}".to_string(),
+        secrets: Vec::new(),
+        max_retries: 1,
+        conversation_history: Vec::new(),
+        thinking_effort: ThinkingEffort::Low,
+        reviewer: Some(ReviewerConfig {
+            provider: reviewer.clone(),
+            model_name: "rev-m".to_string(),
+            max_rounds: 2,
+            secrets: Vec::new(),
+        }),
+        designer_profile_id: Some("d-prof".to_string()),
+        selected_element_context: None,
+        last_rejection_feedback: None,
+        web_research: None,
+    };
+    let (_tx, rx) = tokio::sync::watch::channel(false);
+    let (act_tx, _act_rx) = tokio::sync::mpsc::unbounded_channel();
+    let outcome = execute_detached_ai_with_activities(&input, &designer, rx, act_tx).await;
+    assert!(matches!(
+        outcome.next_state,
+        AiWorkflowState::WaitingForApproval(_)
+    ));
+    let rev_reqs = reviewer.recorded_requests();
+    assert_eq!(
+        rev_reqs.len(),
+        3,
+        "round 2 must skip image attempt directly"
+    );
+    assert_eq!(rev_reqs[0].image_attachments.len(), 2);
+    assert!(rev_reqs[1].image_attachments.is_empty());
+    assert!(rev_reqs[2].image_attachments.is_empty());
+    let fallback_count = outcome
+        .activities
+        .iter()
+        .filter(|a| a.summary.contains("自動フォールバック"))
+        .count();
+    assert_eq!(fallback_count, 1, "fallback activity must emit only once");
+}
+
+#[test]
+fn pr19_fix4_is_void_and_wall_only_floor_consistency() {
+    use hap_model::{Wall, WallId, WallRole};
+
+    let mut doc = empty_project("is-void-and-wall-only", ModuleGrid::Shaku910 {});
+    doc.building.floors.push(Floor {
+        id: FloorId::new_v4(),
+        floor_index: 1,
+        name: "1F".to_string(),
+        fl_elevation: Mm(0),
+        floor_height: Mm(2900),
+        default_ceiling_height: Mm(2400),
+        rooms: vec![Room {
+            id: RoomId::new_v4(),
+            name: "吹抜".to_string(),
+            kind: RoomKind::Living,
+            polygon: vec![
+                Point2::new(0, 0),
+                Point2::new(1820, 0),
+                Point2::new(1820, 1820),
+                Point2::new(0, 1820),
+            ],
+            ceiling_height_override: None,
+            is_void: true,
+            finish_ref_id: None,
+            notes: String::new(),
+        }],
+        walls: Vec::new(),
+        columns: Vec::new(),
+        openings: Vec::new(),
+        stairs: Vec::new(),
+        fixtures: Vec::new(),
+    });
+    doc.building.floors.push(Floor {
+        id: FloorId::new_v4(),
+        floor_index: 2,
+        name: "2F壁のみ".to_string(),
+        fl_elevation: Mm(2900),
+        floor_height: Mm(2800),
+        default_ceiling_height: Mm(2400),
+        rooms: Vec::new(),
+        walls: vec![
+            Wall {
+                id: WallId::new_v4(),
+                start: Point2::new(0, 0),
+                end: Point2::new(3640, 0),
+                thickness: Mm(120),
+                height: Mm(2400),
+                role: WallRole::Exterior,
+                is_load_bearing: true,
+                material_ref_id: None,
+            },
+            Wall {
+                id: WallId::new_v4(),
+                start: Point2::new(3640, 0),
+                end: Point2::new(3640, 1820),
+                thickness: Mm(120),
+                height: Mm(2400),
+                role: WallRole::Exterior,
+                is_load_bearing: true,
+                material_ref_id: None,
+            },
+        ],
+        columns: Vec::new(),
+        openings: Vec::new(),
+        stairs: Vec::new(),
+        fixtures: Vec::new(),
+    });
+
+    let codes = assign_floor_room_codes(&doc.building.floors[0]);
+    assert_eq!(codes[0].1, "VD", "is_void room must get VD code");
+
+    let bundle = render_floorplan_preview_bundle(&doc);
+    assert_eq!(bundle.floors.len(), 2, "wall-only floor should be rendered");
+    assert_eq!(bundle.floors[0].legend[0].kind, RoomKind::Void);
+    assert_eq!(bundle.floors[0].legend[0].code, "VD");
+
+    let legend = build_floorplan_legend_text(&doc);
+    assert!(legend.contains("[1F (1F)]"));
+    assert!(legend.contains("VD = 吹抜 (Void,"));
+    assert!(
+        legend.contains("[2F壁のみ (2F)]"),
+        "legend floors must match rendered PNG floors 1:1"
+    );
+}
+
+#[test]
+fn pr19_fix5_decode_rgb_png_guards_malformed_inputs() {
+    use std::io::Write;
+
+    let make_chunk = |ctype: &[u8; 4], data: &[u8]| -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let mut body = Vec::with_capacity(4 + data.len());
+        body.extend_from_slice(ctype);
+        body.extend_from_slice(data);
+        let mut crc: u32 = 0xFFFF_FFFF;
+        for &b in &body {
+            crc ^= b as u32;
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        out.extend_from_slice(&body);
+        out.extend_from_slice(&(!crc).to_be_bytes());
+        out
+    };
+    const SIG: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
+
+    // 1. 巨大チャンク長（0xFFFF_FFFF）でオーバーフロー・パニックしないこと
+    let mut bad_len = Vec::from(SIG);
+    bad_len.extend_from_slice(&u32::MAX.to_be_bytes());
+    bad_len.extend_from_slice(b"IHDR");
+    assert!(decode_rgb_png(&bad_len).is_err());
+
+    // 2. width=0 の IHDR を拒否すること
+    let mut zero_dim = Vec::from(SIG);
+    let mut ihdr0 = [0u8; 13];
+    ihdr0[4..8].copy_from_slice(&1u32.to_be_bytes());
+    ihdr0[8] = 8;
+    ihdr0[9] = 2;
+    zero_dim.extend_from_slice(&make_chunk(b"IHDR", &ihdr0));
+    zero_dim.extend_from_slice(&make_chunk(b"IEND", &[]));
+    assert!(decode_rgb_png(&zero_dim).is_err());
+
+    // 3. Zlib 展開サイズが expected_len を超える破損ストリームを拒否すること
+    let mut bomb = Vec::from(SIG);
+    let mut ihdr1 = [0u8; 13];
+    ihdr1[0..4].copy_from_slice(&1u32.to_be_bytes());
+    ihdr1[4..8].copy_from_slice(&1u32.to_be_bytes());
+    ihdr1[8] = 8;
+    ihdr1[9] = 2;
+    let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    enc.write_all(&[0u8; 128]).unwrap();
+    let zdata = enc.finish().unwrap();
+    bomb.extend_from_slice(&make_chunk(b"IHDR", &ihdr1));
+    bomb.extend_from_slice(&make_chunk(b"IDAT", &zdata));
+    bomb.extend_from_slice(&make_chunk(b"IEND", &[]));
+    assert!(decode_rgb_png(&bomb).is_err());
+}

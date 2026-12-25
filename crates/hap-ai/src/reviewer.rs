@@ -951,9 +951,11 @@ fn is_multimodal_rejection_error(err: &AiProviderError) -> bool {
         "vision",
         "multimodal",
         "inlinedata",
+        "inline_data",
         "image_url",
-        "unsupported",
-        "content",
+        "media_type",
+        "expected a string",
+        "unsupported content",
     ];
     KEYWORDS.iter().any(|kw| lower.contains(kw))
 }
@@ -980,16 +982,18 @@ async fn await_generate_or_cancel(
 }
 
 /// VLM PNG 添付＋非対応プロバイダ/HTTP 400 拒否時の自動テキストフォールバック付きレビュー送信。
+#[allow(clippy::too_many_arguments)]
 async fn send_review_request_with_vlm_fallback(
     provider: &dyn LlmProvider,
     doc: &ProjectDocument,
     mut review_req: LlmRequest,
     activity_id_prefix: &str,
     secrets: &[String],
+    vlm_disabled: &mut bool,
     cancel_rx: &mut Option<tokio::sync::watch::Receiver<bool>>,
     emit_activity: &mut impl FnMut(AiActivityItem),
 ) -> Option<Result<LlmResponse, AiProviderError>> {
-    if provider.supports_image_attachments() {
+    if !*vlm_disabled && provider.supports_image_attachments() {
         let preview = render_floorplan_preview_bundle(doc);
         let attachments = preview.to_image_attachments();
         if !attachments.is_empty() {
@@ -1008,7 +1012,7 @@ async fn send_review_request_with_vlm_fallback(
             });
             review_req.image_attachments = attachments;
         }
-    } else {
+    } else if !*vlm_disabled {
         emit_activity(AiActivityItem {
             id: format!("{activity_id_prefix}-vlm-skip"),
             kind: AiActivityKind::Review,
@@ -1027,6 +1031,7 @@ async fn send_review_request_with_vlm_fallback(
             if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
                 return None;
             }
+            *vlm_disabled = true;
             let safe_err = sanitize_secrets(&err.to_string(), secrets);
             emit_activity(AiActivityItem {
                 id: format!("{activity_id_prefix}-vlm-fallback"),
@@ -1159,6 +1164,7 @@ pub(crate) async fn run_auto_review_rounds(
     }
     let all_secrets = all_secrets.as_slice();
     let max_rounds = ctx.reviewer.max_rounds.clamp(1, 2);
+    let mut vlm_disabled = false;
 
     for round in 1..=max_rounds {
         if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
@@ -1206,6 +1212,7 @@ pub(crate) async fn run_auto_review_rounds(
             review_req,
             &rid,
             all_secrets,
+            &mut vlm_disabled,
             cancel_rx,
             emit_activity,
         )
@@ -1591,12 +1598,14 @@ pub async fn execute_detached_review_with_activities(
     };
 
     let mut cancel_opt = Some(cancel_rx);
+    let mut vlm_disabled = false;
     let review_resp_opt = send_review_request_with_vlm_fallback(
         reviewer_provider,
         &best_doc,
         review_req,
         &rid,
         &input.secrets,
+        &mut vlm_disabled,
         &mut cancel_opt,
         &mut |item| recorder.emit(item),
     )

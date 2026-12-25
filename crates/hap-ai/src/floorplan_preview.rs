@@ -11,7 +11,9 @@ use base64::Engine as _;
 use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
-use hap_model::{Floor, OpeningSemanticRole, Point2, ProjectDocument, RoomId, RoomKind, WallRole};
+use hap_model::{
+    Floor, OpeningSemanticRole, Point2, ProjectDocument, Room, RoomId, RoomKind, WallRole,
+};
 use hap_validator::geometry::{
     abs_double_area, classify_opening_semantic_role, compute_fixture_polygons,
     compute_stair_geometry, is_valid_simple_polygon, opening_endpoints,
@@ -23,6 +25,7 @@ use crate::ImageAttachment;
 pub const PREVIEW_IMAGE_WIDTH: u32 = 640;
 pub const PREVIEW_IMAGE_HEIGHT: u32 = 480;
 pub const MAX_PREVIEW_FLOORS: usize = 4;
+const MAX_DECODE_PNG_PIXELS: u64 = 16_777_216;
 
 const PNG_SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
 const MARGIN_LEFT: i32 = 52;
@@ -127,6 +130,27 @@ fn room_kind_fill_color(kind: RoomKind) -> [u8; 3] {
     }
 }
 
+fn effective_room_kind(room: &Room) -> RoomKind {
+    if room.is_void {
+        RoomKind::Void
+    } else {
+        room.kind
+    }
+}
+
+fn incoming_stairs_for_floor<'a>(
+    doc: &'a ProjectDocument,
+    floor: &Floor,
+) -> Vec<&'a hap_model::Stair> {
+    doc.building
+        .floors
+        .iter()
+        .filter(|f| f.id != floor.id)
+        .flat_map(|f| f.stairs.iter())
+        .filter(|s| s.to_floor == floor.id)
+        .collect()
+}
+
 /// 同一階内の各部屋へ、重複のない決定論的 ASCII 短縮記号を割り当てる。
 ///
 /// 同種部屋が 1 室のみならサフィックスなし（例: `LD`, `EN`, `WC`）、
@@ -134,12 +158,14 @@ fn room_kind_fill_color(kind: RoomKind) -> [u8; 3] {
 pub fn assign_floor_room_codes(floor: &Floor) -> Vec<(RoomId, String)> {
     let mut totals: HashMap<&'static str, usize> = HashMap::new();
     for r in &floor.rooms {
-        *totals.entry(room_kind_prefix(r.kind)).or_insert(0) += 1;
+        *totals
+            .entry(room_kind_prefix(effective_room_kind(r)))
+            .or_insert(0) += 1;
     }
     let mut seen: HashMap<&'static str, usize> = HashMap::new();
     let mut out = Vec::with_capacity(floor.rooms.len());
     for r in &floor.rooms {
-        let prefix = room_kind_prefix(r.kind);
+        let prefix = room_kind_prefix(effective_room_kind(r));
         let total = totals.get(prefix).copied().unwrap_or(1);
         let code = if total > 1 {
             let idx = seen.entry(prefix).or_insert(0);
@@ -177,7 +203,7 @@ fn build_floor_legend(floor: &Floor) -> Vec<FloorLegendEntry> {
         entries.push(FloorLegendEntry {
             code,
             room_name: room.name.clone(),
-            kind: room.kind,
+            kind: effective_room_kind(room),
             tatami,
             area_m2,
             width_mm,
@@ -195,18 +221,11 @@ pub fn build_floorplan_legend_text(doc: &ProjectDocument) -> String {
         if rendered_floors >= MAX_PREVIEW_FLOORS {
             break;
         }
-        let incoming_count = doc
-            .building
-            .floors
-            .iter()
-            .filter(|f| f.id != floor.id)
-            .flat_map(|f| f.stairs.iter())
-            .filter(|s| s.to_floor == floor.id)
-            .count();
-        let legend = build_floor_legend(floor);
-        if legend.is_empty() && floor.stairs.is_empty() && incoming_count == 0 {
+        let incoming = incoming_stairs_for_floor(doc, floor);
+        if collect_floor_bounds(floor, &incoming).is_none() {
             continue;
         }
+        let legend = build_floor_legend(floor);
         rendered_floors += 1;
         out.push_str(&format!("  [{} ({}F)]\n", floor.name, floor.floor_index));
         for e in &legend {
@@ -218,7 +237,7 @@ pub fn build_floorplan_legend_text(doc: &ProjectDocument) -> String {
         if !floor.stairs.is_empty() {
             out.push_str("    - UP = 階段（昇り口/自階階段）\n");
         }
-        if incoming_count > 0 {
+        if !incoming.is_empty() {
             out.push_str("    - DN = 階段（下階からの到達）\n");
         }
     }
@@ -955,14 +974,7 @@ fn draw_openings(canvas: &mut RgbCanvas, tf: &WorldTransform, floor: &Floor) {
 }
 
 fn render_single_floor(doc: &ProjectDocument, floor: &Floor) -> Option<RenderedFloorPreview> {
-    let incoming_stairs: Vec<&hap_model::Stair> = doc
-        .building
-        .floors
-        .iter()
-        .filter(|f| f.id != floor.id)
-        .flat_map(|f| f.stairs.iter())
-        .filter(|s| s.to_floor == floor.id)
-        .collect();
+    let incoming_stairs = incoming_stairs_for_floor(doc, floor);
     let (min_x, min_y, max_x, max_y) = collect_floor_bounds(floor, &incoming_stairs)?;
     let tf = WorldTransform::from_bounds(
         min_x,
@@ -985,12 +997,13 @@ fn render_single_floor(doc: &ProjectDocument, floor: &Floor) -> Option<RenderedF
             continue;
         }
         let pts: Vec<(i32, i32)> = room.polygon.iter().map(|&p| tf.to_px(p)).collect();
-        let hatch = match room.kind {
+        let kind = effective_room_kind(room);
+        let hatch = match kind {
             RoomKind::Balcony => PolygonHatch::Diagonal,
             RoomKind::Void => PolygonHatch::Cross,
             _ => PolygonHatch::None,
         };
-        canvas.fill_polygon(&pts, room_kind_fill_color(room.kind), hatch);
+        canvas.fill_polygon(&pts, room_kind_fill_color(kind), hatch);
         canvas.stroke_polygon(&pts, 1, BORDER_COLOR);
         label_positions.push((polygon_label_center_px(&pts), code));
     }
@@ -1138,17 +1151,28 @@ pub fn decode_rgb_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
                 .try_into()
                 .map_err(|_| "truncated chunk length".to_string())?,
         ) as usize;
-        pos += 4;
-        if pos + 4 + len + 4 > bytes.len() {
+        let type_start = pos
+            .checked_add(4)
+            .ok_or_else(|| "truncated PNG chunk".to_string())?;
+        let data_start = type_start
+            .checked_add(4)
+            .ok_or_else(|| "truncated PNG chunk".to_string())?;
+        let data_end = data_start
+            .checked_add(len)
+            .ok_or_else(|| "truncated PNG chunk".to_string())?;
+        let chunk_end = data_end
+            .checked_add(4)
+            .ok_or_else(|| "truncated PNG chunk".to_string())?;
+        if chunk_end > bytes.len() {
             return Err("truncated PNG chunk".to_string());
         }
-        let chunk_type: [u8; 4] = bytes[pos..pos + 4]
+        let chunk_type: [u8; 4] = bytes[type_start..data_start]
             .try_into()
             .map_err(|_| "invalid chunk type".to_string())?;
-        let type_and_data = &bytes[pos..pos + 4 + len];
-        let data = &bytes[pos + 4..pos + 4 + len];
+        let type_and_data = &bytes[type_start..data_end];
+        let data = &bytes[data_start..data_end];
         let expected_crc = u32::from_be_bytes(
-            bytes[pos + 4 + len..pos + 4 + len + 4]
+            bytes[data_end..chunk_end]
                 .try_into()
                 .map_err(|_| "truncated crc".to_string())?,
         );
@@ -1159,7 +1183,7 @@ pub fn decode_rgb_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
                 std::str::from_utf8(&chunk_type)
             ));
         }
-        pos += 4 + len + 4;
+        pos = chunk_end;
 
         match &chunk_type {
             b"IHDR" => {
@@ -1168,6 +1192,17 @@ pub fn decode_rgb_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
                 }
                 width = u32::from_be_bytes(data[0..4].try_into().unwrap());
                 height = u32::from_be_bytes(data[4..8].try_into().unwrap());
+                if width == 0 || height == 0 {
+                    return Err("PNG dimensions must be positive".to_string());
+                }
+                let total_pixels = (width as u64)
+                    .checked_mul(height as u64)
+                    .ok_or_else(|| "PNG dimensions overflow".to_string())?;
+                if total_pixels > MAX_DECODE_PNG_PIXELS {
+                    return Err(format!(
+                        "PNG pixel count {total_pixels} exceeds limit {MAX_DECODE_PNG_PIXELS}"
+                    ));
+                }
                 if data[8] != 8 || data[9] != 2 {
                     return Err("unsupported PNG bit depth or color type".to_string());
                 }
@@ -1186,14 +1221,26 @@ pub fn decode_rgb_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
         return Err("missing IHDR or IEND chunk".to_string());
     }
 
-    let mut decoder = ZlibDecoder::new(idat.as_slice());
+    let row_len = (width as usize)
+        .checked_mul(3)
+        .ok_or_else(|| "PNG row length overflow".to_string())?;
+    let scanline_row_len = row_len
+        .checked_add(1)
+        .ok_or_else(|| "PNG scanline row length overflow".to_string())?;
+    let expected_len = scanline_row_len
+        .checked_mul(height as usize)
+        .ok_or_else(|| "PNG scanline buffer overflow".to_string())?;
+    let rgb_len = row_len
+        .checked_mul(height as usize)
+        .ok_or_else(|| "PNG RGB buffer overflow".to_string())?;
+
+    let decoder = ZlibDecoder::new(idat.as_slice());
     let mut scanlines = Vec::new();
     decoder
+        .take((expected_len as u64).saturating_add(1))
         .read_to_end(&mut scanlines)
         .map_err(|e| format!("zlib decode failed: {e}"))?;
 
-    let row_len = (width as usize) * 3;
-    let expected_len = (row_len + 1) * (height as usize);
     if scanlines.len() != expected_len {
         return Err(format!(
             "unexpected scanline length: expected {expected_len}, got {}",
@@ -1201,9 +1248,9 @@ pub fn decode_rgb_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
         ));
     }
 
-    let mut rgb = Vec::with_capacity(row_len * (height as usize));
+    let mut rgb = Vec::with_capacity(rgb_len);
     for y in 0..(height as usize) {
-        let start = y * (row_len + 1);
+        let start = y * scanline_row_len;
         if scanlines[start] != 0 {
             return Err(format!(
                 "unsupported filter byte {} at row {y}",

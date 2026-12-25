@@ -185,7 +185,7 @@ impl LlmProvider for OpenAiCompatibleProvider {
             }));
         }
         let user_payload = format_user_payload(&request);
-        if request.image_attachments.is_empty() {
+        if request.image_attachments.is_empty() || !self.supports_image_attachments() {
             messages.push(json!({
                 "role": "user",
                 "content": user_payload
