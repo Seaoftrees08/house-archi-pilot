@@ -265,23 +265,32 @@ export function AiSettingsModal({
     null,
   );
 
+  const savedWebSearchEnabled = Boolean(aiSettings.web_search?.enabled);
+  const savedEnableNativeSearch = Boolean(
+    aiSettings.web_search?.enable_provider_native_search,
+  );
+  const savedWebSearchProvider: WebSearchProviderKind =
+    aiSettings.web_search?.search_provider ?? "none";
+  const savedWebSearchMaxCalls = aiSettings.web_search?.max_calls_per_turn ?? 3;
+
   useEffect(() => {
     setMaxRetries(aiSettings.max_retries);
     setReviewerEnabled(Boolean(aiSettings.reviewer_enabled));
     setReviewerProfileId(aiSettings.reviewer_profile_id ?? "");
     setReviewerMaxRounds(aiSettings.reviewer_max_rounds ?? 1);
-    setWebSearchEnabled(Boolean(aiSettings.web_search?.enabled));
-    setEnableNativeSearch(
-      Boolean(aiSettings.web_search?.enable_provider_native_search),
-    );
-    setWebSearchProvider(aiSettings.web_search?.search_provider ?? "none");
-    setWebSearchMaxCalls(aiSettings.web_search?.max_calls_per_turn ?? 3);
+    setWebSearchEnabled(savedWebSearchEnabled);
+    setEnableNativeSearch(savedEnableNativeSearch);
+    setWebSearchProvider(savedWebSearchProvider);
+    setWebSearchMaxCalls(savedWebSearchMaxCalls);
   }, [
     aiSettings.max_retries,
     aiSettings.reviewer_enabled,
     aiSettings.reviewer_profile_id,
     aiSettings.reviewer_max_rounds,
-    aiSettings.web_search,
+    savedWebSearchEnabled,
+    savedEnableNativeSearch,
+    savedWebSearchProvider,
+    savedWebSearchMaxCalls,
   ]);
 
   useEffect(() => {

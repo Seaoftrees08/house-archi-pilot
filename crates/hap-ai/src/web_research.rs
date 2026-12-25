@@ -119,18 +119,21 @@ fn validate_public_ipv6(ip: Ipv6Addr) -> Result<(), WebResearchError> {
         return validate_public_ipv4(compat);
     }
 
-    let is_site_local = (segs[0] & 0xffc0) == 0xfec0;
+    // 2000::/3（グローバルユニキャスト）以外は一括拒否（NAT64 64:ff9b::/96、ULA、リンクローカル、ループバック等を含む）
+    let is_global_unicast = (segs[0] & 0xe000) == 0x2000;
     let is_documentation = segs[0] == 0x2001 && segs[1] == 0x0db8;
-    let is_discard = segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0;
+    let is_teredo = segs[0] == 0x2001 && segs[1] == 0x0000;
+    let is_benchmarking = segs[0] == 0x2001 && segs[1] == 0x0002 && segs[2] == 0x0000;
+    let is_orchid =
+        segs[0] == 0x2001 && ((segs[1] & 0xfff0) == 0x0010 || (segs[1] & 0xfff0) == 0x0020);
+    let is_6to4 = segs[0] == 0x2002;
 
-    if ip.is_loopback()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || ip.is_unique_local()
-        || ip.is_unicast_link_local()
-        || is_site_local
+    if !is_global_unicast
         || is_documentation
-        || is_discard
+        || is_teredo
+        || is_benchmarking
+        || is_orchid
+        || is_6to4
     {
         return Err(WebResearchError::BlockedIp(ip.to_string()));
     }
@@ -435,21 +438,48 @@ pub fn extract_html_to_markdown(html: &str, max_chars: usize) -> (Option<String>
     let len = html.len();
     while pos < len {
         let rest = &html[pos..];
+
+        // HTML5 Raw Text Element 相当: <script>/<style> 等の中身にある `<` や `<!--` で閉じタグを見失わないよう先頭でスキップする
+        if let Some(ref skipping) = skip_tag {
+            let lower = rest.to_ascii_lowercase();
+            let needle = format!("</{skipping}");
+            let mut search_from = 0usize;
+            let mut found_end = None;
+            while let Some(rel) = lower[search_from..].find(&needle) {
+                let start_idx = search_from + rel;
+                let after_idx = start_idx + needle.len();
+                let next_byte = lower.as_bytes().get(after_idx).copied();
+                let is_boundary = matches!(
+                    next_byte,
+                    None | Some(b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n')
+                );
+                if is_boundary && let Some(gt_rel) = lower[after_idx..].find('>') {
+                    found_end = Some(after_idx + gt_rel + 1);
+                    break;
+                }
+                search_from = after_idx;
+            }
+            if let Some(advance) = found_end {
+                pos += advance;
+                skip_tag = None;
+                continue;
+            }
+            break;
+        }
+
         let Some(lt_rel) = rest.find('<') else {
             let text = decode_html_entities(rest);
-            if skip_tag.is_none() {
-                if in_title {
-                    title_buf.push_str(&text);
-                } else if let Some(cell) = current_cell.as_mut() {
-                    cell.push_str(&text);
-                } else {
-                    out.push_str(&text);
-                }
+            if in_title {
+                title_buf.push_str(&text);
+            } else if let Some(cell) = current_cell.as_mut() {
+                cell.push_str(&text);
+            } else {
+                out.push_str(&text);
             }
             break;
         };
 
-        if lt_rel > 0 && skip_tag.is_none() {
+        if lt_rel > 0 {
             let text = decode_html_entities(&rest[..lt_rel]);
             if in_title {
                 title_buf.push_str(&text);
@@ -489,13 +519,6 @@ pub fn extract_html_to_markdown(html: &str, max_chars: usize) -> (Option<String>
             .next()
             .unwrap_or("")
             .to_ascii_lowercase();
-
-        if let Some(ref skipping) = skip_tag {
-            if is_closing && tag_name == *skipping {
-                skip_tag = None;
-            }
-            continue;
-        }
 
         if !is_closing
             && matches!(
@@ -1234,6 +1257,13 @@ mod tests {
             "fc00::1",
             "fe80::1",
             "2001:db8::1",
+            "64:ff9b::127.0.0.1",
+            "64:ff9b:1::1",
+            "2002:7f00:1::1",
+            "2001::1",
+            "2001:2::1",
+            "2001:20::1",
+            "::ffff:0:127.0.0.1",
         ] {
             let ip: IpAddr = blocked.parse().unwrap();
             assert!(
@@ -1243,6 +1273,31 @@ mod tests {
         }
         assert!(validate_public_ip("93.184.216.34".parse().unwrap()).is_ok());
         assert!(validate_public_ip("2606:2800:220:1:248:1893:25c8:1946".parse().unwrap()).is_ok());
+    }
+
+    #[test]
+    fn preserves_body_after_script_with_less_than_and_unclosed_comment() {
+        let html = r#"
+            <html>
+              <head>
+                <script>for (var i = 0; i < len; i++) { if (a < b) { const x = 1; } }</script>
+                <script><!-- unclosed comment; if (a < b) {}</script>
+                <script_custom>keep?</script_custom>
+              </head>
+              <body>
+                <p>重要寸法 650mm</p>
+                <script>const bad = "</script_fake>"; if (1 < 2) {}</script>
+                <p>残存テキスト</p>
+              </body>
+            </html>
+        "#;
+        let (_title, md, truncated) = extract_html_to_markdown(html, 8_000);
+        assert!(!truncated);
+        assert!(md.contains("重要寸法 650mm"), "md was: {md}");
+        assert!(md.contains("残存テキスト"), "md was: {md}");
+        assert!(!md.contains("const x = 1"));
+        assert!(!md.contains("unclosed comment"));
+        assert!(!md.contains("script_fake"));
     }
 
     #[test]

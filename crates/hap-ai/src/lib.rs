@@ -1508,22 +1508,6 @@ fn trim_design_brief_for_context(brief: &hap_model::DesignBrief) -> hap_model::D
     trimmed
 }
 
-fn enrich_context_json_str(
-    base_context_str: &str,
-    selected_element_context: Option<&serde_json::Value>,
-    last_rejection_feedback: Option<&str>,
-    secrets: &[String],
-) -> String {
-    enrich_context_json_with_web(
-        base_context_str,
-        selected_element_context,
-        last_rejection_feedback,
-        &[],
-        false,
-        secrets,
-    )
-}
-
 fn enrich_context_json_with_web(
     base_context_str: &str,
     selected_element_context: Option<&serde_json::Value>,
@@ -2327,6 +2311,7 @@ async fn execute_ai_attempts(
                 Err(err) => {
                     let msg = sanitize_secrets(&err.to_string(), &input.secrets);
                     if attempt < input.max_retries {
+                        attempt += 1;
                         retries_used += 1;
                         let rid = recorder.next_id("retry");
                         recorder.emit(AiActivityItem {
@@ -2335,7 +2320,7 @@ async fn execute_ai_attempts(
                             status: AiActivityStatus::Failed,
                             summary: format!(
                                 "Stage 1 面積バジェット形式エラーのため再試行 ({}/{})",
-                                attempt + 2,
+                                attempt + 1,
                                 input.max_retries + 1
                             ),
                             detail: Some(msg.clone()),
@@ -2370,6 +2355,7 @@ async fn execute_ai_attempts(
                 Ok(r) => r,
                 Err(msg) => {
                     if attempt < input.max_retries {
+                        attempt += 1;
                         retries_used += 1;
                         let rid = recorder.next_id("retry");
                         recorder.emit(AiActivityItem {
@@ -2378,7 +2364,7 @@ async fn execute_ai_attempts(
                             status: AiActivityStatus::Failed,
                             summary: format!(
                                 "Stage 1 面積バジェット計算エラーのため再試行 ({}/{})",
-                                attempt + 2,
+                                attempt + 1,
                                 input.max_retries + 1
                             ),
                             detail: Some(msg.clone()),
@@ -2444,6 +2430,7 @@ async fn execute_ai_attempts(
                 &mut recorder,
                 start,
                 report,
+                &accumulated_web_context,
                 tool_calls,
                 retries_used,
                 validation_reports,
@@ -2525,7 +2512,7 @@ async fn execute_ai_attempts(
                             status: AiActivityStatus::Failed,
                             summary: format!(
                                 "質問カード形式エラーのため再試行 ({}/{})",
-                                attempt + 2,
+                                attempt + 1,
                                 input.max_retries + 1
                             ),
                             detail: Some(msg.clone()),
@@ -2614,6 +2601,7 @@ async fn execute_ai_attempts(
             Err(err) => {
                 let msg = sanitize_secrets(&err.to_string(), &input.secrets);
                 if attempt < input.max_retries {
+                    attempt += 1;
                     retries_used += 1;
                     let rid = recorder.next_id("retry");
                     recorder.emit(AiActivityItem {
@@ -2622,7 +2610,7 @@ async fn execute_ai_attempts(
                         status: AiActivityStatus::Failed,
                         summary: format!(
                             "JSON形式エラーのため再試行 ({}/{})",
-                            attempt + 2,
+                            attempt + 1,
                             input.max_retries + 1
                         ),
                         detail: Some(msg.clone()),
@@ -2932,7 +2920,7 @@ async fn execute_ai_attempts(
                         status: AiActivityStatus::Failed,
                         summary: format!(
                             "整合性エラー検知のため自動修正リトライ ({}/{})",
-                            attempt + 2,
+                            attempt + 1,
                             input.max_retries + 1
                         ),
                         detail: Some(feedback_base.clone()),
@@ -3511,6 +3499,7 @@ async fn execute_three_stage_pipeline(
     recorder: &mut ActivityRecorder,
     start: Instant,
     budget: AreaBudgetReport,
+    web_snippets: &[String],
     mut tool_calls: Vec<String>,
     mut retries_used: u8,
     mut validation_reports: Vec<ValidationReport>,
@@ -3565,10 +3554,12 @@ async fn execute_three_stage_pipeline(
         .to_string(),
         &input.secrets,
     );
-    let budget_json = enrich_context_json_str(
+    let budget_json = enrich_context_json_with_web(
         &budget_json_raw,
         input.selected_element_context.as_ref(),
         input.last_rejection_feedback.as_deref(),
+        web_snippets,
+        false,
         &input.secrets,
     );
 
@@ -3796,10 +3787,12 @@ async fn execute_three_stage_pipeline(
         .to_string(),
         &input.secrets,
     );
-    let stage3_ctx = enrich_context_json_str(
+    let stage3_ctx = enrich_context_json_with_web(
         &stage3_ctx_raw,
         input.selected_element_context.as_ref(),
         input.last_rejection_feedback.as_deref(),
+        web_snippets,
+        false,
         &input.secrets,
     );
     let floor_only_guidance = if has_locked_floor {
@@ -4107,6 +4100,7 @@ async fn execute_three_stage_pipeline(
                     recorder,
                     start,
                     "ロック済み要素が含まれるため Blueprint 一括再生成から部分修正モードへ切り替えました。",
+                    web_snippets,
                     tool_calls,
                     retries_used,
                     validation_reports,
@@ -4221,6 +4215,7 @@ async fn execute_incremental_patch_fallback(
     recorder: &mut ActivityRecorder,
     start: Instant,
     reason_note: &str,
+    web_snippets: &[String],
     mut tool_calls: Vec<String>,
     retries_used: u8,
     mut validation_reports: Vec<ValidationReport>,
@@ -4242,10 +4237,12 @@ async fn execute_incremental_patch_fallback(
             recorder.finish(),
         );
     }
-    let fallback_ctx = enrich_context_json_str(
+    let fallback_ctx = enrich_context_json_with_web(
         &input.context_str,
         input.selected_element_context.as_ref(),
         input.last_rejection_feedback.as_deref(),
+        web_snippets,
+        false,
         &input.secrets,
     );
     let req = LlmRequest {

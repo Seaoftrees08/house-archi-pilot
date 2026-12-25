@@ -118,12 +118,12 @@ function makeViewModel(citations: ViewModel["ai_chat_history"][number]["citation
 }
 
 describe("Slice D: Web 検索設定 & 引用 UI", () => {
-  it("AiSettingsModal タブ2で既定OFFから有効化し Tavily 設定・キー保存ができる", async () => {
+  it("AiSettingsModal タブ2で既定OFFから有効化し Tavily キー保存の再描画後も状態を維持し secret_ref 付きで保存できる", async () => {
     const user = userEvent.setup();
     const onUpdateSettings = vi.fn(async () => {});
     const onStoreApiKey = vi.fn(async () => {});
 
-    render(
+    const { rerender } = render(
       <AiSettingsModal
         open={true}
         aiSettings={makeBaseSettings()}
@@ -150,6 +150,33 @@ describe("Slice D: Web 検索設定 & 引用 UI", () => {
     await user.click(screen.getByRole("button", { name: "Tavily 保存" }));
     expect(onStoreApiKey).toHaveBeenCalledWith("web_search_tavily_key", "tvly-abc-123");
 
+    // 親 App.tsx の refreshViewModel() 相当: 保存値自体は同じまま新しいオブジェクト参照で再描画
+    rerender(
+      <AiSettingsModal
+        open={true}
+        aiSettings={{
+          ...makeBaseSettings(),
+          web_search: {
+            enabled: false,
+            enable_provider_native_search: false,
+            search_provider: "none",
+            tavily_secret_ref: null,
+            brave_secret_ref: null,
+            max_calls_per_turn: 3,
+          },
+        }}
+        configuredSecretKeys={["gemini_key", "web_search_tavily_key"]}
+        onClose={vi.fn()}
+        onUpdateSettings={onUpdateSettings}
+        onStoreApiKey={onStoreApiKey}
+        onDeleteApiKey={vi.fn(async () => {})}
+      />,
+    );
+
+    // 未保存のフォーム状態が巻き戻っていないことを確認
+    expect((screen.getByLabelText("Web 検索を許可する") as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByLabelText("BYOK 検索プロバイダ") as HTMLSelectElement).value).toBe("tavily");
+
     await user.click(screen.getByRole("button", { name: "Web 検索設定を保存" }));
     expect(onUpdateSettings).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -157,6 +184,7 @@ describe("Slice D: Web 検索設定 & 引用 UI", () => {
           enabled: true,
           enable_provider_native_search: true,
           search_provider: "tavily",
+          tavily_secret_ref: { key_id: "web_search_tavily_key" },
           max_calls_per_turn: 3,
         }),
       }),

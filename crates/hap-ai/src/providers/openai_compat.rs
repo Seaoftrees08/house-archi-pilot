@@ -20,6 +20,7 @@ pub struct OpenAiCompatibleProvider {
     provider_id: String,
     base_url: String,
     local: bool,
+    native_web_search_supported: bool,
     secret_ref: Option<SecretRef>,
     credentials: Arc<dyn CredentialStore>,
     client: reqwest::Client,
@@ -42,6 +43,7 @@ impl OpenAiCompatibleProvider {
             provider_id: provider_id.into(),
             base_url,
             local: false,
+            native_web_search_supported: true,
             secret_ref,
             credentials,
             client,
@@ -64,6 +66,7 @@ impl OpenAiCompatibleProvider {
             provider_id: provider_id.into(),
             base_url,
             local: false,
+            native_web_search_supported: false,
             secret_ref,
             credentials,
             client,
@@ -84,6 +87,7 @@ impl OpenAiCompatibleProvider {
             provider_id: provider_id.into(),
             base_url,
             local: true,
+            native_web_search_supported: false,
             secret_ref,
             credentials,
             client,
@@ -114,6 +118,7 @@ impl OpenAiCompatibleProvider {
             provider_id: provider_id.into(),
             base_url,
             local: is_local,
+            native_web_search_supported: false,
             secret_ref,
             credentials,
             client,
@@ -132,7 +137,7 @@ impl LlmProvider for OpenAiCompatibleProvider {
     }
 
     fn supports_native_web_search(&self) -> bool {
-        !self.local
+        self.native_web_search_supported && !self.local
     }
 
     async fn generate(&self, request: LlmRequest) -> Result<LlmResponse, AiProviderError> {
@@ -175,7 +180,8 @@ impl LlmProvider for OpenAiCompatibleProvider {
             "content": format_user_payload(&request)
         }));
 
-        let use_native_search = !self.local
+        let use_native_search = self.native_web_search_supported
+            && !self.local
             && request.tool_mode == AiToolMode::WebSearchOnly
             && request.enable_native_web_search;
         let tools: Vec<Value> = if use_native_search {
@@ -240,15 +246,10 @@ impl LlmProvider for OpenAiCompatibleProvider {
             .map_err(|e| map_reqwest_error(e, &secrets, self.local))?;
 
         if status.as_u16() == 400
-            && (body_text.contains("reasoning_effort") || body_text.contains("web_search_options"))
+            && body_text.contains("reasoning_effort")
             && let Some(obj) = payload.as_object_mut()
         {
-            if body_text.contains("reasoning_effort") {
-                obj.remove("reasoning_effort");
-            }
-            if body_text.contains("web_search_options") {
-                obj.remove("web_search_options");
-            }
+            obj.remove("reasoning_effort");
             let mut retry_builder = self.client.post(&url).json(&payload);
             if let Some(ref key) = api_key {
                 retry_builder = retry_builder.bearer_auth(key);

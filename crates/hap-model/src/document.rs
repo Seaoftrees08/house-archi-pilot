@@ -128,8 +128,45 @@ pub struct WebCitation {
     pub snippet: Option<String>,
 }
 
+fn extract_host_without_port(host_part: &str) -> &str {
+    if host_part.starts_with('[') {
+        if let Some(end) = host_part.find(']') {
+            return &host_part[1..end];
+        }
+        return host_part;
+    }
+    host_part
+        .rsplit_once(':')
+        .map_or(host_part, |(host, _port)| host)
+}
+
+fn is_blocked_citation_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let oct = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || oct[0] == 0
+                || v4.is_multicast()
+                || v4.is_broadcast()
+                || (oct[0] == 100 && (oct[1] & 0b1100_0000) == 64)
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_blocked_citation_ip(std::net::IpAddr::V4(mapped));
+            }
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || v6.is_unique_local()
+                || v6.is_unicast_link_local()
+        }
+    }
+}
+
 fn is_valid_https_citation_url(raw: &str) -> bool {
-    if raw.len() > MAX_WEB_CITATION_URL_CHARS
+    if raw.chars().count() > MAX_WEB_CITATION_URL_CHARS
         || raw.chars().any(|c| c.is_whitespace() || c.is_control())
     {
         return false;
@@ -141,7 +178,41 @@ fn is_valid_https_citation_url(raw: &str) -> bool {
         return false;
     }
     let host_part = rest.split(['/', '?', '#']).next().unwrap_or("");
-    !host_part.is_empty() && !host_part.contains('@')
+    if host_part.is_empty() || host_part.contains('@') {
+        return false;
+    }
+    let host = extract_host_without_port(host_part)
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host.is_empty()
+        || host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+        || host.ends_with(".home.arpa")
+    {
+        return false;
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>()
+        && is_blocked_citation_ip(ip)
+    {
+        return false;
+    }
+    true
+}
+
+fn citation_dedup_key(raw: &str) -> String {
+    let Some((scheme, rest)) = raw.split_once("://") else {
+        return raw.to_string();
+    };
+    let split_idx = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (host_part, suffix) = rest.split_at(split_idx);
+    format!(
+        "{}://{}{}",
+        scheme.to_ascii_lowercase(),
+        host_part.to_ascii_lowercase(),
+        suffix
+    )
 }
 
 /// `WebCitation` 一覧の HTTPS 制限・重複排除・文字数上限・最大件数を適用する。
@@ -153,7 +224,7 @@ pub fn clamp_web_citations(citations: &mut Vec<WebCitation>) {
         if !is_valid_https_citation_url(&trimmed_url) {
             continue;
         }
-        let dedup_key = trimmed_url.to_ascii_lowercase();
+        let dedup_key = citation_dedup_key(&trimmed_url);
         if !seen.insert(dedup_key) {
             continue;
         }

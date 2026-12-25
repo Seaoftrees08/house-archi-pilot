@@ -5,16 +5,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use async_trait::async_trait;
 use hap_ai::{
     AiActivityKind, AiSettings, AiToolMode, AiWorkflowState, DetachedAiInput, HostResolver,
-    HttpWebResearchBackend, InMemoryCredentialStore, LlmResponse, LlmToolCall, MockLlmProvider,
-    MockWebResearchBackend, ThinkingEffort, TokenUsage, WEB_CONTENT_MAX_CHARS, WEB_FETCH_MAX_BYTES,
-    WebFetchResponse, WebResearchBackend, WebResearchConfig, WebResearchError,
-    WebSearchProviderKind, WebSearchResponse, WebSearchResultItem, WebSearchSettings,
-    execute_detached_ai, execute_detached_ai_with_activities, extract_html_to_markdown,
-    validate_web_url, wrap_untrusted_web_content,
+    HttpWebResearchBackend, InMemoryCredentialStore, LlmProvider, LlmRequest, LlmResponse,
+    LlmToolCall, MockLlmProvider, MockWebResearchBackend, OpenAiCompatibleProvider, ThinkingEffort,
+    TokenUsage, WEB_CONTENT_MAX_CHARS, WEB_FETCH_MAX_BYTES, WebFetchResponse, WebResearchBackend,
+    WebResearchConfig, WebResearchError, WebSearchProviderKind, WebSearchResponse,
+    WebSearchResultItem, WebSearchSettings, execute_detached_ai,
+    execute_detached_ai_with_activities, extract_html_to_markdown, validate_web_url,
+    wrap_untrusted_web_content,
 };
 use hap_engine::PatchEngine;
 use hap_model::fixtures::{sample_two_story_house, starter_project};
-use hap_model::{LockTarget, WebCitation};
+use hap_model::{LockTarget, WebCitation, clamp_web_citations};
 use serde_json::json;
 use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -767,5 +768,286 @@ async fn t_web_04_opt_in_default_off_local_block_native_fallback_and_budget() {
     assert_eq!(
         out_cap.assistant_message.as_deref(),
         Some("3回分の結果で回答")
+    );
+}
+
+#[tokio::test]
+async fn review_fix_openai_native_search_gate_and_no_silent_400_fallback() {
+    let creds = Arc::new(InMemoryCredentialStore::default());
+    let key_ref = creds.insert("openai_key", "sk-test-openai");
+
+    let openai =
+        OpenAiCompatibleProvider::openai("openai", None, Some(key_ref.clone()), 30, creds.clone())
+            .unwrap();
+    let openrouter = OpenAiCompatibleProvider::openrouter(
+        "openrouter",
+        None,
+        Some(key_ref.clone()),
+        30,
+        creds.clone(),
+    )
+    .unwrap();
+    let local = OpenAiCompatibleProvider::local(
+        "local",
+        "http://127.0.0.1:11434/v1".to_string(),
+        None,
+        30,
+        creds.clone(),
+    )
+    .unwrap();
+    let gateway = OpenAiCompatibleProvider::gateway(
+        "gateway",
+        "https://gateway.example.com/v1".to_string(),
+        Some(key_ref.clone()),
+        30,
+        creds.clone(),
+    )
+    .unwrap();
+
+    assert!(openai.supports_native_web_search());
+    assert!(!openrouter.supports_native_web_search());
+    assert!(!local.supports_native_web_search());
+    assert!(!gateway.supports_native_web_search());
+
+    // web_search_options 非対応による HTTP 400 を握りつぶさずエラーとして返すこと（1 リクエストのみ）
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(400).set_body_string(
+                r#"{"error":{"message":"Unknown parameter: web_search_options"}}"#,
+            ),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mock_openai = OpenAiCompatibleProvider::openai(
+        "openai-mock",
+        Some(server.uri()),
+        Some(key_ref),
+        30,
+        creds,
+    )
+    .unwrap();
+    let err = mock_openai
+        .generate(LlmRequest {
+            model_name: "gpt-4o".to_string(),
+            system_instruction: "search".to_string(),
+            user_prompt: "test".to_string(),
+            context_json: "{}".to_string(),
+            feedback_diagnostics: None,
+            attempt: 0,
+            conversation_history: vec![],
+            thinking_effort: ThinkingEffort::Low,
+            tool_mode: AiToolMode::WebSearchOnly,
+            allow_web_search_tool: false,
+            allow_web_fetch_tool: false,
+            enable_native_web_search: true,
+        })
+        .await
+        .expect_err("400 web_search_options must NOT silently retry without web search");
+    assert!(err.to_string().contains("400"));
+}
+
+#[tokio::test]
+async fn review_fix_retry_cap_and_three_stage_web_context_propagation() {
+    let engine = PatchEngine::new(starter_project(
+        "レビュー修正回帰",
+        hap_model::ModuleGrid::Shaku910 {},
+    ));
+
+    // 1. calculate_area_budget の形式エラーは max_retries=1 で計 2 回で打ち切り、表示は (2/2)
+    let bad_budget = |key: &str| {
+        Ok(empty_llm_resp(
+            None,
+            vec![LlmToolCall {
+                name: "calculate_area_budget".to_string(),
+                arguments_json: format!(r#"{{"bad":"{key}"}}"#),
+            }],
+            vec![],
+        ))
+    };
+    let retry_provider = MockLlmProvider::new(
+        "openai",
+        vec![bad_budget("1"), bad_budget("2"), bad_budget("3")],
+    );
+    let retry_input = make_base_input(engine.clone(), "2階建て作って", None);
+    let (_c, rx) = tokio::sync::watch::channel(false);
+    let retry_out = execute_detached_ai(&retry_input, &retry_provider, rx).await;
+    assert_eq!(retry_provider.call_count(), 2);
+    assert!(matches!(
+        retry_out.next_state,
+        AiWorkflowState::Escalated { .. }
+    ));
+    let retry_act = retry_out
+        .activities
+        .iter()
+        .find(|a| a.kind == AiActivityKind::Retry)
+        .expect("retry activity expected");
+    assert!(
+        retry_act.summary.contains("(2/2)"),
+        "expected (2/2) in summary, got: {}",
+        retry_act.summary
+    );
+
+    // 2. web_search → calculate_area_budget → Stage 2 → Stage 3 で <untrusted_web_content> が引き継がれること
+    let mock_web = Arc::new(MockWebResearchBackend::new(
+        true,
+        vec![Ok(WebSearchResponse {
+            query: "乾太くん 寸法".to_string(),
+            provider_label: "mock_tavily".to_string(),
+            results: vec![WebSearchResultItem {
+                title: "乾太くん仕様".to_string(),
+                url: "https://example.com/dryer".to_string(),
+                snippet: "幅650mm 奥行641mm".to_string(),
+            }],
+        })],
+        vec![],
+    ));
+    let budget_args = json!({
+        "target_floors": 1,
+        "desired_rooms": [
+            { "name": "LDK", "kind": "living", "floor_index": 1, "desired_tatami": 16.0 }
+        ]
+    });
+    let stage_provider = MockLlmProvider::new(
+        "openai",
+        vec![
+            Ok(empty_llm_resp(
+                None,
+                vec![LlmToolCall {
+                    name: "web_search".to_string(),
+                    arguments_json: json!({ "query": "乾太くん 寸法" }).to_string(),
+                }],
+                vec![],
+            )),
+            Ok(empty_llm_resp(
+                None,
+                vec![LlmToolCall {
+                    name: "calculate_area_budget".to_string(),
+                    arguments_json: budget_args.to_string(),
+                }],
+                vec![],
+            )),
+            Ok(empty_llm_resp(
+                None,
+                vec![LlmToolCall {
+                    name: "plan_architectural_zoning".to_string(),
+                    arguments_json: json!({
+                        "entrance_side": "south",
+                        "daylight_rooms_side": "south",
+                        "wet_zone_region": "north",
+                        "floor_volumes": [{
+                            "floor_index": 1,
+                            "cols": 8,
+                            "rows": 6,
+                            "is_partial_upper_floor": false
+                        }],
+                        "acoustic_buffer_strategy": "廊下バッファ",
+                        "rationale": "検証用"
+                    })
+                    .to_string(),
+                }],
+                vec![],
+            )),
+            Ok(empty_llm_resp(Some("Stage3終了"), vec![], vec![])),
+        ],
+    );
+    let stage_input = make_base_input(
+        engine,
+        "乾太くん対応の間取りを新規生成して",
+        Some(WebResearchConfig {
+            enabled: true,
+            enable_provider_native_search: false,
+            max_calls_per_turn: 3,
+            backend: mock_web,
+        }),
+    );
+    let (_c2, rx2) = tokio::sync::watch::channel(false);
+    let _ = execute_detached_ai(&stage_input, &stage_provider, rx2).await;
+    let reqs = stage_provider.recorded_requests();
+    let stage2_req = reqs
+        .iter()
+        .find(|r| r.tool_mode == AiToolMode::Stage2Zoning)
+        .expect("Stage 2 request expected");
+    assert!(
+        stage2_req.context_json.contains("untrusted_web_content")
+            && stage2_req.context_json.contains("幅650mm"),
+        "Stage 2 context_json missing web context: {}",
+        stage2_req.context_json
+    );
+    if let Some(stage3_req) = reqs
+        .iter()
+        .find(|r| r.tool_mode == AiToolMode::Stage3Blueprint)
+    {
+        assert!(
+            stage3_req.context_json.contains("untrusted_web_content")
+                && stage3_req.context_json.contains("幅650mm"),
+            "Stage 3 context_json missing web context: {}",
+            stage3_req.context_json
+        );
+    }
+}
+
+#[test]
+fn review_fix_clamp_web_citations_chars_hosts_and_case_dedup() {
+    // 非 ASCII 文字で 1,000 バイト超かつ 1,000 文字未満の URL は保持されること
+    let multibyte_url = format!("https://example.com/{}", "あ".repeat(400));
+    assert!(multibyte_url.len() > 1_000);
+    assert!(multibyte_url.chars().count() < 1_000);
+
+    let mut citations = vec![
+        WebCitation {
+            title: "非ASCII".to_string(),
+            url: multibyte_url.clone(),
+            snippet: None,
+        },
+        WebCitation {
+            title: "localhost".to_string(),
+            url: "https://localhost:8443/admin".to_string(),
+            snippet: None,
+        },
+        WebCitation {
+            title: "local".to_string(),
+            url: "https://printer.local/status".to_string(),
+            snippet: None,
+        },
+        WebCitation {
+            title: "loopback".to_string(),
+            url: "https://127.0.0.1/secret".to_string(),
+            snippet: None,
+        },
+        WebCitation {
+            title: "loopback6".to_string(),
+            url: "https://[::1]/secret".to_string(),
+            snippet: None,
+        },
+        WebCitation {
+            title: "case-upper-host".to_string(),
+            url: "https://Example.COM/page?id=AbC".to_string(),
+            snippet: None,
+        },
+        WebCitation {
+            title: "case-dup-lower-host".to_string(),
+            url: "https://example.com/page?id=AbC".to_string(),
+            snippet: None,
+        },
+        WebCitation {
+            title: "case-distinct-query".to_string(),
+            url: "https://example.com/page?id=abc".to_string(),
+            snippet: None,
+        },
+    ];
+    clamp_web_citations(&mut citations);
+
+    let urls: Vec<&str> = citations.iter().map(|c| c.url.as_str()).collect();
+    assert_eq!(
+        urls,
+        vec![
+            multibyte_url.as_str(),
+            "https://Example.COM/page?id=AbC",
+            "https://example.com/page?id=abc",
+        ]
     );
 }
