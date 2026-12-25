@@ -62,6 +62,10 @@ impl LlmProvider for AnthropicProvider {
         true
     }
 
+    fn supports_image_attachments(&self) -> bool {
+        true
+    }
+
     async fn generate(&self, request: LlmRequest) -> Result<LlmResponse, AiProviderError> {
         let mut secrets = self.credentials.all_secret_values();
         let api_key = resolve_api_key(
@@ -74,16 +78,48 @@ impl LlmProvider for AnthropicProvider {
         }
 
         let url = format!("{}/messages", self.base_url);
-        let messages: Vec<Value> =
-            normalize_turns_with_user(&request.conversation_history, format_user_payload(&request))
-                .into_iter()
-                .map(|t| {
+        let turns =
+            normalize_turns_with_user(&request.conversation_history, format_user_payload(&request));
+        let last_idx = turns.len().saturating_sub(1);
+        let messages: Vec<Value> = turns
+            .into_iter()
+            .enumerate()
+            .map(|(idx, t)| {
+                if idx == last_idx && t.role == "user" && !request.image_attachments.is_empty() {
+                    let mut blocks = vec![json!({
+                        "type": "text",
+                        "text": t.content
+                    })];
+                    for att in &request.image_attachments {
+                        if let Some(label) = &att.label
+                            && !label.is_empty()
+                        {
+                            blocks.push(json!({
+                                "type": "text",
+                                "text": label
+                            }));
+                        }
+                        blocks.push(json!({
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": att.mime_type,
+                                "data": att.data_base64
+                            }
+                        }));
+                    }
+                    json!({
+                        "role": t.role,
+                        "content": blocks
+                    })
+                } else {
                     json!({
                         "role": t.role,
                         "content": t.content
                     })
-                })
-                .collect();
+                }
+            })
+            .collect();
 
         let budget_tokens: u64 = match request.thinking_effort {
             ThinkingEffort::Low => 1024,

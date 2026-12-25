@@ -103,6 +103,10 @@ impl LlmProvider for GeminiProvider {
         true
     }
 
+    fn supports_image_attachments(&self) -> bool {
+        true
+    }
+
     async fn generate(&self, request: LlmRequest) -> Result<LlmResponse, AiProviderError> {
         validate_gemini_model_name(&request.model_name)?;
         let mut secrets = self.credentials.all_secret_values();
@@ -121,16 +125,36 @@ impl LlmProvider for GeminiProvider {
             self.base_url, request.model_name
         );
 
-        let contents: Vec<Value> =
-            normalize_turns_with_user(&request.conversation_history, format_user_payload(&request))
-                .into_iter()
-                .map(|t| {
-                    json!({
-                        "role": if t.role == "assistant" { "model" } else { "user" },
-                        "parts": [{ "text": t.content }]
-                    })
+        let turns =
+            normalize_turns_with_user(&request.conversation_history, format_user_payload(&request));
+        let last_idx = turns.len().saturating_sub(1);
+        let contents: Vec<Value> = turns
+            .into_iter()
+            .enumerate()
+            .map(|(idx, t)| {
+                let mut parts = vec![json!({ "text": t.content })];
+                if idx == last_idx && t.role != "assistant" && !request.image_attachments.is_empty()
+                {
+                    for att in &request.image_attachments {
+                        if let Some(label) = &att.label
+                            && !label.is_empty()
+                        {
+                            parts.push(json!({ "text": label }));
+                        }
+                        parts.push(json!({
+                            "inlineData": {
+                                "mimeType": att.mime_type,
+                                "data": att.data_base64
+                            }
+                        }));
+                    }
+                }
+                json!({
+                    "role": if t.role == "assistant" { "model" } else { "user" },
+                    "parts": parts
                 })
-                .collect();
+            })
+            .collect();
 
         let thinking_config =
             build_gemini_thinking_config(&request.model_name, request.thinking_effort);
