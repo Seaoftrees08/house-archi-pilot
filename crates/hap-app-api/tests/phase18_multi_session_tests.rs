@@ -71,6 +71,7 @@ impl LlmProvider for DelayedMockProvider {
                 raw_questions_json: None,
                 tool_calls: Vec::new(),
                 thinking_summary: None,
+                citations: Vec::new(),
             })
         })
     }
@@ -238,6 +239,7 @@ async fn t_18_04_parallel_sessions_optimistic_lock_and_legacy_migration() {
         diagnostics: vec![],
         questions: vec![],
         activities: vec![],
+        citations: vec![],
         timestamp: "12:00".to_string(),
     });
     save_project(&legacy_path, &legacy_doc, &[]).unwrap();
@@ -332,6 +334,7 @@ fn t_20_persists_activities_and_applies_final_defense_clamp() {
         assistant_message: Some("完了しました。".to_string()),
         questions: vec![],
         activities,
+        citations: vec![],
     };
     ctrl.finish_ai_prompt(outcome).unwrap();
 

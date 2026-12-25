@@ -12,6 +12,23 @@ import { AiActivityGroup } from "../components/AiActivityGroup";
 import { AiDiffPreviewCard } from "./AiDiffPreviewCard";
 import { ReviewModelPickerModal } from "./ReviewModelPickerModal";
 
+function isSafeHttpsUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function formatCitationHost(raw: string): string {
+  try {
+    return new URL(raw).hostname;
+  } catch {
+    return "";
+  }
+}
+
 function formatSelectedBadgeLabel(
   sel: SelectedElementProperties | null,
   viewModel: ViewModel,
@@ -600,6 +617,43 @@ export function AiChatPanel({
                   }}
                 />
               )}
+              {msg.role === "assistant" &&
+                msg.citations &&
+                msg.citations.length > 0 && (
+                  <div className="ai-chat-citations" aria-label="参照元">
+                    <div className="ai-chat-citations-label">参照元</div>
+                    <ul className="ai-chat-citations-list">
+                      {msg.citations.map((cite, idx) => {
+                        const safe = isSafeHttpsUrl(cite.url);
+                        const host = safe ? formatCitationHost(cite.url) : "";
+                        return (
+                          <li key={`${cite.url}-${idx}`}>
+                            {safe ? (
+                              <a
+                                href={cite.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title={cite.snippet ?? cite.url}
+                              >
+                                {cite.title || cite.url}
+                              </a>
+                            ) : (
+                              <span
+                                className="ai-citation-unsafe"
+                                title="HTTPS 以外のURLのためリンクを無効化しています"
+                              >
+                                {cite.title || cite.url}
+                              </span>
+                            )}
+                            {host && (
+                              <span className="ai-citation-host">{host}</span>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                )}
               {msg.diagnostics && msg.diagnostics.length > 0 && (
                 <ul className="ai-chat-diagnostics">
                   {msg.diagnostics.map((d, idx) => (

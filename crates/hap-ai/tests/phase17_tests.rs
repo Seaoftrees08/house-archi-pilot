@@ -88,6 +88,7 @@ async fn t_r05_conversation_history_and_hearing_reply_without_mutating_model() {
         raw_questions_json: None,
         tool_calls: Vec::new(),
         thinking_summary: None,
+        citations: Vec::new(),
     };
     let mock = MockLlmProvider::new("openai", vec![Ok(reply)]);
     let mut orch = AiOrchestrator::new(store);

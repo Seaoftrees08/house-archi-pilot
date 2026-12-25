@@ -559,6 +559,7 @@ async fn t_18_03_open004_auto_rescue_and_graceful_skip_preserve_valid_layout() {
             raw_questions_json: None,
             tool_calls: Vec::new(),
             thinking_summary: None,
+            citations: Vec::new(),
         })
     };
 
@@ -687,6 +688,7 @@ async fn t_18_03_open004_auto_rescue_and_graceful_skip_preserve_valid_layout() {
             raw_questions_json: None,
             tool_calls: Vec::new(),
             thinking_summary: None,
+            citations: Vec::new(),
         })
     };
 

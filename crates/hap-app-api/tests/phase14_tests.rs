@@ -98,6 +98,7 @@ async fn t_r06_ai_chat_history_persisted_in_hap_savefile() {
         raw_questions_json: None,
         tool_calls: Vec::new(),
         thinking_summary: None,
+        citations: Vec::new(),
     };
     let provider = Arc::new(MockLlmProvider::new("openai", vec![Ok(reply)]));
     let (prepared, _cancel) = ctrl

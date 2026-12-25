@@ -16,11 +16,61 @@ pub const DEFAULT_PROVIDER_TIMEOUT_SECS: u64 = 180;
 pub const DEFAULT_REVIEWER_MAX_ROUNDS: u8 = 1;
 pub const MIN_REVIEWER_MAX_ROUNDS: u8 = 1;
 pub const MAX_REVIEWER_MAX_ROUNDS: u8 = 2;
+pub const DEFAULT_WEB_SEARCH_MAX_CALLS_PER_TURN: u8 = 3;
+pub const MIN_WEB_SEARCH_CALLS_PER_TURN: u8 = 1;
+pub const MAX_WEB_SEARCH_CALLS_PER_TURN: u8 = 3;
+pub const DEFAULT_TAVILY_KEY_ID: &str = "web_search_tavily_key";
+pub const DEFAULT_BRAVE_KEY_ID: &str = "web_search_brave_key";
 pub const ALLOWED_CLI_COMMANDS: &[&str] =
     &["claude", "codex", "gemini", "ollama", "opencode", "agy"];
 
 fn default_reviewer_max_rounds() -> u8 {
     DEFAULT_REVIEWER_MAX_ROUNDS
+}
+
+fn default_web_search_max_calls() -> u8 {
+    DEFAULT_WEB_SEARCH_MAX_CALLS_PER_TURN
+}
+
+/// 第 2 層 BYOK Web 検索プロバイダ種別。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum WebSearchProviderKind {
+    #[default]
+    None,
+    Tavily,
+    Brave,
+}
+
+/// AI チャット向け Web 検索・URL 取得設定（既定 OFF・明示オプトイン）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebSearchSettings {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub enable_provider_native_search: bool,
+    #[serde(default)]
+    pub search_provider: WebSearchProviderKind,
+    #[serde(default)]
+    pub tavily_secret_ref: Option<SecretRef>,
+    #[serde(default)]
+    pub brave_secret_ref: Option<SecretRef>,
+    #[serde(default = "default_web_search_max_calls")]
+    pub max_calls_per_turn: u8,
+}
+
+impl Default for WebSearchSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            enable_provider_native_search: false,
+            search_provider: WebSearchProviderKind::None,
+            tavily_secret_ref: None,
+            brave_secret_ref: None,
+            max_calls_per_turn: DEFAULT_WEB_SEARCH_MAX_CALLS_PER_TURN,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +162,9 @@ pub struct AiSettings {
     /// 自動壁打ち有効時の最大ラウンド数（既定: 1、許容範囲: 1..=2）。
     #[serde(default = "default_reviewer_max_rounds")]
     pub reviewer_max_rounds: u8,
+    /// Web 検索・URL 参照設定（既定 OFF・明示オプトイン）。
+    #[serde(default)]
+    pub web_search: WebSearchSettings,
 }
 
 impl Default for AiSettings {
@@ -124,6 +177,7 @@ impl Default for AiSettings {
             reviewer_enabled: false,
             reviewer_profile_id: None,
             reviewer_max_rounds: DEFAULT_REVIEWER_MAX_ROUNDS,
+            web_search: WebSearchSettings::default(),
         }
     }
 }
@@ -160,6 +214,11 @@ pub enum AiSettingsError {
         "reviewer_max_rounds ({0}) must be in {MIN_REVIEWER_MAX_ROUNDS}..={MAX_REVIEWER_MAX_ROUNDS}"
     )]
     InvalidReviewerMaxRounds(u8),
+
+    #[error(
+        "web_search.max_calls_per_turn ({0}) must be in {MIN_WEB_SEARCH_CALLS_PER_TURN}..={MAX_WEB_SEARCH_CALLS_PER_TURN}"
+    )]
+    InvalidWebSearchMaxCalls(u8),
 
     #[error("local_llm profile '{0}' requires a loopback endpoint_url: {1}")]
     InvalidLocalEndpoint(String, String),
@@ -350,6 +409,14 @@ impl AiSettings {
             ));
         }
 
+        if !(MIN_WEB_SEARCH_CALLS_PER_TURN..=MAX_WEB_SEARCH_CALLS_PER_TURN)
+            .contains(&self.web_search.max_calls_per_turn)
+        {
+            return Err(AiSettingsError::InvalidWebSearchMaxCalls(
+                self.web_search.max_calls_per_turn,
+            ));
+        }
+
         if self.reviewer_enabled
             && self
                 .reviewer_profile_id
@@ -392,6 +459,17 @@ impl AiSettings {
         }
         for p in &self.profiles {
             if let Some(s) = &p.secret_ref
+                && !s.key_id.trim().is_empty()
+                && seen.insert(s.key_id.clone())
+            {
+                out.push(s.key_id.clone());
+            }
+        }
+        for sr in [
+            &self.web_search.tavily_secret_ref,
+            &self.web_search.brave_secret_ref,
+        ] {
+            if let Some(s) = sr
                 && !s.key_id.trim().is_empty()
                 && seen.insert(s.key_id.clone())
             {

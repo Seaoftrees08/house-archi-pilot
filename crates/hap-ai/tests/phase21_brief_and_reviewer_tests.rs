@@ -302,6 +302,7 @@ async fn t21_04_propose_design_brief_routes_to_waiting_for_approval() {
                 arguments_json: args.to_string(),
             }],
             thinking_summary: None,
+            citations: Vec::new(),
         })],
     );
 
@@ -358,6 +359,7 @@ async fn t21_04_manual_review_approve_fail_keep_and_adopt_and_secret_mask() {
                 .to_string(),
             }],
             thinking_summary: None,
+            citations: Vec::new(),
         })],
     );
     let idle_designer = MockLlmProvider::new("mock-designer", vec![]);
@@ -413,6 +415,7 @@ async fn t21_04_manual_review_approve_fail_keep_and_adopt_and_secret_mask() {
                     .to_string(),
                 }],
                 thinking_summary: None,
+                citations: Vec::new(),
             })],
         )
     };
@@ -447,6 +450,7 @@ async fn t21_04_manual_review_approve_fail_keep_and_adopt_and_secret_mask() {
                 .to_string(),
             }],
             thinking_summary: None,
+            citations: Vec::new(),
         })],
     );
     let out_keep = execute_detached_review_with_activities(
@@ -502,6 +506,7 @@ async fn t21_04_manual_review_approve_fail_keep_and_adopt_and_secret_mask() {
                 .to_string(),
             }],
             thinking_summary: None,
+            citations: Vec::new(),
         })],
     );
     let out_adopt = execute_detached_review_with_activities(
@@ -555,6 +560,7 @@ async fn t21_04_manual_review_approve_fail_keep_and_adopt_and_secret_mask() {
                 .to_string(),
             }],
             thinking_summary: None,
+            citations: Vec::new(),
         })],
     );
     let (_tx2, rx2) = tokio::sync::watch::channel(false);
@@ -677,6 +683,7 @@ async fn t21_04_manual_review_discards_valid_but_regressed_revision() {
                 .to_string(),
             }],
             thinking_summary: None,
+            citations: Vec::new(),
         })],
     );
     let revise_reviewer = MockLlmProvider::new(
@@ -703,6 +710,7 @@ async fn t21_04_manual_review_discards_valid_but_regressed_revision() {
                 .to_string(),
             }],
             thinking_summary: None,
+            citations: Vec::new(),
         })],
     );
 
@@ -984,6 +992,7 @@ async fn t_st_05_manual_review_uses_stage3_blueprint_retries_once_and_updates_so
                     .to_string(),
                 }],
                 thinking_summary: None,
+                citations: Vec::new(),
             })],
         )
     };
@@ -1004,6 +1013,7 @@ async fn t_st_05_manual_review_uses_stage3_blueprint_retries_once_and_updates_so
                     arguments_json: "{invalid json".to_string(),
                 }],
                 thinking_summary: None,
+                citations: Vec::new(),
             }),
             Ok(LlmResponse {
                 raw_tool_json: String::new(),
@@ -1015,6 +1025,7 @@ async fn t_st_05_manual_review_uses_stage3_blueprint_retries_once_and_updates_so
                     arguments_json: serde_json::to_string(&bp2).unwrap(),
                 }],
                 thinking_summary: None,
+                citations: Vec::new(),
             }),
         ],
     );
@@ -1055,6 +1066,7 @@ async fn t_st_05_manual_review_uses_stage3_blueprint_retries_once_and_updates_so
                 arguments_json: serde_json::to_string(&bp3).unwrap(),
             }],
             thinking_summary: None,
+            citations: Vec::new(),
         })],
     );
     let input_r2 = DetachedReviewInput {
@@ -1099,6 +1111,7 @@ async fn t_st_05_manual_review_uses_stage3_blueprint_retries_once_and_updates_so
                 arguments_json: serde_json::to_string(&bp3).unwrap(),
             }],
             thinking_summary: None,
+            citations: Vec::new(),
         })],
     );
     let input_drift = DetachedReviewInput {
@@ -1214,6 +1227,7 @@ async fn t_st_05_manual_review_falls_back_to_incremental_patch_when_room_locked(
                 .to_string(),
             }],
             thinking_summary: None,
+            citations: Vec::new(),
         })],
     );
     let designer = MockLlmProvider::new(
@@ -1233,6 +1247,7 @@ async fn t_st_05_manual_review_falls_back_to_incremental_patch_when_room_locked(
                 .to_string(),
             }],
             thinking_summary: None,
+            citations: Vec::new(),
         })],
     );
     let input = DetachedReviewInput {

@@ -1933,3 +1933,63 @@ dialog.modal-dialog::backdrop {
   opacity: 0.45;
   padding: 0 2px;
 }
+
+.web-search-fieldset {
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 10px 12px;
+  margin: 0;
+}
+
+.web-search-fieldset legend {
+  font-size: 11px;
+  padding: 0 4px;
+}
+
+.web-search-key-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ai-chat-citations {
+  margin-top: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: rgba(56, 189, 248, 0.06);
+  font-size: 11px;
+}
+
+.ai-chat-citations-label {
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+
+.ai-chat-citations-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ai-chat-citations-list a {
+  color: #7dd3fc;
+  text-decoration: none;
+}
+
+.ai-chat-citations-list a:hover {
+  text-decoration: underline;
+}
+
+.ai-citation-host {
+  margin-left: 6px;
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.ai-citation-unsafe {
+  color: var(--text-muted);
+}

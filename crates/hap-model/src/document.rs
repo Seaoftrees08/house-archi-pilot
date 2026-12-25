@@ -18,6 +18,14 @@ pub const MAX_AI_ACTIVITY_BADGE_CHARS: usize = 48;
 pub const MAX_AI_ACTIVITY_DETAIL_CHARS: usize = 2_000;
 /// 1 メッセージあたり永続化可能な `AiActivityItem` の最大件数。
 pub const MAX_AI_ACTIVITIES_PER_MESSAGE: usize = 32;
+/// 1 メッセージあたり永続化可能な `WebCitation` の最大件数。
+pub const MAX_WEB_CITATIONS_PER_MESSAGE: usize = 16;
+/// `WebCitation.title` の最大文字数（UTF-8 文字境界基準）。
+pub const MAX_WEB_CITATION_TITLE_CHARS: usize = 200;
+/// `WebCitation.url` の最大文字数（UTF-8 文字境界基準）。
+pub const MAX_WEB_CITATION_URL_CHARS: usize = 1_000;
+/// `WebCitation.snippet` の最大文字数（UTF-8 文字境界基準）。
+pub const MAX_WEB_CITATION_SNIPPET_CHARS: usize = 300;
 
 /// AI 実行アクティビティの種別。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +118,138 @@ pub fn clamp_ai_activities(items: &mut Vec<AiActivityItem>) {
     }
 }
 
+/// Web 検索・URL 取得で参照した出典メタデータ（HTTPS URL のみ保持）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebCitation {
+    pub title: String,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<String>,
+}
+
+fn extract_host_without_port(host_part: &str) -> &str {
+    if host_part.starts_with('[') {
+        if let Some(end) = host_part.find(']') {
+            return &host_part[1..end];
+        }
+        return host_part;
+    }
+    host_part
+        .rsplit_once(':')
+        .map_or(host_part, |(host, _port)| host)
+}
+
+fn is_blocked_citation_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let oct = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || oct[0] == 0
+                || v4.is_multicast()
+                || v4.is_broadcast()
+                || (oct[0] == 100 && (oct[1] & 0b1100_0000) == 64)
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_blocked_citation_ip(std::net::IpAddr::V4(mapped));
+            }
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || v6.is_unique_local()
+                || v6.is_unicast_link_local()
+        }
+    }
+}
+
+fn is_valid_https_citation_url(raw: &str) -> bool {
+    if raw.chars().count() > MAX_WEB_CITATION_URL_CHARS
+        || raw.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return false;
+    }
+    let Some((scheme, rest)) = raw.split_once("://") else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("https") {
+        return false;
+    }
+    let host_part = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if host_part.is_empty() || host_part.contains('@') {
+        return false;
+    }
+    let host = extract_host_without_port(host_part)
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host.is_empty()
+        || host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+        || host.ends_with(".home.arpa")
+    {
+        return false;
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>()
+        && is_blocked_citation_ip(ip)
+    {
+        return false;
+    }
+    true
+}
+
+fn citation_dedup_key(raw: &str) -> String {
+    let Some((scheme, rest)) = raw.split_once("://") else {
+        return raw.to_string();
+    };
+    let split_idx = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (host_part, suffix) = rest.split_at(split_idx);
+    format!(
+        "{}://{}{}",
+        scheme.to_ascii_lowercase(),
+        host_part.to_ascii_lowercase(),
+        suffix
+    )
+}
+
+/// `WebCitation` 一覧の HTTPS 制限・重複排除・文字数上限・最大件数を適用する。
+pub fn clamp_web_citations(citations: &mut Vec<WebCitation>) {
+    let mut seen = std::collections::HashSet::new();
+    let mut cleaned = Vec::with_capacity(citations.len().min(MAX_WEB_CITATIONS_PER_MESSAGE));
+    for mut item in citations.drain(..) {
+        let trimmed_url = item.url.trim().to_string();
+        if !is_valid_https_citation_url(&trimmed_url) {
+            continue;
+        }
+        let dedup_key = citation_dedup_key(&trimmed_url);
+        if !seen.insert(dedup_key) {
+            continue;
+        }
+        let trimmed_title = item.title.trim();
+        let title_src = if trimmed_title.is_empty() {
+            trimmed_url.as_str()
+        } else {
+            trimmed_title
+        };
+        item.title = truncate_chars_with_ellipsis(title_src, MAX_WEB_CITATION_TITLE_CHARS);
+        item.url = truncate_chars_with_ellipsis(&trimmed_url, MAX_WEB_CITATION_URL_CHARS);
+        item.snippet = item
+            .snippet
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| truncate_chars_with_ellipsis(s, MAX_WEB_CITATION_SNIPPET_CHARS));
+        cleaned.push(item);
+        if cleaned.len() >= MAX_WEB_CITATIONS_PER_MESSAGE {
+            break;
+        }
+    }
+    *citations = cleaned;
+}
+
 /// 質問カードの選択肢。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -148,6 +288,8 @@ pub struct AiChatMessageRecord {
     pub questions: Vec<QuestionCard>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub activities: Vec<AiActivityItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub citations: Vec<WebCitation>,
     pub timestamp: String,
 }
 

@@ -4,21 +4,23 @@ use std::sync::Arc;
 
 pub use hap_ai::{
     AiActivityEvent, AiProviderError, AiRunTrace, AiSettings, AiSettingsError, AiWorkflowError,
-    AiWorkflowState, ChatTurn, CredentialError, CredentialStore, DEFAULT_MAX_RETRIES,
-    DEFAULT_PROVIDER_TIMEOUT_SECS, DEFAULT_REVIEWER_MAX_ROUNDS, DetachedAiInput, DetachedAiOutcome,
-    DetachedReviewInput, DetachedReviewOutcome, EncryptedVaultCredentialStore,
+    AiWorkflowState, ChatTurn, CredentialError, CredentialStore, DEFAULT_BRAVE_KEY_ID,
+    DEFAULT_MAX_RETRIES, DEFAULT_PROVIDER_TIMEOUT_SECS, DEFAULT_REVIEWER_MAX_ROUNDS,
+    DEFAULT_TAVILY_KEY_ID, DEFAULT_WEB_SEARCH_MAX_CALLS_PER_TURN, DetachedAiInput,
+    DetachedAiOutcome, DetachedReviewInput, DetachedReviewOutcome, EncryptedVaultCredentialStore,
     FloorplanReviewReport, InMemoryCredentialStore, InMemoryVaultBackend, LegacyCredentialMigrator,
-    LlmProvider, MAX_REVIEWER_MAX_ROUNDS, MIN_REVIEWER_MAX_ROUNDS, ManagedCredentialStore,
-    MasterKeyBackend, OsKeyringCredentialStore, OsKeyringMasterKeyBackend, PendingProposal,
-    ProviderFactory, ProviderKind, ProviderProfile, RequirementCheckItem, ReviewIssue,
-    ReviewIssueSeverity, ReviewVerdict, ReviewerConfig, SecretRef, ThinkingEffort,
-    UnavailableVaultCredentialStore, VaultKdfMode, VaultStatusMode, evaluate_must_have_checks,
-    fetch_provider_models, load_ai_settings, save_ai_settings, validate_cli_command,
-    validate_local_endpoint,
+    LlmProvider, MAX_REVIEWER_MAX_ROUNDS, MAX_WEB_SEARCH_CALLS_PER_TURN, MIN_REVIEWER_MAX_ROUNDS,
+    MIN_WEB_SEARCH_CALLS_PER_TURN, ManagedCredentialStore, MasterKeyBackend,
+    OsKeyringCredentialStore, OsKeyringMasterKeyBackend, PendingProposal, ProviderFactory,
+    ProviderKind, ProviderProfile, RequirementCheckItem, ReviewIssue, ReviewIssueSeverity,
+    ReviewVerdict, ReviewerConfig, SecretRef, ThinkingEffort, UnavailableVaultCredentialStore,
+    VaultKdfMode, VaultStatusMode, WebSearchProviderKind, WebSearchSettings,
+    evaluate_must_have_checks, fetch_provider_models, load_ai_settings, save_ai_settings,
+    validate_cli_command, validate_local_endpoint,
 };
 use hap_ai::{
-    AiOrchestrator, execute_detached_ai, execute_detached_ai_with_activities,
-    execute_detached_review_with_activities,
+    AiOrchestrator, HttpWebResearchBackend, WebResearchConfig, execute_detached_ai,
+    execute_detached_ai_with_activities, execute_detached_review_with_activities,
 };
 use hap_engine::{ChangeSource, EngineError, PatchBatch, PatchEngine, PatchOp};
 use hap_estimator::{EstimateSummary, EstimatorError, estimate_project};
@@ -33,7 +35,7 @@ pub use hap_model::{
     Point2, ProjectDocument, RoadEdge, Roof, RoofKind, Room, RoomId, RoomKind, Site,
     SiteRegulations, Stair, StairCornerStyle, StairId, StairKind, StairTurnDirection,
     StoredBlueprintSnapshot, SwingDirection, SwingSide, ToiletStyle, VanityStyle, Wall, WallId,
-    WallRole,
+    WallRole, WebCitation, clamp_web_citations,
 };
 use hap_plugin_api::{PluginError, PluginExtensionPatch, PluginHost};
 use hap_storage::{
@@ -1549,6 +1551,7 @@ impl AppController {
                         diagnostics: Vec::new(),
                         questions: Vec::new(),
                         activities: Vec::new(),
+                        citations: Vec::new(),
                         timestamp: now_timestamp_string(),
                     });
                     sess.record.updated_at = now_timestamp_string();
@@ -1748,7 +1751,26 @@ impl AppController {
             history,
             thinking_effort,
         );
+        let web_research_cfg = if self.ai_settings.web_search.enabled {
+            let backend = Arc::new(HttpWebResearchBackend::new(
+                self.ai_settings.web_search.clone(),
+                self.credential_store.clone(),
+            ));
+            Some(WebResearchConfig {
+                enabled: true,
+                enable_provider_native_search: self
+                    .ai_settings
+                    .web_search
+                    .enable_provider_native_search
+                    && !provider.is_local(),
+                max_calls_per_turn: self.ai_settings.web_search.max_calls_per_turn,
+                backend,
+            })
+        } else {
+            None
+        };
         input.reviewer = auto_reviewer;
+        input.web_research = web_research_cfg;
         input.designer_profile_id = sess
             .record
             .profile_id
@@ -1772,6 +1794,7 @@ impl AppController {
             diagnostics: Vec::new(),
             questions: Vec::new(),
             activities: Vec::new(),
+            citations: Vec::new(),
             timestamp: now_timestamp_string(),
         });
         let (tx, cancel_rx) = watch::channel(false);
@@ -2141,6 +2164,7 @@ impl AppController {
             diagnostics: Vec::new(),
             questions: Vec::new(),
             activities,
+            citations: Vec::new(),
             timestamp: now_timestamp_string(),
         });
         let state_name = ai_state_label(sess.ai.state()).to_string();
@@ -2508,6 +2532,8 @@ impl AppController {
         };
         let mut activities = outcome.activities.clone();
         hap_model::clamp_ai_activities(&mut activities);
+        let mut citations = outcome.citations.clone();
+        clamp_web_citations(&mut citations);
         sess.record.updated_at = now_timestamp_string();
         if outcome.cancelled {
             sess.record.messages.push(AiChatMessageRecord {
@@ -2519,6 +2545,7 @@ impl AppController {
                 diagnostics: Vec::new(),
                 questions: Vec::new(),
                 activities,
+                citations: Vec::new(),
                 timestamp: now_timestamp_string(),
             });
             return;
@@ -2533,6 +2560,7 @@ impl AppController {
                 diagnostics: Vec::new(),
                 questions: outcome.questions.clone(),
                 activities,
+                citations,
                 timestamp: now_timestamp_string(),
             });
             return;
@@ -2548,6 +2576,7 @@ impl AppController {
                     diagnostics: Vec::new(),
                     questions: Vec::new(),
                     activities,
+                    citations,
                     timestamp: now_timestamp_string(),
                 });
             }
@@ -2565,6 +2594,7 @@ impl AppController {
                     diagnostics: diagnostics.clone(),
                     questions: Vec::new(),
                     activities,
+                    citations,
                     timestamp: now_timestamp_string(),
                 });
             }
@@ -2604,6 +2634,7 @@ impl AppController {
                 diagnostics: Vec::new(),
                 questions: Vec::new(),
                 activities: Vec::new(),
+                citations: Vec::new(),
                 timestamp: now_timestamp_string(),
             });
         }

@@ -421,6 +421,23 @@ export interface ProviderProfile {
 
 export type ThinkingEffort = "low" | "medium" | "high" | "extra_high";
 
+export type WebSearchProviderKind = "none" | "tavily" | "brave";
+
+export interface WebSearchSettings {
+  enabled: boolean;
+  enable_provider_native_search: boolean;
+  search_provider: WebSearchProviderKind;
+  tavily_secret_ref: SecretRef | null;
+  brave_secret_ref: SecretRef | null;
+  max_calls_per_turn: number;
+}
+
+export interface WebCitation {
+  title: string;
+  url: string;
+  snippet?: string | null;
+}
+
 export interface AiSettings {
   active_profile_id: string | null;
   profiles: ProviderProfile[];
@@ -429,6 +446,7 @@ export interface AiSettings {
   reviewer_enabled?: boolean;
   reviewer_profile_id?: string | null;
   reviewer_max_rounds?: number;
+  web_search?: WebSearchSettings;
 }
 
 export type UiCommand =
@@ -908,6 +926,7 @@ export interface AiChatMessageRecord {
   diagnostics?: string[];
   questions?: QuestionCard[];
   activities?: AiActivityItem[];
+  citations?: WebCitation[];
   timestamp: string;
 }
 
