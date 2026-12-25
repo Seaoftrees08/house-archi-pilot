@@ -22,13 +22,17 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// CLI サブプロセス用 `tokio::process::Command` を構築する。
 /// Windows の GUI サブシステム（`windows_subsystem = "windows"`）から子プロセスを起動した際に
 /// コマンドプロンプトウィンドウが表示されないよう `CREATE_NO_WINDOW` を付与する。
+#[cfg(windows)]
 pub(crate) fn build_hidden_cli_command(program: &str) -> Command {
     let mut cmd = Command::new(program);
-    #[cfg(windows)]
-    {
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    cmd.creation_flags(CREATE_NO_WINDOW);
     cmd
+}
+
+/// 非 Windows 環境向けの CLI サブプロセス用 `tokio::process::Command` ビルダー。
+#[cfg(not(windows))]
+pub(crate) fn build_hidden_cli_command(program: &str) -> Command {
+    Command::new(program)
 }
 
 pub struct CliSubprocessProvider {
