@@ -2223,23 +2223,56 @@ impl AppController {
         } else {
             ("review_kept", outcome.summary_message)
         };
+        let run_id_for_record = if actually_replaced {
+            outcome.final_proposal.run_id.clone()
+        } else {
+            outcome.original_run_id.clone()
+        };
+        let latency_ms: u64 = activities.iter().filter_map(|a| a.duration_ms).sum();
+        let validation_report = outcome.final_proposal.report.clone();
+        let token_usage = outcome.token_usage.clone();
         sess.record.messages.push(AiChatMessageRecord {
             id: FloorId::new_v4().to_string(),
             role: "assistant".to_string(),
             text: message_text,
-            run_id: Some(if actually_replaced {
-                outcome.final_proposal.run_id.clone()
-            } else {
-                outcome.original_run_id.clone()
-            }),
+            run_id: Some(run_id_for_record.clone()),
             outcome: Some(outcome_label.to_string()),
             diagnostics: Vec::new(),
             questions: Vec::new(),
-            activities,
+            activities: activities.clone(),
             citations: Vec::new(),
             timestamp: now_timestamp_string(),
         });
         let state_name = ai_state_label(sess.ai.state()).to_string();
+        let reviewer_profile = self
+            .ai_settings
+            .reviewer_profile_id
+            .as_deref()
+            .and_then(|pid| self.ai_settings.profiles.iter().find(|p| p.id == pid));
+        let (provider_id, model_name) = match reviewer_profile {
+            Some(p) => (p.id.clone(), p.model_name.clone()),
+            None => ("reviewer".to_string(), "reviewer".to_string()),
+        };
+        self.push_diagnostic_run(AiDiagnosticRunRecord {
+            recorded_at: now_timestamp_string(),
+            session_id: session_id.to_string(),
+            outcome_state: outcome_label.to_string(),
+            trace: AiRunTrace {
+                run_id: run_id_for_record,
+                provider_id,
+                model_name,
+                prompt_version: "reviewer-v1".to_string(),
+                tool_calls: vec!["review_floorplan".to_string()],
+                retry_count: 0,
+                validation_reports: vec![validation_report],
+                token_usage,
+                stop_reason: outcome_label.to_string(),
+                latency_ms,
+            },
+            activities,
+            escalation_reason: None,
+            escalation_diagnostics: Vec::new(),
+        });
         Ok(vec![
             DomainEvent::AiStateChanged {
                 session_id: Some(session_id.to_string()),
@@ -2654,7 +2687,16 @@ impl AppController {
         let bundle = self.build_diagnostic_report();
         let raw_json = serde_json::to_string_pretty(&bundle)
             .map_err(|e| AppError::DiagnosticExport(format!("failed to serialize report: {e}")))?;
-        let secrets = self.credential_store.all_secret_values();
+        let mut secrets = self.credential_store.all_secret_values();
+        let json_escaped: Vec<String> = secrets
+            .iter()
+            .filter_map(|s| {
+                let encoded = serde_json::to_string(s).ok()?;
+                let inner = encoded.strip_prefix('"')?.strip_suffix('"')?;
+                (inner != s.as_str()).then(|| inner.to_string())
+            })
+            .collect();
+        secrets.extend(json_escaped);
         Ok(sanitize_secrets(&raw_json, &secrets))
     }
 

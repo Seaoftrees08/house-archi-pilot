@@ -894,28 +894,90 @@ const KNOWN_TOOL_NAMES: &[&str] = &[
 
 fn extract_fenced_json_block(raw: &str) -> Option<&str> {
     let trimmed = raw.trim();
-    // 文字列全体が ```json / ```JSON / ``` で囲まれている場合
-    if let Some(rest) = trimmed.strip_prefix("```") {
-        let after_lang = rest
+    // 単一行フェンス（改行なし）: ```json {...}``` または ```{...}```
+    if !trimmed.contains('\n')
+        && let Some(rest) = trimmed.strip_prefix("```")
+        && let Some(inner) = rest.strip_suffix("```")
+    {
+        let inner_trimmed = inner.trim();
+        if let Some(after_lang) = inner_trimmed
             .strip_prefix("json")
-            .or_else(|| rest.strip_prefix("JSON"))
-            .or_else(|| rest.strip_prefix("Json"))
-            .unwrap_or(rest);
-        if let Some(inner) = after_lang.strip_suffix("```") {
-            return Some(inner.trim());
+            .or_else(|| inner_trimmed.strip_prefix("JSON"))
+            .or_else(|| inner_trimmed.strip_prefix("Json"))
+        {
+            let after_lang = after_lang.trim_start();
+            if after_lang.starts_with('{') {
+                return Some(after_lang);
+            }
+        } else if inner_trimmed.starts_with('{') {
+            return Some(inner_trimmed);
         }
-    }
-    // 前後に補足文がある場合でも、テキスト中の最初の ```json ... ``` ブロックを抽出する
-    let start_idx = trimmed.find("```")?;
-    let after_open = &trimmed[start_idx + 3..];
-    let nl = after_open.find('\n')?;
-    let lang = after_open[..nl].trim();
-    if !lang.is_empty() && !lang.eq_ignore_ascii_case("json") {
         return None;
     }
-    let body = &after_open[nl + 1..];
-    let end_idx = body.find("```")?;
-    Some(body[..end_idx].trim())
+
+    // 複数フェンス混在・他言語フェンス混在を考慮し、言語タグが空または json（大文字小文字無視）の最初の閉じブロックを走査
+    let mut cursor = 0;
+    while let Some(rel_start) = trimmed[cursor..].find("```") {
+        let open_pos = cursor + rel_start;
+        let after_open = &trimmed[open_pos + 3..];
+        let Some(nl) = after_open.find('\n') else {
+            break;
+        };
+        let lang = after_open[..nl].trim();
+        let body_start = open_pos + 3 + nl + 1;
+        let body = &trimmed[body_start..];
+        let Some(end_rel) = body.find("```") else {
+            break;
+        };
+        if lang.is_empty() || lang.eq_ignore_ascii_case("json") {
+            return Some(body[..end_rel].trim());
+        }
+        cursor = body_start + end_rel + 3;
+    }
+    None
+}
+
+/// 閉じられた JSON フェンス、または途中打ち切り（未閉鎖）の ```json / ``` フェンス直後の本文を抽出する。
+fn extract_fenced_or_unclosed_json_body(raw: &str) -> Option<&str> {
+    if let Some(closed) = extract_fenced_json_block(raw) {
+        return Some(closed);
+    }
+    let trimmed = raw.trim();
+    let mut cursor = 0;
+    while let Some(rel_start) = trimmed[cursor..].find("```") {
+        let open_pos = cursor + rel_start;
+        let after_open = &trimmed[open_pos + 3..];
+        let Some(nl) = after_open.find('\n') else {
+            // 改行なしの途中切れ: ```json {"questions":[...
+            let rest = after_open.trim();
+            if let Some(after_lang) = rest
+                .strip_prefix("json")
+                .or_else(|| rest.strip_prefix("JSON"))
+                .or_else(|| rest.strip_prefix("Json"))
+            {
+                let body = after_lang.trim_start();
+                if body.starts_with('{') {
+                    return Some(body);
+                }
+            } else if rest.starts_with('{') {
+                return Some(rest);
+            }
+            break;
+        };
+        let lang = after_open[..nl].trim();
+        let body_start = open_pos + 3 + nl + 1;
+        let body = &trimmed[body_start..];
+        if let Some(end_rel) = body.find("```") {
+            // 閉じている非 JSON ブロックはスキップして後続を探す
+            cursor = body_start + end_rel + 3;
+            continue;
+        }
+        if lang.is_empty() || lang.eq_ignore_ascii_case("json") {
+            return Some(body.trim());
+        }
+        break;
+    }
+    None
 }
 
 /// JSON 文字列リテラル外の末尾カンマ（`,}` / `,]`）のみを安全に除去する。
@@ -972,21 +1034,25 @@ fn try_parse_json_object_from_text(candidate: &str) -> Result<Option<Value>, Str
     let Some(first_brace) = trimmed.find('{') else {
         return Ok(None);
     };
-    let slice = &trimmed[first_brace..];
-    if let Some(Ok(val @ Value::Object(_))) = serde_json::Deserializer::from_str(slice)
-        .into_iter::<Value>()
-        .next()
-    {
-        return Ok(Some(val));
+    for (brace_idx, _) in trimmed.match_indices('{').take(32) {
+        let slice = &trimmed[brace_idx..];
+        if let Some(Ok(val @ Value::Object(_))) = serde_json::Deserializer::from_str(slice)
+            .into_iter::<Value>()
+            .next()
+        {
+            return Ok(Some(val));
+        }
     }
-    let cleaned_slice = strip_trailing_commas_outside_strings(slice);
-    if let Some(Ok(val @ Value::Object(_))) = serde_json::Deserializer::from_str(&cleaned_slice)
-        .into_iter::<Value>()
-        .next()
-    {
-        return Ok(Some(val));
+    for (brace_idx, _) in cleaned_full.match_indices('{').take(32) {
+        let cleaned_slice = &cleaned_full[brace_idx..];
+        if let Some(Ok(val @ Value::Object(_))) = serde_json::Deserializer::from_str(cleaned_slice)
+            .into_iter::<Value>()
+            .next()
+        {
+            return Ok(Some(val));
+        }
     }
-    let err = serde_json::from_str::<Value>(slice)
+    let err = serde_json::from_str::<Value>(&trimmed[first_brace..])
         .err()
         .map(|e| e.to_string())
         .unwrap_or_else(|| "invalid JSON object".to_string());
@@ -996,7 +1062,7 @@ fn try_parse_json_object_from_text(candidate: &str) -> Result<Option<Value>, Str
 /// テキストがツール呼び出し JSON エンベロープの意図を持つか判定する（通常会話文の誤検知を避ける）。
 pub fn looks_like_tool_envelope_attempt(text: &str, tool_mode: Option<AiToolMode>) -> bool {
     let trimmed = text.trim();
-    let candidate = extract_fenced_json_block(trimmed).unwrap_or(trimmed);
+    let candidate = extract_fenced_or_unclosed_json_body(trimmed).unwrap_or(trimmed);
     if !candidate.contains('{') {
         return false;
     }
@@ -1199,8 +1265,8 @@ fn parse_text_envelope_inner(
     depth: u8,
 ) -> LlmResponse {
     let trimmed = response_text.trim();
-    let candidate =
-        extract_fenced_json_block(trimmed).unwrap_or_else(|| strip_markdown_json_fence(trimmed));
+    let candidate = extract_fenced_or_unclosed_json_body(trimmed)
+        .unwrap_or_else(|| strip_markdown_json_fence(trimmed));
 
     match try_parse_json_object_from_text(candidate) {
         Ok(Some(parsed)) => {

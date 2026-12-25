@@ -659,12 +659,6 @@ export function createInMemoryMockClient(initial?: ViewModel): HapClient {
     async pickSaveFile() {
       return null;
     },
-    async pickDiagnosticExportFile() {
-      return null;
-    },
-    async exportDiagnosticReport(path) {
-      return path;
-    },
     async getDiagnosticReportJson() {
       return JSON.stringify(
         {

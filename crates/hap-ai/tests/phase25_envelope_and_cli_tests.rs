@@ -71,6 +71,40 @@ fn t_25_01_envelope_parser_recovers_trailing_prose_fences_commas_and_double_wrap
     );
     assert_eq!(r5.tool_calls.len(), 1);
     assert_eq!(r5.tool_calls[0].name, "review_floorplan");
+
+    // 6. 複数フェンスブロック（先頭 text ブロック + 後続 json ブロック）
+    let multi_fence =
+        format!("```text\n前提の整理メモ\n```\n```json\n{SAMPLE_ASK_USER_ENVELOPE}\n```");
+    let r6 = parse_text_envelope_to_response_with_mode(
+        &multi_fence,
+        TokenUsage::default(),
+        Some(AiToolMode::DesignRouter),
+    );
+    assert_eq!(r6.assistant_message, None);
+    assert_eq!(r6.tool_calls.len(), 1);
+    assert_eq!(r6.tool_calls[0].name, "ask_user_questions");
+
+    // 7. 前置きテキストに波括弧 {LDK} が含まれる場合でも後続の妥当な JSON エンベロープを救済
+    let prose_with_braces =
+        format!("ご要望の {{LDK}} について確認します。\n{SAMPLE_ASK_USER_ENVELOPE}");
+    let r7 = parse_text_envelope_to_response_with_mode(
+        &prose_with_braces,
+        TokenUsage::default(),
+        Some(AiToolMode::DesignRouter),
+    );
+    assert_eq!(r7.assistant_message, None);
+    assert_eq!(r7.tool_calls.len(), 1);
+    assert_eq!(r7.tool_calls[0].name, "ask_user_questions");
+
+    // 8. 非 JSON 言語フェンス（```python ... ```）はツールエンベロープとして誤抽出しない
+    let non_json_fence = "```python\nprint({\"a\": 1})\n```";
+    let r8 = parse_text_envelope_to_response_with_mode(
+        non_json_fence,
+        TokenUsage::default(),
+        Some(AiToolMode::DesignRouter),
+    );
+    assert_eq!(r8.assistant_message.as_deref(), Some(non_json_fence));
+    assert!(r8.tool_calls.is_empty());
 }
 
 #[test]
@@ -89,6 +123,34 @@ fn t_25_02_truncated_tool_envelope_marks_invalid_without_leaking_to_assistant_me
     assert_eq!(resp.tool_calls.len(), 1);
     assert_eq!(resp.tool_calls[0].name, INVALID_TOOL_ENVELOPE_MARKER);
     assert!(resp.tool_calls[0].arguments_json.contains("excerpt"));
+
+    // 未閉鎖フェンス（閉じ ``` 欠落）の途中切れ裸 questions JSON も漏洩させない
+    let unclosed_questions = "```json\n{\"questions\":[{\"id\":\"q1\",\"question\":\"階数は？\"";
+    let r_unclosed_q = parse_text_envelope_to_response_with_mode(
+        unclosed_questions,
+        TokenUsage::default(),
+        Some(AiToolMode::DesignRouter),
+    );
+    assert_eq!(r_unclosed_q.assistant_message, None);
+    assert_eq!(r_unclosed_q.tool_calls.len(), 1);
+    assert_eq!(
+        r_unclosed_q.tool_calls[0].name,
+        INVALID_TOOL_ENVELOPE_MARKER
+    );
+
+    // 未閉鎖フェンスの Stage 3 途中切れ裸 Blueprint JSON も漏洩させない
+    let unclosed_stage3 = "```json\n{\"floors\":[{\"floor_index\":1";
+    let r_unclosed_s3 = parse_text_envelope_to_response_with_mode(
+        unclosed_stage3,
+        TokenUsage::default(),
+        Some(AiToolMode::Stage3Blueprint),
+    );
+    assert_eq!(r_unclosed_s3.assistant_message, None);
+    assert_eq!(r_unclosed_s3.tool_calls.len(), 1);
+    assert_eq!(
+        r_unclosed_s3.tool_calls[0].name,
+        INVALID_TOOL_ENVELOPE_MARKER
+    );
 
     // 通常の日本語テキスト（波括弧を含む）は誤検知しない
     let normal_prose = "こんにちは！1Fの{LDK}を広くする方向で進めましょうか？";
