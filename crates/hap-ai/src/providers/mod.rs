@@ -876,81 +876,356 @@ pub fn tool_definitions_for_request(request: &LlmRequest) -> Vec<ToolDefinition>
     defs
 }
 
-/// テキスト JSON エンベロープ（`agy` / `cli` 用）を `LlmResponse` へ正規化する共通パーサ。
-pub fn parse_text_envelope_to_response(
-    response_text: &str,
+/// ツール JSON エンベロープの解析失敗を `run_ai_agent` へ安全に伝える内部マーカーツール名。
+pub const INVALID_TOOL_ENVELOPE_MARKER: &str = "__invalid_tool_envelope__";
+
+const KNOWN_TOOL_NAMES: &[&str] = &[
+    "ask_user_questions",
+    "calculate_area_budget",
+    "propose_layout_patch",
+    "propose_design_brief",
+    "propose_circulation_preferences",
+    "plan_architectural_zoning",
+    "compile_floorplan_blueprint",
+    "review_floorplan",
+    "web_search",
+    "web_fetch",
+];
+
+fn extract_fenced_json_block(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    // 文字列全体が ```json / ```JSON / ``` で囲まれている場合
+    if let Some(rest) = trimmed.strip_prefix("```") {
+        let after_lang = rest
+            .strip_prefix("json")
+            .or_else(|| rest.strip_prefix("JSON"))
+            .or_else(|| rest.strip_prefix("Json"))
+            .unwrap_or(rest);
+        if let Some(inner) = after_lang.strip_suffix("```") {
+            return Some(inner.trim());
+        }
+    }
+    // 前後に補足文がある場合でも、テキスト中の最初の ```json ... ``` ブロックを抽出する
+    let start_idx = trimmed.find("```")?;
+    let after_open = &trimmed[start_idx + 3..];
+    let nl = after_open.find('\n')?;
+    let lang = after_open[..nl].trim();
+    if !lang.is_empty() && !lang.eq_ignore_ascii_case("json") {
+        return None;
+    }
+    let body = &after_open[nl + 1..];
+    let end_idx = body.find("```")?;
+    Some(body[..end_idx].trim())
+}
+
+/// JSON 文字列リテラル外の末尾カンマ（`,}` / `,]`）のみを安全に除去する。
+fn strip_trailing_commas_outside_strings(input: &str) -> String {
+    let chars: Vec<char> = input.chars().collect();
+    let mut out = String::with_capacity(input.len());
+    let mut in_string = false;
+    let mut escaped = false;
+    let len = chars.len();
+    for i in 0..len {
+        let ch = chars[i];
+        if in_string {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        if ch == '"' {
+            in_string = true;
+            out.push(ch);
+            continue;
+        }
+        if ch == ',' {
+            let mut j = i + 1;
+            while j < len && chars[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < len && matches!(chars[j], '}' | ']') {
+                continue;
+            }
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn try_parse_json_object_from_text(candidate: &str) -> Result<Option<Value>, String> {
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if let Ok(val @ Value::Object(_)) = serde_json::from_str::<Value>(trimmed) {
+        return Ok(Some(val));
+    }
+    let cleaned_full = strip_trailing_commas_outside_strings(trimmed);
+    if let Ok(val @ Value::Object(_)) = serde_json::from_str::<Value>(&cleaned_full) {
+        return Ok(Some(val));
+    }
+    let Some(first_brace) = trimmed.find('{') else {
+        return Ok(None);
+    };
+    let slice = &trimmed[first_brace..];
+    if let Some(Ok(val @ Value::Object(_))) = serde_json::Deserializer::from_str(slice)
+        .into_iter::<Value>()
+        .next()
+    {
+        return Ok(Some(val));
+    }
+    let cleaned_slice = strip_trailing_commas_outside_strings(slice);
+    if let Some(Ok(val @ Value::Object(_))) = serde_json::Deserializer::from_str(&cleaned_slice)
+        .into_iter::<Value>()
+        .next()
+    {
+        return Ok(Some(val));
+    }
+    let err = serde_json::from_str::<Value>(slice)
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_else(|| "invalid JSON object".to_string());
+    Err(err)
+}
+
+/// テキストがツール呼び出し JSON エンベロープの意図を持つか判定する（通常会話文の誤検知を避ける）。
+pub fn looks_like_tool_envelope_attempt(text: &str, tool_mode: Option<AiToolMode>) -> bool {
+    let trimmed = text.trim();
+    let candidate = extract_fenced_json_block(trimmed).unwrap_or(trimmed);
+    if !candidate.contains('{') {
+        return false;
+    }
+    let starts_with_brace = candidate.starts_with('{');
+    let has_tool_key = candidate.contains("\"tool\"");
+    let has_known_tool = KNOWN_TOOL_NAMES
+        .iter()
+        .any(|name| candidate.contains(&format!("\"{name}\"")));
+    if has_tool_key
+        && (starts_with_brace
+            || has_known_tool
+            || candidate.contains("\"args\"")
+            || candidate.contains("\"arguments\"")
+            || candidate.contains("\"message\""))
+    {
+        return true;
+    }
+    if starts_with_brace
+        && (candidate.contains("\"questions\"")
+            || candidate.contains("\"patches\"")
+            || (candidate.contains("\"desired_rooms\"") && candidate.contains("\"target_floors\""))
+            || candidate.contains("\"priority_ranking\""))
+    {
+        return true;
+    }
+    if starts_with_brace
+        && matches!(
+            tool_mode,
+            Some(
+                AiToolMode::Stage2Zoning
+                    | AiToolMode::Stage3Blueprint
+                    | AiToolMode::ReviewerReadOnly
+                    | AiToolMode::IncrementalPatchOnly
+            )
+        )
+    {
+        return true;
+    }
+    false
+}
+
+fn build_response_excerpt(text: &str) -> String {
+    let chars: Vec<char> = text.trim().chars().collect();
+    if chars.len() <= 600 {
+        return chars.into_iter().collect();
+    }
+    let head: String = chars[..300].iter().collect();
+    let tail: String = chars[chars.len() - 300..].iter().collect();
+    format!(
+        "{head} ... [truncated {} chars] ... {tail}",
+        chars.len() - 600
+    )
+}
+
+fn build_invalid_envelope_response(
+    err_msg: String,
+    raw_text: &str,
     token_usage: TokenUsage,
 ) -> LlmResponse {
-    let trimmed = response_text.trim();
-    let clean = strip_markdown_json_fence(trimmed);
-    if let Ok(parsed) = serde_json::from_str::<Value>(clean) {
-        if let Some(tool_name) = parsed.get("tool").and_then(Value::as_str) {
-            if tool_name == "message" {
-                let text = parsed
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .unwrap_or(trimmed)
-                    .to_string();
-                return LlmResponse {
-                    raw_tool_json: String::new(),
-                    token_usage,
-                    assistant_message: Some(text),
-                    raw_questions_json: None,
-                    tool_calls: Vec::new(),
-                    thinking_summary: None,
-                    citations: Vec::new(),
-                };
+    let excerpt = build_response_excerpt(raw_text);
+    LlmResponse {
+        raw_tool_json: String::new(),
+        token_usage,
+        assistant_message: None,
+        raw_questions_json: None,
+        tool_calls: vec![LlmToolCall {
+            name: INVALID_TOOL_ENVELOPE_MARKER.to_string(),
+            arguments_json: json!({
+                "error": err_msg,
+                "excerpt": excerpt,
+            })
+            .to_string(),
+        }],
+        thinking_summary: None,
+        citations: Vec::new(),
+    }
+}
+
+fn build_tool_call_response(
+    tool_name: &str,
+    args_str: String,
+    token_usage: TokenUsage,
+) -> LlmResponse {
+    let call = LlmToolCall {
+        name: tool_name.to_string(),
+        arguments_json: args_str.clone(),
+    };
+    LlmResponse {
+        raw_tool_json: if tool_name == "propose_layout_patch" {
+            args_str.clone()
+        } else {
+            String::new()
+        },
+        token_usage,
+        assistant_message: None,
+        raw_questions_json: (tool_name == "ask_user_questions").then_some(args_str),
+        tool_calls: vec![call],
+        thinking_summary: None,
+        citations: Vec::new(),
+    }
+}
+
+fn convert_parsed_json_to_response(
+    parsed: Value,
+    original_trimmed: &str,
+    token_usage: TokenUsage,
+    tool_mode: Option<AiToolMode>,
+    depth: u8,
+) -> Option<LlmResponse> {
+    if let Some(tool_name) = parsed.get("tool").and_then(Value::as_str) {
+        if tool_name == "message" {
+            let text = parsed
+                .get("text")
+                .or_else(|| parsed.get("args").and_then(|a| a.get("text")))
+                .and_then(Value::as_str)
+                .unwrap_or(original_trimmed);
+            // モデルが {"tool":"message","text":"{\"tool\":\"ask_user_questions\",...}"} と二重ラップした場合を 1 段のみ展開
+            if depth == 0 && looks_like_tool_envelope_attempt(text, tool_mode) {
+                return Some(parse_text_envelope_inner(text, token_usage, tool_mode, 1));
             }
-            let args_str = parsed
-                .get("args")
-                .or_else(|| parsed.get("arguments"))
-                .map(|a| a.to_string())
-                .unwrap_or_default();
-            let call = LlmToolCall {
-                name: tool_name.to_string(),
-                arguments_json: args_str.clone(),
-            };
-            return LlmResponse {
-                raw_tool_json: if tool_name == "propose_layout_patch" {
-                    args_str.clone()
-                } else {
-                    String::new()
-                },
-                token_usage,
-                assistant_message: None,
-                raw_questions_json: (tool_name == "ask_user_questions").then_some(args_str),
-                tool_calls: vec![call],
-                thinking_summary: None,
-                citations: Vec::new(),
-            };
-        }
-        if parsed.get("patches").is_some() {
-            return LlmResponse {
-                raw_tool_json: clean.to_string(),
-                token_usage,
-                assistant_message: None,
-                raw_questions_json: None,
-                tool_calls: vec![LlmToolCall {
-                    name: "propose_layout_patch".to_string(),
-                    arguments_json: clean.to_string(),
-                }],
-                thinking_summary: None,
-                citations: Vec::new(),
-            };
-        }
-        if parsed.get("questions").is_some() {
-            return LlmResponse {
+            return Some(LlmResponse {
                 raw_tool_json: String::new(),
                 token_usage,
-                assistant_message: None,
-                raw_questions_json: Some(clean.to_string()),
-                tool_calls: vec![LlmToolCall {
-                    name: "ask_user_questions".to_string(),
-                    arguments_json: clean.to_string(),
-                }],
+                assistant_message: Some(text.to_string()),
+                raw_questions_json: None,
+                tool_calls: Vec::new(),
                 thinking_summary: None,
                 citations: Vec::new(),
-            };
+            });
+        }
+        let args_str = parsed
+            .get("args")
+            .or_else(|| parsed.get("arguments"))
+            .map(|a| match a {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            })
+            .unwrap_or_default();
+        return Some(build_tool_call_response(tool_name, args_str, token_usage));
+    }
+
+    let serialized = parsed.to_string();
+    if parsed.get("patches").is_some() {
+        return Some(build_tool_call_response(
+            "propose_layout_patch",
+            serialized,
+            token_usage,
+        ));
+    }
+    if parsed.get("questions").is_some() {
+        return Some(build_tool_call_response(
+            "ask_user_questions",
+            serialized,
+            token_usage,
+        ));
+    }
+    if parsed.get("desired_rooms").is_some() && parsed.get("target_floors").is_some() {
+        return Some(build_tool_call_response(
+            "calculate_area_budget",
+            serialized,
+            token_usage,
+        ));
+    }
+    if parsed.get("priority_ranking").is_some() {
+        return Some(build_tool_call_response(
+            "propose_design_brief",
+            serialized,
+            token_usage,
+        ));
+    }
+    match tool_mode {
+        Some(AiToolMode::Stage2Zoning) => Some(build_tool_call_response(
+            "plan_architectural_zoning",
+            serialized,
+            token_usage,
+        )),
+        Some(AiToolMode::Stage3Blueprint) => Some(build_tool_call_response(
+            "compile_floorplan_blueprint",
+            serialized,
+            token_usage,
+        )),
+        Some(AiToolMode::ReviewerReadOnly) => Some(build_tool_call_response(
+            "review_floorplan",
+            serialized,
+            token_usage,
+        )),
+        Some(AiToolMode::IncrementalPatchOnly) => Some(build_tool_call_response(
+            "propose_layout_patch",
+            serialized,
+            token_usage,
+        )),
+        _ => None,
+    }
+}
+
+fn parse_text_envelope_inner(
+    response_text: &str,
+    token_usage: TokenUsage,
+    tool_mode: Option<AiToolMode>,
+    depth: u8,
+) -> LlmResponse {
+    let trimmed = response_text.trim();
+    let candidate =
+        extract_fenced_json_block(trimmed).unwrap_or_else(|| strip_markdown_json_fence(trimmed));
+
+    match try_parse_json_object_from_text(candidate) {
+        Ok(Some(parsed)) => {
+            if let Some(resp) = convert_parsed_json_to_response(
+                parsed,
+                trimmed,
+                token_usage.clone(),
+                tool_mode,
+                depth,
+            ) {
+                return resp;
+            }
+            if looks_like_tool_envelope_attempt(trimmed, tool_mode) {
+                return build_invalid_envelope_response(
+                    "JSON object did not match any allowed tool envelope schema".to_string(),
+                    trimmed,
+                    token_usage,
+                );
+            }
+        }
+        Ok(None) => {}
+        Err(parse_err) => {
+            if looks_like_tool_envelope_attempt(trimmed, tool_mode) {
+                return build_invalid_envelope_response(parse_err, trimmed, token_usage);
+            }
         }
     }
 
@@ -963,6 +1238,23 @@ pub fn parse_text_envelope_to_response(
         thinking_summary: None,
         citations: Vec::new(),
     }
+}
+
+/// テキスト JSON エンベロープ（`agy` / `cli` / テキストフォールバック用）を `LlmResponse` へ正規化する共通パーサ（`AiToolMode` 対応）。
+pub fn parse_text_envelope_to_response_with_mode(
+    response_text: &str,
+    token_usage: TokenUsage,
+    tool_mode: Option<AiToolMode>,
+) -> LlmResponse {
+    parse_text_envelope_inner(response_text, token_usage, tool_mode, 0)
+}
+
+/// テキスト JSON エンベロープ（`agy` / `cli` 用）を `LlmResponse` へ正規化する共通パーサ（後方互換ラッパー）。
+pub fn parse_text_envelope_to_response(
+    response_text: &str,
+    token_usage: TokenUsage,
+) -> LlmResponse {
+    parse_text_envelope_to_response_with_mode(response_text, token_usage, None)
 }
 
 /// プロファイルと資格情報ストアから実 `LlmProvider` を構築するファクトリ。

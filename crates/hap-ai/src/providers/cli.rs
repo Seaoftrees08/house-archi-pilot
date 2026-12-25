@@ -16,6 +16,21 @@ use crate::{
 /// CLI サブプロセスの stdout/stderr 読み取り上限（4 MiB）。
 pub const MAX_CLI_OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
 
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// CLI サブプロセス用 `tokio::process::Command` を構築する。
+/// Windows の GUI サブシステム（`windows_subsystem = "windows"`）から子プロセスを起動した際に
+/// コマンドプロンプトウィンドウが表示されないよう `CREATE_NO_WINDOW` を付与する。
+pub(crate) fn build_hidden_cli_command(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 pub struct CliSubprocessProvider {
     provider_id: String,
     cli_command: String,
@@ -56,7 +71,7 @@ impl LlmProvider for CliSubprocessProvider {
         let req_json = serde_json::to_string(&request)
             .map_err(|e| AiProviderError::Other(format!("failed to serialize request: {e}")))?;
 
-        let mut child = Command::new(&self.cli_command)
+        let mut child = build_hidden_cli_command(&self.cli_command)
             .args(&self.cli_args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -152,9 +167,10 @@ impl LlmProvider for CliSubprocessProvider {
             ));
         }
 
-        Ok(crate::providers::parse_text_envelope_to_response(
+        Ok(crate::providers::parse_text_envelope_to_response_with_mode(
             &stdout,
             TokenUsage::default(),
+            Some(request.tool_mode),
         ))
     }
 }
