@@ -1,6 +1,6 @@
 # 01: Windows CLI コンソールウィンドウ抑止 ＆ AI ツールエンベロープ解析修正 ＆ 診断レポート出力設計
 
-- **ステータス**: 承認済み・実装中
+- **ステータス**: 実装完了（PR #20・CI 全通過済み）
 - **対象ブランチ / worktree**: `suppress_command_prompt_window`（`007_suppress_command_prompt_window`）
 - **対象クレート**: `crates/hap-ai`, `crates/hap-app-api`, `crates/hap-tauri`（薄いコマンド橋渡し）, `frontend/`（薄いエクスポートボタン）
 - **関連正本**:
@@ -71,15 +71,18 @@
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// CLI サブプロセス用 `tokio::process::Command` を構築する。
-/// Windows では GUI アプリからの子プロセス起動時にコンソールウィンドウが表示されないよう
-/// `CREATE_NO_WINDOW` を付与する。
+/// Windows の GUI サブシステム（`windows_subsystem = "windows"`）から起動した際に
+/// コンソールウィンドウが表示されないよう `CREATE_NO_WINDOW` を付与する。
+#[cfg(windows)]
 pub(crate) fn build_hidden_cli_command(program: &str) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(program);
-    #[cfg(windows)]
-    {
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    cmd.creation_flags(CREATE_NO_WINDOW);
     cmd
+}
+
+#[cfg(not(windows))]
+pub(crate) fn build_hidden_cli_command(program: &str) -> tokio::process::Command {
+    tokio::process::Command::new(program)
 }
 ```
 
@@ -122,17 +125,17 @@ pub(crate) fn build_hidden_cli_command(program: &str) -> tokio::process::Command
    - `DesignRouter` 時も、`"patches"` / `"questions"` に加えて `"desired_rooms"` + `"target_floors"`（`calculate_area_budget`）や `"priority_ranking"`（`propose_design_brief`）等の曖昧でないトップレベルキーを必要に応じて判別可能にする。
 7. **ツールエンベロープ失敗検知（Fail-Closed マーキング）**:
    - 上記 1〜6 いずれも成功しなかったが、生テキストがツール呼び出し JSON の意図を示す特徴（例: `strip` 後に `{` で始まり `"tool"` キーまたは既知ツール名 `"ask_user_questions"` / `"calculate_area_budget"` / `"propose_layout_patch"` / `"propose_design_brief"` / `"propose_circulation_preferences"` / `"plan_architectural_zoning"` / `"compile_floorplan_blueprint"` / `"review_floorplan"` を含む）を持つ場合:
-     - `envelope_parse_error: Some("<serde_json error詳細 / truncated判定>")` を設定する。
-     - `assistant_message` にはそのまま生 JSON を流さない（または `run_ai_agent` 側で `envelope_parse_error.is_some()` を最優先で捕捉する）。
+     - `LlmToolCall { name: INVALID_TOOL_ENVELOPE_MARKER, arguments_json: {"error": ..., "excerpt": ...} }` を設定する。
+     - `assistant_message` は `None` とし、生 JSON を通常テキストとして流さない。
 
 #### 3.2.3 `run_ai_agent` での生 JSON 漏洩ガード ＆ 有界リトライ
-`crates/hap-ai/src/lib.rs` の `run_ai_agent`（および Stage 2 / Stage 3 / Reviewer の呼び出し箇所）で以下を追加する。
+`crates/hap-ai/src/lib.rs` の `run_ai_agent`（および Stage 2 / Stage 3 の呼び出し箇所）で以下を追加する。
 
-- `resp.envelope_parse_error` が `Some(parse_err)` の場合（または防御的チェックとして `assistant_message` が `{"tool":` 等の生ツールエンベロープに見える場合）:
+- `normalize_response_envelope` による防御的再解析のうえで `INVALID_TOOL_ENVELOPE_MARKER` を検知した場合:
   - 通常の `assistant_reply` として返却することを**禁止**する。
-  - `attempt < input.max_retries`（最大 2 回）の範囲で `AiActivityKind::Retry` を記録し、具体的な失敗理由（例: `Your previous response looked like a tool JSON envelope but was invalid/truncated JSON ({parse_err}). Return a single valid, complete JSON object matching {"tool":"<name>","args":{...}} without extra prose or truncation.`）を `feedback` に詰めて再試行する。
+  - `attempt < input.max_retries`（最大 2 回）の範囲で `AiActivityKind::Retry` を記録し、具体的な失敗理由（例: `Your previous response looked like a tool JSON envelope but could not be parsed as valid JSON ({parse_err}). Return ONE complete, syntactically valid JSON object matching {"tool":"<tool_name>","args":{...}} with no markdown fences, no trailing prose, and no truncation.`）を `feedback` に詰めて再試行する。
   - リトライ上限到達時は `AiWorkflowState::Escalated`（`stop_reason: "invalid_tool_envelope"`）へ遷移させ、壊れた生 JSON がチャット履歴や次ターンコンテキストを汚染しないようにする。
-- なお、`ask_user_questions` の質問数が多すぎて出力トークン上限で途切れるケースを防ぐため、システムプロンプトまたは `agy` プロンプトで「質問は簡潔に（原則 3〜5 問・各選択肢 2〜4 個程度）、完全な 1 つの JSON オブジェクトで出力する」ガイドを補強する。
+- なお、`ask_user_questions` の質問数が多すぎて出力トークン上限で途切れるケースを防ぐため、システムプロンプトおよび `agy` プロンプトで「質問は簡潔に（原則 3〜5 問・各選択肢 2〜4 個程度）、完全な 1 つの JSON オブジェクトで出力する」ガイドを補強する。
 
 #### 3.2.4 他プロバイダとの一貫性
 - `gemini.rs` / `openai_compat.rs` / `anthropic.rs` で Function Calling が返らずテキストのみ返った場合、テキストが `{` または ```` ```json ```` で始まるツール JSON であれば共通の `parse_text_envelope_to_response_with_mode` を経由させる（通常の日本語会話テキストには一切干渉しない）。
@@ -219,10 +222,21 @@ pub(crate) fn build_hidden_cli_command(program: &str) -> tokio::process::Command
 
 ---
 
-## 5. 実装フェーズ分割
+## 5. 実装フェーズ分割（完了）
 
-1. **Phase 1**: `crates/hap-ai/src/providers/cli.rs`・`agy.rs` へ `build_hidden_cli_command`（`CREATE_NO_WINDOW`）導入。
+1. **Phase 1**: `crates/hap-ai/src/providers/cli.rs`・`agy.rs` へ `build_hidden_cli_command`（`CREATE_NO_WINDOW`、非 Windows は `#[cfg(not(windows))]` 分離）導入。
 2. **Phase 2**: `crates/hap-ai/src/providers/mod.rs`・`agy.rs`・`cli.rs`・各 API プロバイダのエンベロープ抽出堅牢化と `INVALID_TOOL_ENVELOPE_MARKER` 導入。
-3. **Phase 3**: `crates/hap-ai/src/lib.rs`（`run_ai_agent` / Stage 2 / Stage 3）・`reviewer.rs` への生 JSON 漏洩ガード＋有界リトライ導入。
+3. **Phase 3**: `crates/hap-ai/src/lib.rs`（`run_ai_agent` / Stage 2 / Stage 3）への生 JSON 漏洩ガード＋有界リトライ導入。
 4. **Phase 4**: `crates/hap-app-api`・`crates/hap-tauri`・`frontend/` へのサニタイズ済み診断レポート出力機能（保存＋コピー）追加。
-5. **Phase 5**: Rust・Frontend テスト追加および決定論的検証（`cargo test` / `cargo clippy` / `vitest` / `tsc`）。
+5. **Phase 5**: Rust・Frontend テスト追加および決定論的検証（`cargo test` / `cargo clippy` / `cargo fmt` / `vitest` / `tsc` / `eslint` / `vite build` / GitHub Actions CI 全通過）。
+
+---
+
+## 6. 実装後の実機デバッグ知見と次フェーズ（008）への引き継ぎ
+
+- **デバッグ用ファイル運用**: ローカル再現データ（`.hap-savefile`・診断レポート JSON 等）を誤コミットしないよう、リポジトリルートに `bug-report/` を `.gitignore` 除外ディレクトリとして設ける運用を採用した。
+- **実機セーブファイル（`bug-report/Untitled Project.hap-savefile`）から判明した次課題**:
+  - ヒアリング 6 問の質問カード生成および Stage 1（面積バジェット）・Stage 2（ゾーニング）は 0 エラーで通過した。
+  - 一方、Stage 3（Blueprint コンパイル）では、1 回目（111 秒）でほぼ完成した 2 階建て間取りが生成されていたにもかかわらず、ソフト品質ルール `[PLAN-002]`（2F 廊下比率 `22.8% > 20%`、わずか 2 マス超過）がハード `Error` 扱いだったため全棄却され、2 回目の再生成で階段（`STAIR-002` / `STRUCT-003`）を破損、3 回目で元に戻り、計 202 秒待機した挙句に白紙（`rev=0`）のまま `Escalated` 終了する問題が確認された。
+- **次フェーズへの引き継ぎ**:
+  - 「ハード制約とソフト品質の分離・最良ドラフト救済」「一発再生成から局所修正への転換（`DraftToolEngine`）」「MCP サーバー（`hap-mcp`）経由のネイティブツール設計」は、次期設計 `design-document/008_plan-mcp-and-draft-tool-engine/`（設計ブランチ `plan/mcp-and-draft-tool-engine`）にて策定する。
