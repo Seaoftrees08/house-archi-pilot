@@ -18,47 +18,46 @@
 
 ---
 
-## 2. 実行ワークフロー（Graph + Human-in-the-Loop）
+## 2. 実行ワークフロー（Draft Tool Engine + Human-in-the-Loop）
 
-間取り変更などの書き込みを伴うAI処理は、用途に応じた **2 系統の決定論的パイプライン** を通して実行する。
+間取り変更などの書き込みを伴うAI処理は、**Rust Core 内の隔離された下書き作業台（`DraftToolEngine`）** を介したフラットなツールループとして実行する。詳細仕様は [008: Draft Tool Engine ＆ MCP サーバー設計](./008_plan-mcp-and-draft-tool-engine/01-draft-tool-engine-and-mcp-architecture.md) を参照。
 
-### 2.1 新規間取り生成・階丸ごと再設計（3 ステージ ＋ 非対称 Blueprint コンパイラ）
+### 2.1 統合ツールループ（新規間取り生成・階再設計・局所修正・部分改修）
 ```text
 ユーザー指示（自然言語）
   │
   ▼
-[Rust] 入力検証 & コンテキスト構築（敷地条件・接道/主採光自動算出・現在モデル・ロック一覧・DesignBrief）
+[Rust] 入力検証 & コンテキスト構築（敷地条件・接道/主採光・現在モデル・ロック一覧・DesignBrief）
   │
-  ▼ Stage 1: 面積・ボリューム計算（Read-Only）
-[LLM → Rust] calculate_area_budget（総二階/部分二階・各階外形マス数・部屋別配分を厳密計算）
+  ▼ 隔離された下書き作業台（DraftWorkspace）上でツールを自律反復（推奨順案内・必須順序強制なし）
+  ├─ Read / 計画: get_project_context / calculate_area_budget / plan_architectural_zoning / inspect_draft
+  ├─ 初期構築: apply_draft_blueprint（グリッド Blueprint → 決定論コンパイル＋検証＋ASCII グリッド返却）
+  ├─ 局所修正（二層）:
+  │   ├─ 新規/階再設計下書き: reassign_draft_cells / resize_draft_room / adjust_draft_opening / adjust_draft_stair
+  │   └─ 既存図面の小改修: apply_draft_patch（mm 単位 PatchOp＋非退行検証）
+  ├─ 検証分離（hap-validator）:
+  │   ├─ Hard Error（幾何・構造・ロック・孤立部屋・極端廊下肥大等）→ 確定拒否、局所修正を継続
+  │   └─ Soft Warning（軽微廊下比率超過・バランス等）→ 1〜2 手の有界改善を試み、残存しても最良ドラフト（best_valid_draft）として保持
+  ├─ 有界打ち切り: max_tool_steps（既定 10、設定範囲 3..=20）到達、または同一 Hard Error 2 回連続で即終了
+  │   ├─ best_valid_draft（Hard Error 0）あり ──► 警告一覧付きで WAITING_FOR_APPROVAL へ提示（白紙終了を防止）
+  │   └─ 有効ドラフトなし ────────────────────► 診断理由付きで人間へエスカレーション
   │
-  ▼ Stage 2: 骨格コア & ゾーニング宣言（単一案フラット ZoningPlan）
-[LLM → Rust] plan_architectural_zoning（接道・階段コア・水回り分離・ボリューム整合を Rust 検証 / 最大2回修正）
-  │
-  ▼ Stage 3: 非対称 Blueprint コンパイラ（rects + stairs + doors/windows トポロジー）
-[LLM → Rust] compile_floorplan_blueprint
-  │   ├─ Rust が CCW ポリゴン・外壁/間仕切り壁・耐力壁・階段+2F吹抜・ドア隅寄せ・窓・UUID を決定論生成
-  │   └─ hap-validator (ValidationProfile::BlueprintFull / Fail-Closed) で幾何・構造・法規・WALL-*・PLAN-* 全検査
-  │
-  ├─ 違反あり & 反復回数 < 2 ──► [Rust] 座標・実測値・ラスタライズ ASCII グリッド付き診断を返却して再生成（同一エラー2回連続で即打ち切り）
-  ├─ 違反あり & 反復回数 >= 2 ─► [Rust] ループ打ち切り → 人間へ診断理由付きでエスカレーション
-  │
-  ▼（全検査パス）
-[App State] WAITING_FOR_APPROVAL（UIで変更差分をプレビュー表示し、アプリ層で停止）
-  │   └─ （任意・Phase 1.5b）プレビューから別 AI プロファイルへ Read-Only 客観レビュー依頼（手動トリガー既定／設定で自動1〜2ラウンド可、退行時は最良版維持）
+  ▼（submit_draft_for_approval または最良ドラフト救済）
+[App State] WAITING_FOR_APPROVAL（UI で変更差分＋品質警告をプレビュー表示し、アプリ層で停止）
+  │   └─ （任意・Phase 1.5b）プレビューから別 AI プロファイルへ Read-Only 客観レビュー依頼
   ▼（人間が承認操作）
 [Rust] 冪等性キー確認 → 単一データモデルへアトミック適用 → 変更履歴・トレース・アクティビティ記録
 ```
 
-### 2.2 既存図面の部分修正（`propose_layout_patch` ＋ 非退行検証）
-- 窓追加・壁移動・部屋名変更・グリッド外手動編集を含む図面の小改修は `propose_layout_patch` を用いる。
+### 2.2 既存図面の部分修正（`apply_draft_patch` / `propose_layout_patch` ＋ 非退行検証）
+- 窓追加・壁移動・部屋名変更・グリッド外手動編集を含む図面の小改修は `apply_draft_patch`（mm 単位 `PatchOp`）を用いる。
 - `hap-validator` は `ValidationProfile::IncrementalPatch` で実行し、幾何・構造・ロック違反は常時 `Error`、`PLAN-*` は **既存違反を悪化させない（非退行）** のみ `Error`（編集前から残存していた未完成違反は `Warning`）として扱う。
 
 ### 設計上の必須制約
 - **プロンプト待ち禁止**: 「ユーザーの承認を待ってから反映せよ」をプロンプトだけで制御せず、アプリケーション状態（`WAITING_FOR_APPROVAL`）として強制停止させる。
-- **有界自動修正ループ**: 各ステージの整合性エラー自動修正は最大 **2回**（初回＋リトライ2回＝計3試行、同一エラー2回連続で即打ち切り）に制限し、無限ループによるAPI課金爆発を防ぐ。
-- **直接上書き禁止**: AIは常に「差分パッチ（または Blueprint から決定論コンパイルされた差分パッチ）」および「`DesignBrief` 更新提案」のみを生成し、人間の承認なしに確定モデルを更新しない。
-- **Fail-Closed の徹底**: 品質検査（`WALL-*` / `PLAN-*`）は `hap-ai` 内のアドホック処理に分散させず、`hap-validator`（Core 正本）へ一元化して未解消のまま素通りさせない。
+- **有界ループと暴走防止**: 1 ターンのツール実行回数は `max_tool_steps`（既定 `10`・設定可能範囲 `3..=20`）で上限管理し、同一 Hard Error が **2 回連続** で解消しない場合は即打ち切る。
+- **直接上書き禁止**: BYOK HTTP 経由・アプリ内蔵 MCP（Mode 1）・外部 MCP クライアント（Mode 2）のいずれにおいても、AI は隔離された下書き・差分提案のみを生成し、人間の承認なしに確定モデルや元 `.hap-savefile` を更新しない。
+- **Hard / Soft 分離と Fail-Closed の両立**: 幾何・構造・ロック・孤立部屋等の致命制約は `hap-validator`（Core 正本）で Fail-Closed（`Error`）を徹底しつつ、設計トレードオフ領域のソフト品質（軽微な廊下比率超過等）は `Warning`＋スコア減点として人間判断へ委ねる。
 
 ---
 
@@ -68,17 +67,20 @@
 万能ツール（例：`edit_building(action, options)`）は誤用とテスト困難を招くため避け、責務を細分化する。
 
 - **Read系（副作用なし）**:
-  - `get_site_constraints()` : 敷地形状・方位・建ぺい率/容積率・法規制条件・Rust 算出の接道/主採光面の取得
-  - `get_floorplan_summary(floor)` : 指定階の間取り・部屋・建具サマリおよびラスタライズ ASCII グリッド・面積比率の取得
-  - `get_locked_elements()` : AI変更禁止（ロック）対象のID・範囲一覧の取得
-  - `calculate_area_budget(...)` : 敷地法規・既存 `ModuleGrid`・設備最小形状を踏まえた 1F/2F 外形マス数と部屋別面積バジェットの決定論的計算
+  - `get_project_context()` : 敷地・方位・法規制・既存間取り・ロック一覧・`DesignBrief`・動線方針を一括取得（LLM / MCP へ公開する統合 Read ツール。既存の `get_site_constraints` / `get_floorplan_summary` / `get_locked_elements` は Rust Core 内部ヘルパー関数として維持する）
+  - `calculate_area_budget(...)` : 敷地法規・既存 `ModuleGrid`・設備最小形状を踏まえた各階外形マス数と部屋別面積バジェットの決定論的計算
+  - `inspect_draft(floor?)` : 下書き作業台の ASCII グリッド・各室畳数・廊下/収納率・Hard/Soft 診断・品質スコアの取得
   - `review_floorplan(...)` : （Phase 1.5b）Rust 検証通過済み図面に対する別 AI プロファイルの Read-Only 客観レビュー構造化出力
-- **Write提案系（プレビュー生成のみ・直接確定しない）**:
-  - `plan_architectural_zoning(...)` : 骨格コア（玄関・階段・水回り・ハブ接続）と各階ボリュームの単一案宣言＋Rust 決定論検査
-  - `compile_floorplan_blueprint(...)` : 非対称 Blueprint（矩形列＋階段＋ドア/窓トポロジー）から `Vec<PatchOp>` への決定論コンパイル＆Fail-Closed 検証
-  - `propose_layout_patch(patches, idempotency_key, rationale)` : 既存図面の部分修正向け構造化差分パッチの提案
+- **Draft 操作系（隔離された下書きのみ編集・確定モデル不変）**:
+  - `plan_architectural_zoning(...)` : 骨格コア・各階ボリュームのゾーニング検証
+  - `apply_draft_blueprint(...)` : グリッド Blueprint の初期構築・決定論コンパイル＆検証
+  - `reassign_draft_cells(...)` / `resize_draft_room(...)` / `adjust_draft_opening(...)` / `adjust_draft_stair(...)` : 下書きグリッド上の局所修正（全文再生成の回避）
+  - `apply_draft_patch(...)` : 既存図面の小改修向け mm 単位差分パッチの下書き適用＆非退行検証（グリッド系とは下書きセッション内で排他）
+  - `reset_draft()` : 下書きモード切替・Mode 2 常駐プロセスでの次ターン初期化
+- **Write 提案・対話系（プレビュー提出またはヒアリングでターン終了・直接確定しない）**:
+  - `submit_draft_for_approval(rationale, use_best_valid_draft?)` : 既定では現在の下書きが Hard Error 0 件の場合のみ受理し、Rust Core 側で `idempotency_key` を自動採番して `WAITING_FOR_APPROVAL`（差分プレビュー＋警告一覧）として提出
   - `ask_user_questions(...)` : クリック選択式ヒアリング質問カードの提示
-  - `propose_design_brief(...)` : （Phase 1.5b）設計思想 7 軸の優先順位・必須条件の更新提案（人間承認経由で反映）
+  - `propose_design_brief(...)` / `propose_circulation_preferences(...)` : 設計思想 7 軸・動線方針の承認制更新提案
 
 ### 厳格なスキーマと拒否ルール
 - LLMの出力・ツール引数は `additionalProperties: false` 相当の厳格な JSON Schema（Rust `serde` 型）でデシリアライズし、未知フィールド・未知アクションは即拒否する。
@@ -106,8 +108,9 @@
 
 ## 5. BYOK（Bring Your Own Key）とセキュリティ境界
 
-- **プロバイダ抽象化**: OpenAI / Anthropic Claude / Google Gemini / OpenRouter / ローカルLLM / CLI連携 等は、すべて **Rust Core 内の共通LLMクライアントトレイト** で抽象化し、UIやドメインロジックにプロバイダ固有処理を持たせない。
-- **秘密情報の隔離**: APIキー・認証トークンはOSの安全な資格情報ストア（またはユーザー設定暗号化領域）で管理し、LLMのプロンプト・コンテキスト・監査ログには絶対に出力しない。
+- **プロバイダ抽象化と MCP 統合**: OpenAI / Anthropic Claude / Google Gemini / OpenRouter / ローカルLLM / CLI連携（`agy` / `claude` / `codex` 等）はすべて **Rust Core 内の共通 `DraftToolEngine` および LLM クライアントトレイト** に集約する。対応 CLI には独立ローカル stdio MCP サーバー（`hap-mcp`）をセッション限定の一時設定で動的接続し（Mode 1）、非対応 CLI はテキストエンベロープへフォールバックする。
+- **外部 MCP クライアント連携の境界（Mode 2）**: 設定画面の「外部 MCP 連携を受け入れる」トグルによる**明示オプトイン（既定 OFF）**とし、ON 時のみ Loopback HTTP（`127.0.0.1:<ephemeral_port>`）＋起動毎ランダム Bearer トークン＋`Host`/`Origin`/サイズ制限防御＋PID 付き discovery ファイルで接続する。GUI 側（`hap-app-api`）は外部の検証結果を信頼せず必ず自ら `dry_run`・ロック保護・`hap-validator` 再検証と `base_revision`/既存未承認提案の `409 Conflict` 制御を実行したうえで `WAITING_FOR_APPROVAL` へ登録する。GUI 未起動時は元 `.hap-savefile` を直接上書きせず別名提案／ドラフトファイル出力へフォールバックする。
+- **秘密情報の隔離**: APIキー・認証トークンはOSの安全な資格情報ストア（またはユーザー設定暗号化領域）で管理し、LLMのプロンプト・コンテキスト・監査ログ・`hap-mcp` 一時ファイルには絶対に出力しない。
 - **外部公開APIとの整合**: 利用者が使用する各AIサービスの利用規約に準拠し、ローカル完結モデル利用時は外部送信を行わないことを保証する。
 
 ---
@@ -142,5 +145,6 @@
    - `1.5a-1`: `hap-validator` 正本化（`ValidationProfile`・`WALL-*`/`PLAN-*`/`STRUCT` 強化）＋ 3 ステージ非対称 Blueprint コンパイラ ＋ 2 層定量 Evals。
    - `1.5a-2`: 構造化 `AiActivityItem` と VS Code 準拠の折りたたみアクティビティ UI（非ストリーミング先行・永続化ガード）＋ 旧 `plan_layout_steps` 完全整理。
    - `1.5b`: 設計思想 7 軸の左サイドバー `DesignBrief` UI（ワンショットプリセット・承認制更新）＋ 手動トリガー既定の別 AI レビュー機能。
+   - `1.5c（008）`: 検証の Hard/Soft 分離＋最良ドラフト救済、Rust Core 共通 `DraftToolEngine`（局所修正ツール群＋フラットツールループ）、および独立ローカル MCP サーバー `hap-mcp`（Mode 1 内蔵 CLI 動的接続 ＋ Mode 2 オプトイン外部 MCP 連携）。
 4. **Phase 3（Milestone 2 連携）**: 3D ビューワー用データ同期（`live-scene.json`）・立面/断面図・仕上表・数量表との AI 連携整合。
 5. **Phase 4（Milestone 3 以降）**: 施主の好みのセマンティック記憶＋性能計算（構造・省エネ・換気）向け Evals スイート拡充。
