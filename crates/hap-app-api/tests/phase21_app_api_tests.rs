@@ -90,6 +90,7 @@ async fn t21_03_propose_design_brief_requires_approval_and_supports_undo() {
                 arguments_json: brief_args.to_string(),
             }],
             thinking_summary: None,
+            citations: Vec::new(),
         })],
     ));
 
@@ -302,6 +303,7 @@ async fn t21_review_preconditions_cancel_and_replace() {
                 arguments_json: patch_args.to_string(),
             }],
             thinking_summary: None,
+            citations: Vec::new(),
         })],
     ));
     let (prep, _) = ctrl
@@ -409,6 +411,7 @@ async fn t21_review_preconditions_cancel_and_replace() {
                 .to_string(),
             }],
             thinking_summary: None,
+            citations: Vec::new(),
         })],
     ));
     let designer_fix = Arc::new(MockLlmProvider::new(
@@ -442,6 +445,7 @@ async fn t21_review_preconditions_cancel_and_replace() {
                 .to_string(),
             }],
             thinking_summary: None,
+            citations: Vec::new(),
         })],
     ));
     let (rev_prep2, _) = ctrl
@@ -509,6 +513,7 @@ async fn t21_review_preconditions_cancel_and_replace() {
                         .to_string(),
                     }],
                     thinking_summary: None,
+                    citations: Vec::new(),
                 })],
             )),
             "d".to_string(),
@@ -697,6 +702,7 @@ async fn t_aiui_02_review_override_without_default_reviewer_and_diff_summary_and
                 .to_string(),
             }],
             thinking_summary: None,
+            citations: Vec::new(),
         })],
     ));
     let (prepared, _) = ctrl_geom
@@ -839,6 +845,7 @@ async fn t_diff_summary_pairs_blueprint_recompiled_room_by_name_and_kind() {
                 .to_string(),
             }],
             thinking_summary: None,
+            citations: Vec::new(),
         })],
     ));
     let (prepared, _) = ctrl

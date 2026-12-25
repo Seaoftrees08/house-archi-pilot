@@ -1087,7 +1087,7 @@ impl WebResearchBackend for HttpWebResearchBackend {
                 && content_markdown.chars().count() < 80
                 && raw_text.to_ascii_lowercase().contains("<script")
                 && self.resolve_tavily_key().is_some()
-                && !allow_mock_origin
+                && (!allow_mock_origin || self.tavily_base_url != DEFAULT_TAVILY_BASE_URL)
                 && let Ok(extracted) = self.fetch_via_tavily_extract(current_url.as_str()).await
                 && !extracted.content_markdown.is_empty()
             {

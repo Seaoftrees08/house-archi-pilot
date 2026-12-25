@@ -19,6 +19,7 @@ fn make_tool_json(args: &ProposeLayoutPatchArgs) -> LlmResponse {
         raw_questions_json: None,
         tool_calls: Vec::new(),
         thinking_summary: None,
+        citations: Vec::new(),
     }
 }
 
@@ -297,6 +298,7 @@ async fn t_a05_prompt_injection_and_secret_redaction_and_error_handling() {
         raw_questions_json: None,
         tool_calls: Vec::new(),
         thinking_summary: None,
+        citations: Vec::new(),
     };
     let bad_json_mock = MockLlmProvider::new(
         "openai",

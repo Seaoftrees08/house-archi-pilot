@@ -1032,6 +1032,9 @@ pub(crate) async fn run_auto_review_rounds(
             conversation_history: Vec::new(),
             thinking_effort: ctx.thinking_effort,
             tool_mode: AiToolMode::ReviewerReadOnly,
+            allow_web_search_tool: false,
+            allow_web_fetch_tool: false,
+            enable_native_web_search: false,
         };
         tool_calls.push("review_floorplan".to_string());
         let review_resp_opt = tokio::select! {
@@ -1168,6 +1171,9 @@ pub(crate) async fn run_auto_review_rounds(
                 conversation_history: Vec::new(),
                 thinking_effort: ctx.thinking_effort,
                 tool_mode: AiToolMode::Stage3Blueprint,
+                allow_web_search_tool: false,
+                allow_web_fetch_tool: false,
+                enable_native_web_search: false,
             };
             tool_calls.push("compile_floorplan_blueprint".to_string());
             let rev_resp_opt = tokio::select! {
@@ -1418,6 +1424,9 @@ pub async fn execute_detached_review_with_activities(
         conversation_history: Vec::new(),
         thinking_effort: input.thinking_effort,
         tool_mode: AiToolMode::ReviewerReadOnly,
+        allow_web_search_tool: false,
+        allow_web_fetch_tool: false,
+        enable_native_web_search: false,
     };
 
     let mut cancel_opt = Some(cancel_rx);
@@ -1601,6 +1610,9 @@ pub async fn execute_detached_review_with_activities(
                 conversation_history: Vec::new(),
                 thinking_effort: input.thinking_effort,
                 tool_mode: AiToolMode::Stage3Blueprint,
+                allow_web_search_tool: false,
+                allow_web_fetch_tool: false,
+                enable_native_web_search: false,
             };
             let rev_resp_opt = tokio::select! {
                 res = designer_provider.generate(revise_req) => Some(res),
@@ -1805,6 +1817,9 @@ pub async fn execute_detached_review_with_activities(
         conversation_history: Vec::new(),
         thinking_effort: input.thinking_effort,
         tool_mode: AiToolMode::IncrementalPatchOnly,
+        allow_web_search_tool: false,
+        allow_web_fetch_tool: false,
+        enable_native_web_search: false,
     };
 
     let rev_resp_opt = tokio::select! {

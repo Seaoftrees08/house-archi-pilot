@@ -5,12 +5,13 @@ use serde_json::{Value, json};
 
 use crate::providers::{
     build_http_client, format_user_payload, map_http_status_error, map_reqwest_error,
-    normalize_turns_with_user, resolve_api_key, tool_definitions_for_mode,
+    normalize_turns_with_user, resolve_api_key, tool_definitions_for_request,
 };
 use crate::{
-    AiProviderError, CredentialStore, LlmProvider, LlmRequest, LlmResponse, LlmToolCall, SecretRef,
-    ThinkingEffort, TokenUsage, sanitize_secrets,
+    AiProviderError, AiToolMode, CredentialStore, LlmProvider, LlmRequest, LlmResponse,
+    LlmToolCall, SecretRef, ThinkingEffort, TokenUsage, sanitize_secrets,
 };
+use hap_model::{WebCitation, clamp_web_citations};
 
 pub const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com";
 
@@ -98,6 +99,10 @@ impl LlmProvider for GeminiProvider {
         &self.provider_id
     }
 
+    fn supports_native_web_search(&self) -> bool {
+        true
+    }
+
     async fn generate(&self, request: LlmRequest) -> Result<LlmResponse, AiProviderError> {
         validate_gemini_model_name(&request.model_name)?;
         let mut secrets = self.credentials.all_secret_values();
@@ -129,16 +134,22 @@ impl LlmProvider for GeminiProvider {
 
         let thinking_config =
             build_gemini_thinking_config(&request.model_name, request.thinking_effort);
-        let fn_decls: Vec<Value> = tool_definitions_for_mode(request.tool_mode)
-            .into_iter()
-            .map(|t| {
-                json!({
-                    "name": t.name,
-                    "description": t.description,
-                    "parameters": t.parameters
+        let use_native_search =
+            request.tool_mode == AiToolMode::WebSearchOnly && request.enable_native_web_search;
+        let fn_decls: Vec<Value> = if use_native_search {
+            Vec::new()
+        } else {
+            tool_definitions_for_request(&request)
+                .into_iter()
+                .map(|t| {
+                    json!({
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters": t.parameters
+                    })
                 })
-            })
-            .collect();
+                .collect()
+        };
         let mut payload = json!({
             "systemInstruction": {
                 "parts": [
@@ -148,18 +159,24 @@ impl LlmProvider for GeminiProvider {
             "contents": contents,
             "generationConfig": {
                 "thinkingConfig": thinking_config
-            },
-            "tools": [
-                {
-                    "functionDeclarations": fn_decls
-                }
-            ],
-            "toolConfig": {
-                "functionCallingConfig": {
-                    "mode": "AUTO"
-                }
             }
         });
+        if use_native_search {
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("tools".to_string(), json!([{ "google_search": {} }]));
+            }
+        } else if !fn_decls.is_empty()
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.insert(
+                "tools".to_string(),
+                json!([{ "functionDeclarations": fn_decls }]),
+            );
+            obj.insert(
+                "toolConfig".to_string(),
+                json!({ "functionCallingConfig": { "mode": "AUTO" } }),
+            );
+        }
 
         let resp = self
             .client
@@ -304,6 +321,27 @@ impl LlmProvider for GeminiProvider {
             ));
         };
 
+        let mut citations = Vec::new();
+        if let Some(chunks) = parsed
+            .pointer("/candidates/0/groundingMetadata/groundingChunks")
+            .and_then(Value::as_array)
+        {
+            for ch in chunks {
+                if let Some(uri) = ch.pointer("/web/uri").and_then(Value::as_str) {
+                    let title = ch
+                        .pointer("/web/title")
+                        .and_then(Value::as_str)
+                        .unwrap_or(uri);
+                    citations.push(WebCitation {
+                        title: sanitize_secrets(title, &secrets),
+                        url: sanitize_secrets(uri, &secrets),
+                        snippet: None,
+                    });
+                }
+            }
+            clamp_web_citations(&mut citations);
+        }
+
         let input_tokens = parsed
             .pointer("/usageMetadata/promptTokenCount")
             .and_then(Value::as_u64)
@@ -323,6 +361,7 @@ impl LlmProvider for GeminiProvider {
             raw_questions_json,
             tool_calls,
             thinking_summary,
+            citations,
         })
     }
 }

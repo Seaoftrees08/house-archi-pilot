@@ -714,6 +714,36 @@ pub fn review_floorplan_parameters_schema() -> Value {
     })
 }
 
+pub fn web_search_parameters_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["query"],
+        "properties": {
+            "query": {
+                "type": "string",
+                "description": "Search query for current housing trends, subsidies, manufacturer specs, or appliance/furniture dimensions."
+            },
+            "max_results": {
+                "type": "integer",
+                "description": "Maximum number of results to return (1..=8, default 5)."
+            }
+        }
+    })
+}
+
+pub fn web_fetch_parameters_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["url"],
+        "properties": {
+            "url": {
+                "type": "string",
+                "description": "Target https:// URL to fetch and extract as Markdown (public hosts only)."
+            }
+        }
+    })
+}
+
 /// プロバイダ横断のツール定義。
 #[derive(Debug, Clone)]
 pub struct ToolDefinition {
@@ -767,7 +797,30 @@ pub fn tool_definitions_for_mode(mode: AiToolMode) -> Vec<ToolDefinition> {
             description: "Return a read-only structured architectural review report.",
             parameters: review_floorplan_parameters_schema(),
         }],
+        AiToolMode::WebSearchOnly => Vec::new(),
     }
+}
+
+/// `LlmRequest` のツールモードおよびオプトイン Web ツールフラグに応じて許可されたツール定義を返す。
+pub fn tool_definitions_for_request(request: &LlmRequest) -> Vec<ToolDefinition> {
+    let mut defs = tool_definitions_for_mode(request.tool_mode);
+    if request.tool_mode == AiToolMode::DesignRouter {
+        if request.allow_web_search_tool {
+            defs.push(ToolDefinition {
+                name: "web_search",
+                description: "Search the public web for up-to-date architectural trends, subsidies, manufacturer specifications, or appliance/furniture dimensions (read-only).",
+                parameters: web_search_parameters_schema(),
+            });
+        }
+        if request.allow_web_fetch_tool {
+            defs.push(ToolDefinition {
+                name: "web_fetch",
+                description: "Fetch an https:// public web page and extract its main content/tables as Markdown (read-only, untrusted data).",
+                parameters: web_fetch_parameters_schema(),
+            });
+        }
+    }
+    defs
 }
 
 /// テキスト JSON エンベロープ（`agy` / `cli` 用）を `LlmResponse` へ正規化する共通パーサ。
@@ -792,6 +845,7 @@ pub fn parse_text_envelope_to_response(
                     raw_questions_json: None,
                     tool_calls: Vec::new(),
                     thinking_summary: None,
+                    citations: Vec::new(),
                 };
             }
             let args_str = parsed
@@ -814,6 +868,7 @@ pub fn parse_text_envelope_to_response(
                 raw_questions_json: (tool_name == "ask_user_questions").then_some(args_str),
                 tool_calls: vec![call],
                 thinking_summary: None,
+                citations: Vec::new(),
             };
         }
         if parsed.get("patches").is_some() {
@@ -827,6 +882,7 @@ pub fn parse_text_envelope_to_response(
                     arguments_json: clean.to_string(),
                 }],
                 thinking_summary: None,
+                citations: Vec::new(),
             };
         }
         if parsed.get("questions").is_some() {
@@ -840,6 +896,7 @@ pub fn parse_text_envelope_to_response(
                     arguments_json: clean.to_string(),
                 }],
                 thinking_summary: None,
+                citations: Vec::new(),
             };
         }
     }
@@ -851,6 +908,7 @@ pub fn parse_text_envelope_to_response(
         raw_questions_json: None,
         tool_calls: Vec::new(),
         thinking_summary: None,
+        citations: Vec::new(),
     }
 }
 

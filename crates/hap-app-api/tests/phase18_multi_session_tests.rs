@@ -71,6 +71,7 @@ impl LlmProvider for DelayedMockProvider {
                 raw_questions_json: None,
                 tool_calls: Vec::new(),
                 thinking_summary: None,
+                citations: Vec::new(),
             })
         })
     }
@@ -333,6 +334,7 @@ fn t_20_persists_activities_and_applies_final_defense_clamp() {
         assistant_message: Some("完了しました。".to_string()),
         questions: vec![],
         activities,
+        citations: vec![],
     };
     ctrl.finish_ai_prompt(outcome).unwrap();
 

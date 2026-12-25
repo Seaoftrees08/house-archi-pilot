@@ -10,7 +10,7 @@ use tokio::process::Command;
 
 use crate::providers::cli::MAX_CLI_OUTPUT_BYTES;
 use crate::providers::{
-    format_user_payload, parse_text_envelope_to_response, tool_definitions_for_mode,
+    format_user_payload, parse_text_envelope_to_response, tool_definitions_for_request,
 };
 use crate::settings::validate_cli_command;
 use crate::{
@@ -75,7 +75,7 @@ fn build_agy_prompt(request: &LlmRequest) -> String {
             history_block.push_str(&format!("{}: {}\n", turn.role, turn.content));
         }
     }
-    let tool_names: Vec<String> = tool_definitions_for_mode(request.tool_mode)
+    let tool_names: Vec<String> = tool_definitions_for_request(request)
         .into_iter()
         .map(|t| {
             format!(

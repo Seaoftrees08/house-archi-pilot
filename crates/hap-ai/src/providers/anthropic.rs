@@ -5,12 +5,13 @@ use serde_json::{Value, json};
 
 use crate::providers::{
     build_http_client, format_user_payload, map_http_status_error, map_reqwest_error,
-    normalize_turns_with_user, resolve_api_key, tool_definitions_for_mode,
+    normalize_turns_with_user, resolve_api_key, tool_definitions_for_request,
 };
 use crate::{
-    AiProviderError, CredentialStore, LlmProvider, LlmRequest, LlmResponse, LlmToolCall, SecretRef,
-    ThinkingEffort, TokenUsage, sanitize_secrets,
+    AiProviderError, AiToolMode, CredentialStore, LlmProvider, LlmRequest, LlmResponse,
+    LlmToolCall, SecretRef, ThinkingEffort, TokenUsage, sanitize_secrets,
 };
+use hap_model::{WebCitation, clamp_web_citations};
 
 pub const DEFAULT_ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com/v1";
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
@@ -57,6 +58,10 @@ impl LlmProvider for AnthropicProvider {
         &self.provider_id
     }
 
+    fn supports_native_web_search(&self) -> bool {
+        true
+    }
+
     async fn generate(&self, request: LlmRequest) -> Result<LlmResponse, AiProviderError> {
         let mut secrets = self.credentials.all_secret_values();
         let api_key = resolve_api_key(
@@ -86,16 +91,26 @@ impl LlmProvider for AnthropicProvider {
             ThinkingEffort::High => 10240,
             ThinkingEffort::ExtraHigh => 20480,
         };
-        let tools: Vec<Value> = tool_definitions_for_mode(request.tool_mode)
-            .into_iter()
-            .map(|t| {
-                json!({
-                    "name": t.name,
-                    "description": t.description,
-                    "input_schema": t.parameters
+        let use_native_search =
+            request.tool_mode == AiToolMode::WebSearchOnly && request.enable_native_web_search;
+        let tools: Vec<Value> = if use_native_search {
+            vec![json!({
+                "type": "web_search_20250305",
+                "name": "web_search",
+                "max_uses": 3
+            })]
+        } else {
+            tool_definitions_for_request(&request)
+                .into_iter()
+                .map(|t| {
+                    json!({
+                        "name": t.name,
+                        "description": t.description,
+                        "input_schema": t.parameters
+                    })
                 })
-            })
-            .collect();
+                .collect()
+        };
         let mut payload = json!({
             "model": request.model_name,
             "max_tokens": budget_tokens + 4096,
@@ -104,12 +119,16 @@ impl LlmProvider for AnthropicProvider {
                 "budget_tokens": budget_tokens
             },
             "system": request.system_instruction,
-            "messages": messages,
-            "tools": tools,
-            "tool_choice": {
-                "type": "auto"
-            }
+            "messages": messages
         });
+        if !tools.is_empty()
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.insert("tools".to_string(), json!(tools));
+            if !use_native_search {
+                obj.insert("tool_choice".to_string(), json!({ "type": "auto" }));
+            }
+        }
 
         let resp = self
             .client
@@ -166,6 +185,7 @@ impl LlmProvider for AnthropicProvider {
         let mut tool_calls = Vec::new();
         let mut text_parts = Vec::new();
         let mut thinking_parts = Vec::new();
+        let mut citations = Vec::new();
         for block in content {
             match block.get("type").and_then(Value::as_str) {
                 Some("thinking") => {
@@ -191,14 +211,48 @@ impl LlmProvider for AnthropicProvider {
                         }
                     }
                 }
+                Some("web_search_tool_result") => {
+                    if let Some(arr) = block.get("content").and_then(Value::as_array) {
+                        for item in arr {
+                            if let Some(url) = item.get("url").and_then(Value::as_str) {
+                                let title = item
+                                    .get("title")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or(url);
+                                citations.push(WebCitation {
+                                    title: sanitize_secrets(title, &secrets),
+                                    url: sanitize_secrets(url, &secrets),
+                                    snippet: None,
+                                });
+                            }
+                        }
+                    }
+                }
                 Some("text") => {
                     if let Some(txt) = block.get("text").and_then(Value::as_str) {
                         text_parts.push(txt.to_string());
+                    }
+                    if let Some(arr) = block.get("citations").and_then(Value::as_array) {
+                        for c in arr {
+                            if let Some(url) = c.get("url").and_then(Value::as_str) {
+                                let title = c.get("title").and_then(Value::as_str).unwrap_or(url);
+                                let snippet = c
+                                    .get("cited_text")
+                                    .and_then(Value::as_str)
+                                    .map(|s| sanitize_secrets(s, &secrets));
+                                citations.push(WebCitation {
+                                    title: sanitize_secrets(title, &secrets),
+                                    url: sanitize_secrets(url, &secrets),
+                                    snippet,
+                                });
+                            }
+                        }
                     }
                 }
                 _ => {}
             }
         }
+        clamp_web_citations(&mut citations);
         let thinking_summary = if thinking_parts.is_empty() {
             None
         } else {
@@ -241,6 +295,7 @@ impl LlmProvider for AnthropicProvider {
             raw_questions_json,
             tool_calls,
             thinking_summary,
+            citations,
         })
     }
 }

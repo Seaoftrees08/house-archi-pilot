@@ -5,12 +5,13 @@ use serde_json::{Value, json};
 
 use crate::providers::{
     build_http_client, format_user_payload, map_http_status_error, map_reqwest_error,
-    resolve_api_key, tool_definitions_for_mode, validate_local_endpoint,
+    resolve_api_key, tool_definitions_for_request, validate_local_endpoint,
 };
 use crate::{
-    AiProviderError, CredentialStore, LlmProvider, LlmRequest, LlmResponse, LlmToolCall, SecretRef,
-    ThinkingEffort, TokenUsage,
+    AiProviderError, AiToolMode, CredentialStore, LlmProvider, LlmRequest, LlmResponse,
+    LlmToolCall, SecretRef, ThinkingEffort, TokenUsage, sanitize_secrets,
 };
+use hap_model::{WebCitation, clamp_web_citations};
 
 pub const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
 pub const DEFAULT_OPENROUTER_BASE_URL: &str = "https://openrouter.ai/api/v1";
@@ -130,6 +131,10 @@ impl LlmProvider for OpenAiCompatibleProvider {
         self.local
     }
 
+    fn supports_native_web_search(&self) -> bool {
+        !self.local
+    }
+
     async fn generate(&self, request: LlmRequest) -> Result<LlmResponse, AiProviderError> {
         // 2段階検証: 送信直前にもローカル限定を強制
         if self.local {
@@ -170,25 +175,40 @@ impl LlmProvider for OpenAiCompatibleProvider {
             "content": format_user_payload(&request)
         }));
 
-        let tools: Vec<Value> = tool_definitions_for_mode(request.tool_mode)
-            .into_iter()
-            .map(|t| {
-                json!({
-                    "type": "function",
-                    "function": {
-                        "name": t.name,
-                        "description": t.description,
-                        "parameters": t.parameters
-                    }
+        let use_native_search = !self.local
+            && request.tool_mode == AiToolMode::WebSearchOnly
+            && request.enable_native_web_search;
+        let tools: Vec<Value> = if use_native_search {
+            Vec::new()
+        } else {
+            tool_definitions_for_request(&request)
+                .into_iter()
+                .map(|t| {
+                    json!({
+                        "type": "function",
+                        "function": {
+                            "name": t.name,
+                            "description": t.description,
+                            "parameters": t.parameters
+                        }
+                    })
                 })
-            })
-            .collect();
+                .collect()
+        };
         let mut payload = json!({
             "model": request.model_name,
-            "messages": messages,
-            "tools": tools,
-            "tool_choice": "auto"
+            "messages": messages
         });
+        if use_native_search {
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("web_search_options".to_string(), json!({}));
+            }
+        } else if !tools.is_empty()
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.insert("tools".to_string(), json!(tools));
+            obj.insert("tool_choice".to_string(), json!("auto"));
+        }
         if !self.local
             && let Some(obj) = payload.as_object_mut()
         {
@@ -220,10 +240,15 @@ impl LlmProvider for OpenAiCompatibleProvider {
             .map_err(|e| map_reqwest_error(e, &secrets, self.local))?;
 
         if status.as_u16() == 400
-            && body_text.contains("reasoning_effort")
+            && (body_text.contains("reasoning_effort") || body_text.contains("web_search_options"))
             && let Some(obj) = payload.as_object_mut()
         {
-            obj.remove("reasoning_effort");
+            if body_text.contains("reasoning_effort") {
+                obj.remove("reasoning_effort");
+            }
+            if body_text.contains("web_search_options") {
+                obj.remove("web_search_options");
+            }
             let mut retry_builder = self.client.post(&url).json(&payload);
             if let Some(ref key) = api_key {
                 retry_builder = retry_builder.bearer_auth(key);
@@ -292,6 +317,24 @@ impl LlmProvider for OpenAiCompatibleProvider {
             ));
         }
 
+        let mut citations = Vec::new();
+        if let Some(annos) = message.get("annotations").and_then(Value::as_array) {
+            for ann in annos {
+                if let Some(url) = ann.pointer("/url_citation/url").and_then(Value::as_str) {
+                    let title = ann
+                        .pointer("/url_citation/title")
+                        .and_then(Value::as_str)
+                        .unwrap_or(url);
+                    citations.push(WebCitation {
+                        title: sanitize_secrets(title, &secrets),
+                        url: sanitize_secrets(url, &secrets),
+                        snippet: None,
+                    });
+                }
+            }
+            clamp_web_citations(&mut citations);
+        }
+
         let input_tokens = parsed
             .pointer("/usage/prompt_tokens")
             .and_then(Value::as_u64)
@@ -311,6 +354,7 @@ impl LlmProvider for OpenAiCompatibleProvider {
             raw_questions_json,
             tool_calls,
             thinking_summary: None,
+            citations,
         })
     }
 }

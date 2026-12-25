@@ -19,8 +19,8 @@ pub use hap_ai::{
     validate_cli_command, validate_local_endpoint,
 };
 use hap_ai::{
-    AiOrchestrator, execute_detached_ai, execute_detached_ai_with_activities,
-    execute_detached_review_with_activities,
+    AiOrchestrator, HttpWebResearchBackend, WebResearchConfig, execute_detached_ai,
+    execute_detached_ai_with_activities, execute_detached_review_with_activities,
 };
 use hap_engine::{ChangeSource, EngineError, PatchBatch, PatchEngine, PatchOp};
 use hap_estimator::{EstimateSummary, EstimatorError, estimate_project};
@@ -1545,7 +1545,26 @@ impl AppController {
             history,
             thinking_effort,
         );
+        let web_research_cfg = if self.ai_settings.web_search.enabled {
+            let backend = Arc::new(HttpWebResearchBackend::new(
+                self.ai_settings.web_search.clone(),
+                self.credential_store.clone(),
+            ));
+            Some(WebResearchConfig {
+                enabled: true,
+                enable_provider_native_search: self
+                    .ai_settings
+                    .web_search
+                    .enable_provider_native_search
+                    && !provider.is_local(),
+                max_calls_per_turn: self.ai_settings.web_search.max_calls_per_turn,
+                backend,
+            })
+        } else {
+            None
+        };
         input.reviewer = auto_reviewer;
+        input.web_research = web_research_cfg;
         input.designer_profile_id = sess
             .record
             .profile_id
@@ -2212,6 +2231,8 @@ impl AppController {
         };
         let mut activities = outcome.activities.clone();
         hap_model::clamp_ai_activities(&mut activities);
+        let mut citations = outcome.citations.clone();
+        clamp_web_citations(&mut citations);
         sess.record.updated_at = now_timestamp_string();
         if outcome.cancelled {
             sess.record.messages.push(AiChatMessageRecord {
@@ -2238,7 +2259,7 @@ impl AppController {
                 diagnostics: Vec::new(),
                 questions: outcome.questions.clone(),
                 activities,
-                citations: Vec::new(),
+                citations,
                 timestamp: now_timestamp_string(),
             });
             return;
@@ -2254,7 +2275,7 @@ impl AppController {
                     diagnostics: Vec::new(),
                     questions: Vec::new(),
                     activities,
-                    citations: Vec::new(),
+                    citations,
                     timestamp: now_timestamp_string(),
                 });
             }
@@ -2272,7 +2293,7 @@ impl AppController {
                     diagnostics: diagnostics.clone(),
                     questions: Vec::new(),
                     activities,
-                    citations: Vec::new(),
+                    citations,
                     timestamp: now_timestamp_string(),
                 });
             }
