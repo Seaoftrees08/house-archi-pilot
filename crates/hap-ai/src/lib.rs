@@ -1918,7 +1918,9 @@ async fn execute_ai_attempts(
                     }
                 };
             // 過度な厳格化・空項目をクランプして安定化
-            circ_args.lifestyle_goals.retain(|g| !g.id.trim().is_empty() && !g.name.trim().is_empty());
+            circ_args
+                .lifestyle_goals
+                .retain(|g| !g.id.trim().is_empty() && !g.name.trim().is_empty());
             circ_args.lifestyle_goals.truncate(12);
             for g in &mut circ_args.lifestyle_goals {
                 g.max_intermediate_rooms = g.max_intermediate_rooms.min(4);

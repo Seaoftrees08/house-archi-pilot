@@ -1,7 +1,5 @@
 use hap_model::fixtures::sample_two_story_house;
-use hap_model::{
-    CardinalSide, Mm, Point2, StairCornerStyle, StairKind,
-};
+use hap_model::{CardinalSide, Mm, Point2, StairCornerStyle, StairKind};
 use hap_validator::{
     Severity, ValidationConfig, ValidationProfile, compute_site_ratio_summary, validate_document,
 };

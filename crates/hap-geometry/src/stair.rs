@@ -1,6 +1,4 @@
-use hap_model::{
-    CardinalSide, Mm, Point2, Stair, StairCornerStyle, StairKind, StairTurnDirection,
-};
+use hap_model::{CardinalSide, Mm, Point2, Stair, StairCornerStyle, StairKind, StairTurnDirection};
 
 /// 2D 整数線分（mm）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,12 +70,10 @@ pub fn resolve_stair_sides(stair: &Stair) -> (CardinalSide, CardinalSide) {
     let span_x = max_x - min_x;
     let span_y = max_y - min_y;
 
-    let entry = stair.entry_side.unwrap_or_else(|| {
-        if span_x >= span_y {
-            CardinalSide::West
-        } else {
-            CardinalSide::South
-        }
+    let entry = stair.entry_side.unwrap_or(if span_x >= span_y {
+        CardinalSide::West
+    } else {
+        CardinalSide::South
     });
 
     let exit = stair.exit_side.unwrap_or_else(|| match stair.kind {
@@ -216,7 +212,11 @@ impl LocalFrame {
 }
 
 /// 隣接する 2 本の回り段蹴上線（角度 `a0`, `a1`）間の `r = 300mm` 位置での踏面奥行（mm）。
-fn winder_tread_at_300mm(angle_step_rad: f64, corner_style: StairCornerStyle, width_mm: f64) -> i64 {
+fn winder_tread_at_300mm(
+    angle_step_rad: f64,
+    corner_style: StairCornerStyle,
+    width_mm: f64,
+) -> i64 {
     let base_r = 300.0_f64;
     let effective_r = match corner_style {
         StairCornerStyle::Winder3Per90 => base_r + WINDER3_CENTER_OFFSET_MM,
@@ -225,7 +225,8 @@ fn winder_tread_at_300mm(angle_step_rad: f64, corner_style: StairCornerStyle, wi
     let raw = match corner_style {
         StairCornerStyle::Winder3Per90 => {
             // 1坪(910mmモジュール)6段回りの実務納まりで約 162mm（法定150mm安定通過かつ安全注意<170mm）
-            (base_r * angle_step_rad.sin() + WINDER_NOSING_ALLOWANCE_MM * 0.6).min(effective_r * angle_step_rad.sin())
+            (base_r * angle_step_rad.sin() + WINDER_NOSING_ALLOWANCE_MM * 0.6)
+                .min(effective_r * angle_step_rad.sin())
         }
         _ => effective_r * angle_step_rad.sin(),
     };

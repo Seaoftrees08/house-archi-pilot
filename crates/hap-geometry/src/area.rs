@@ -112,7 +112,10 @@ fn edge_touches_interior_room(floor: &Floor, room_id: RoomId, a: Point2, b: Poin
     let n2 = (dy / len, -dx / len);
 
     for n in [n1, n2] {
-        let probe = Point2::new((mx + n.0 * 50.0).round() as i64, (my + n.1 * 50.0).round() as i64);
+        let probe = Point2::new(
+            (mx + n.0 * 50.0).round() as i64,
+            (my + n.1 * 50.0).round() as i64,
+        );
         let hits_interior = floor.rooms.iter().any(|r| {
             r.id != room_id
                 && !r.is_void
@@ -174,12 +177,12 @@ pub fn analyze_balcony_legal(floor: &Floor, room: &hap_model::Room) -> BalconyLe
     let (floor_taxable_m2, building_taxable_m2) = if is_inner_balcony {
         (raw_area_m2, raw_area_m2)
     } else {
-        let floor_ratio = if projection_mm > 2_000 && projection_mm > 0 {
+        let floor_ratio = if projection_mm > 2_000 {
             ((projection_mm - 2_000) as f64 / projection_mm as f64).clamp(0.0, 1.0)
         } else {
             0.0
         };
-        let bldg_ratio = if projection_mm > 1_000 && projection_mm > 0 {
+        let bldg_ratio = if projection_mm > 1_000 {
             ((projection_mm - 1_000) as f64 / projection_mm as f64).clamp(0.0, 1.0)
         } else {
             0.0

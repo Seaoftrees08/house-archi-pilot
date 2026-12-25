@@ -199,7 +199,10 @@ fn t_20_01_v2_activities_roundtrip_and_v1_migration_and_v3_rejection() {
     }
     let loaded_v2 = load_project(&v2_path).expect("v2 savefile must migrate transparently to v3");
     assert_eq!(loaded_v2.document.schema_version, 3);
-    assert_eq!(loaded_v2.document.building.floors[0].stairs[0].entry_side, None);
+    assert_eq!(
+        loaded_v2.document.building.floors[0].stairs[0].entry_side,
+        None
+    );
 
     // 3. 未来 v4 ファイル（manifest=4）は UnsupportedSchemaVersion(4) で拒否
     let mut v4_doc = sample_two_story_house();

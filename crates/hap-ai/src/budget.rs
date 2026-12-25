@@ -464,8 +464,12 @@ pub fn calculate_area_budget(
         });
     }
 
-    let total_estimated_cells: usize = floor_budgets.iter().map(|fb| fb.estimated_total_cells).sum();
-    let (over_budget_warning, adjusted_target_cells) = if let Some(tsubo) = args.target_total_tsubo {
+    let total_estimated_cells: usize = floor_budgets
+        .iter()
+        .map(|fb| fb.estimated_total_cells)
+        .sum();
+    let (over_budget_warning, adjusted_target_cells) = if let Some(tsubo) = args.target_total_tsubo
+    {
         let target_m2 = tsubo * 3.305785;
         let target_cells = (target_m2 / cell_area_m2).round().max(1.0) as usize;
         let diff = (total_estimated_cells as f64 - target_cells as f64).abs();

@@ -1,4 +1,6 @@
-use hap_model::{Floor, Opening, OpeningKind, OpeningSemanticRole, Point2, RoomKind, Wall, WallRole};
+use hap_model::{
+    Floor, Opening, OpeningKind, OpeningSemanticRole, Point2, RoomKind, Wall, WallRole,
+};
 
 use crate::{is_valid_simple_polygon, point_in_polygon_strict};
 
@@ -126,15 +128,17 @@ pub fn opening_exterior_normal_x1000(
     let n2 = (dy / len, -dx / len);
 
     let probe_inside = |n: (f64, f64)| -> bool {
-        let p = Point2::new((mx + n.0 * 100.0).round() as i64, (my + n.1 * 100.0).round() as i64);
+        let p = Point2::new(
+            (mx + n.0 * 100.0).round() as i64,
+            (my + n.1 * 100.0).round() as i64,
+        );
         floor.rooms.iter().any(|r| {
             r.kind != RoomKind::Balcony
                 && is_valid_simple_polygon(&r.polygon)
                 && point_in_polygon_strict(p, &r.polygon)
-        }) || floor
-            .stairs
-            .iter()
-            .any(|s| is_valid_simple_polygon(&s.footprint) && point_in_polygon_strict(p, &s.footprint))
+        }) || floor.stairs.iter().any(|s| {
+            is_valid_simple_polygon(&s.footprint) && point_in_polygon_strict(p, &s.footprint)
+        })
     };
 
     let inside1 = probe_inside(n1);

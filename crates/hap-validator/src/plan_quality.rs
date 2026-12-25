@@ -1851,8 +1851,8 @@ pub fn score_floorplan_quality(
                 }
             }
             "STRUCT-001" => 15,
-            "STRUCT-002" | "STRUCT-003" | "WALL-001" | "WALL-002" | "WALL-003"
-            | "STAIR-001" | "STAIR-002" | "CIRC-001" => 15,
+            "STRUCT-002" | "STRUCT-003" | "WALL-001" | "WALL-002" | "WALL-003" | "STAIR-001"
+            | "STAIR-002" | "CIRC-001" => 15,
             "STAIR-003" | "CIRC-003" | "CIRC-004" if d.severity == Severity::Error => 15,
             "STAIR-003" | "CIRC-002" | "CIRC-003" | "CIRC-004" => 3,
             "LAW-001" | "LAW-002" | "PLAN-006" | "PLAN-007" | "PLAN-008" | "PLAN-009" => 4,
@@ -2168,11 +2168,7 @@ pub fn score_floorplan_quality(
                 hap_model::CirculationGoalPriority::Prefer => 4,
             };
             score -= pts;
-            deduct_axis(
-                &mut axis_scores,
-                DesignPrincipleAxis::DailyCirculation,
-                pts,
-            );
+            deduct_axis(&mut axis_scores, DesignPrincipleAxis::DailyCirculation, pts);
             deductions.push(PlanQualityDeduction {
                 rule_id: "SCORE-LIFESTYLE-CIRC".to_string(),
                 axis: Some(DesignPrincipleAxis::DailyCirculation),

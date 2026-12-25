@@ -145,7 +145,7 @@ fn nearest_exterior_side(floor: &Floor, wall: &Wall, pt: Point2) -> Option<Cardi
         })
     };
     let (ox, oy) = if inside(n1) && !inside(n2) { n2 } else { n1 };
-    let best = [
+    [
         (CardinalSide::North, 0.0, 1.0),
         (CardinalSide::South, 0.0, -1.0),
         (CardinalSide::East, 1.0, 0.0),
@@ -153,8 +153,7 @@ fn nearest_exterior_side(floor: &Floor, wall: &Wall, pt: Point2) -> Option<Cardi
     ]
     .into_iter()
     .max_by(|a, b| (ox * a.1 + oy * a.2).total_cmp(&(ox * b.1 + oy * b.2)))
-    .map(|x| x.0);
-    best
+    .map(|x| x.0)
 }
 
 fn edge_touches_room(room: &Room, start: Point2, end: Point2) -> bool {
@@ -346,8 +345,7 @@ impl BuildingCirculationGraph {
                                     exterior_side: None,
                                 });
                             } else if !blocked_by_wall && best_edge.is_none() {
-                                let mid =
-                                    Point2::new((a0.x.0 + a1.x.0) / 2, (a0.y.0 + a1.y.0) / 2);
+                                let mid = Point2::new((a0.x.0 + a1.x.0) / 2, (a0.y.0 + a1.y.0) / 2);
                                 best_edge = Some(CirculationEdge {
                                     from: CirculationNode::Room(floor.id, ra.id),
                                     to: CirculationNode::Room(floor.id, rb.id),
@@ -469,7 +467,10 @@ impl BuildingCirculationGraph {
         graph
     }
 
-    fn neighbors(&self, node: CirculationNode) -> impl Iterator<Item = (CirculationNode, &CirculationEdge)> {
+    fn neighbors(
+        &self,
+        node: CirculationNode,
+    ) -> impl Iterator<Item = (CirculationNode, &CirculationEdge)> {
         self.adj
             .get(&node)
             .into_iter()
@@ -495,14 +496,12 @@ impl BuildingCirculationGraph {
             .find(|(_, (_, fi, k, _, _))| *fi <= 1 && *k == RoomKind::Entrance)
             .map(|(rid, (fid, _, _, _, _))| CirculationNode::Room(*fid, *rid))
             .or_else(|| {
-                self.adj
-                    .get(&CirculationNode::Exterior)
-                    .and_then(|idxs| {
-                        idxs.iter()
-                            .map(|&i| &self.edges[i])
-                            .find(|e| e.kind == CirculationEdgeKind::ExteriorDoor)
-                            .map(|e| e.to)
-                    })
+                self.adj.get(&CirculationNode::Exterior).and_then(|idxs| {
+                    idxs.iter()
+                        .map(|&i| &self.edges[i])
+                        .find(|e| e.kind == CirculationEdgeKind::ExteriorDoor)
+                        .map(|e| e.to)
+                })
             });
 
         let Some(start) = root else {
@@ -565,7 +564,9 @@ impl BuildingCirculationGraph {
 
         self.room_meta
             .iter()
-            .filter(|(rid, (fid, _, _, _, _))| !visited.contains(&CirculationNode::Room(*fid, **rid)))
+            .filter(|(rid, (fid, _, _, _, _))| {
+                !visited.contains(&CirculationNode::Room(*fid, **rid))
+            })
             .map(|(rid, _)| *rid)
             .collect()
     }
@@ -601,9 +602,9 @@ impl BuildingCirculationGraph {
                     continue;
                 }
                 let next_d = (hops + 1, d_mm + e.distance_mm);
-                let improve = dist
-                    .get(&v)
-                    .is_none_or(|prev| next_d.0 < prev.0 || (next_d.0 == prev.0 && next_d.1 < prev.1));
+                let improve = dist.get(&v).is_none_or(|prev| {
+                    next_d.0 < prev.0 || (next_d.0 == prev.0 && next_d.1 < prev.1)
+                });
                 if improve {
                     dist.insert(v, next_d);
                     q.push_back(v);
@@ -635,7 +636,8 @@ fn evaluate_lifestyle_goal(
     let (starts, targets): (Vec<CirculationNode>, Vec<CirculationNode>) = match goal.template_id {
         CirculationTemplateId::ReturnHandwash => (
             rooms_matching(&|k, _, n| {
-                k == RoomKind::Entrance || name_matches_alias(n, &["玄関", "SCL", "シューズクローク"])
+                k == RoomKind::Entrance
+                    || name_matches_alias(n, &["玄関", "SCL", "シューズクローク"])
             }),
             rooms_matching(&|k, _, n| {
                 k == RoomKind::Washroom || name_matches_alias(n, &["洗面", "手洗", "ランドリー"])
@@ -664,8 +666,7 @@ fn evaluate_lifestyle_goal(
                 }
             }
             let t = rooms_matching(&|k, _, n| {
-                name_matches_alias(n, &["パントリー", "食品庫", "食料庫"])
-                    || k == RoomKind::Kitchen
+                name_matches_alias(n, &["パントリー", "食品庫", "食料庫"]) || k == RoomKind::Kitchen
             });
             (s, t)
         }
@@ -675,7 +676,10 @@ fn evaluate_lifestyle_goal(
             }),
             rooms_matching(&|k, _, n| {
                 k == RoomKind::Balcony
-                    || name_matches_alias(n, &["バルコニー", "サンルーム", "ファミクロ", "室内干し"])
+                    || name_matches_alias(
+                        n,
+                        &["バルコニー", "サンルーム", "ファミクロ", "室内干し"],
+                    )
             }),
         ),
         CirculationTemplateId::GuestSeparation => (
@@ -700,7 +704,8 @@ fn evaluate_lifestyle_goal(
             intermediate_rooms: None,
             max_intermediate_rooms: goal.max_intermediate_rooms,
             distance_mm: None,
-            detail: "該当する起点・終点の部屋が図面に存在しないため評価対象外（非減点）".to_string(),
+            detail: "該当する起点・終点の部屋が図面に存在しないため評価対象外（非減点）"
+                .to_string(),
         };
     }
 
@@ -723,9 +728,15 @@ fn evaluate_lifestyle_goal(
                 max_intermediate_rooms: goal.max_intermediate_rooms,
                 distance_mm: Some(dist_mm),
                 detail: if passed {
-                    format!("経由 {inter} 室（上限 {} 室）・距離 {dist_mm}mm で達成", goal.max_intermediate_rooms)
+                    format!(
+                        "経由 {inter} 室（上限 {} 室）・距離 {dist_mm}mm で達成",
+                        goal.max_intermediate_rooms
+                    )
                 } else {
-                    format!("経由 {inter} 室（上限 {} 室）・距離 {dist_mm}mm で目標超過", goal.max_intermediate_rooms)
+                    format!(
+                        "経由 {inter} 室（上限 {} 室）・距離 {dist_mm}mm で目標超過",
+                        goal.max_intermediate_rooms
+                    )
                 },
             }
         }
@@ -802,7 +813,10 @@ pub fn validate_building_circulation(doc: &ProjectDocument, report: &mut Validat
                     matches!(n, CirculationNode::Room(fid, rid) if fid == floor.id && washrooms.iter().any(|w| w.id == rid))
                 });
                 let direct_to_ldk_or_ent = graph.neighbors(b_node).any(|(n, _)| {
-                    matches!(graph.room_kind(n), Some(RoomKind::Living | RoomKind::Entrance))
+                    matches!(
+                        graph.room_kind(n),
+                        Some(RoomKind::Living | RoomKind::Entrance)
+                    )
                 });
                 if !connected_to_wash || direct_to_ldk_or_ent {
                     report.diagnostics.push(Diagnostic {
@@ -831,8 +845,14 @@ pub fn validate_building_circulation(doc: &ProjectDocument, report: &mut Validat
         let (Some(ka), Some(kb)) = (graph.room_kind(edge.from), graph.room_kind(edge.to)) else {
             continue;
         };
-        let private_a = matches!(ka, RoomKind::Bathroom | RoomKind::Toilet | RoomKind::Bedroom);
-        let private_b = matches!(kb, RoomKind::Bathroom | RoomKind::Toilet | RoomKind::Bedroom);
+        let private_a = matches!(
+            ka,
+            RoomKind::Bathroom | RoomKind::Toilet | RoomKind::Bedroom
+        );
+        let private_b = matches!(
+            kb,
+            RoomKind::Bathroom | RoomKind::Toilet | RoomKind::Bedroom
+        );
         if !private_a && !private_b {
             continue;
         }

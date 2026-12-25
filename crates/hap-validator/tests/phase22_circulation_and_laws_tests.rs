@@ -166,8 +166,16 @@ fn t_st_04_circ_rules_and_preferences() {
     });
 
     let rep = validate_document(&doc2, &bp_cfg());
-    assert!(rep.diagnostics.iter().any(|d| d.rule_id == "CIRC-002" && d.severity == Severity::Warning));
-    assert!(rep.diagnostics.iter().any(|d| d.rule_id == "CIRC-004" && d.severity == Severity::Warning));
+    assert!(
+        rep.diagnostics
+            .iter()
+            .any(|d| d.rule_id == "CIRC-002" && d.severity == Severity::Warning)
+    );
+    assert!(
+        rep.diagnostics
+            .iter()
+            .any(|d| d.rule_id == "CIRC-004" && d.severity == Severity::Warning)
+    );
 
     // 分離許容 + トイレ厳格化
     doc2.circulation_preferences = CirculationPreferences {
@@ -196,7 +204,12 @@ fn t_st_04_circ_rules_and_preferences() {
     };
     let rep_pref = validate_document(&doc2, &bp_cfg());
     assert!(!rep_pref.has_rule("CIRC-002"));
-    assert!(rep_pref.diagnostics.iter().any(|d| d.rule_id == "CIRC-004" && d.severity == Severity::Error));
+    assert!(
+        rep_pref
+            .diagnostics
+            .iter()
+            .any(|d| d.rule_id == "CIRC-004" && d.severity == Severity::Error)
+    );
 
     // バルコニーがないため LaundryFlow は NotApplicable
     let circ = analyze_building_circulation(&doc2);
@@ -276,7 +289,9 @@ fn t_st_04_laws_and_balance_six_rules() {
     assert!(rep.has_rule("PLAN-008"), "expected PLAN-008");
     assert!(rep.has_rule("PLAN-009"), "expected PLAN-009");
 
-    for rule in ["CIRC-001", "LAW-001", "LAW-002", "PLAN-006", "PLAN-007", "PLAN-008", "PLAN-009"] {
+    for rule in [
+        "CIRC-001", "LAW-001", "LAW-002", "PLAN-006", "PLAN-007", "PLAN-008", "PLAN-009",
+    ] {
         assert!(!plain_explanation_for_rule(rule).is_empty());
     }
 }

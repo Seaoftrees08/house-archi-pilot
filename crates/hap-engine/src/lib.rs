@@ -439,8 +439,10 @@ impl PatchEngine {
             let after = analyze_plan_metrics(staged, &full_cfg);
             let before_report = validate_document(&self.document, &full_cfg);
             let mut report = validate_document(staged, &full_cfg);
-            let mut before_rule_counts: std::collections::BTreeMap<(String, Option<FloorId>), usize> =
-                std::collections::BTreeMap::new();
+            let mut before_rule_counts: std::collections::BTreeMap<
+                (String, Option<FloorId>),
+                usize,
+            > = std::collections::BTreeMap::new();
             for d in &before_report.diagnostics {
                 if d.severity == Severity::Error
                     && (d.rule_id.starts_with("STAIR-") || d.rule_id.starts_with("CIRC-"))
@@ -450,8 +452,10 @@ impl PatchEngine {
                         .or_insert(0) += 1;
                 }
             }
-            let mut after_rule_counts: std::collections::BTreeMap<(String, Option<FloorId>), usize> =
-                std::collections::BTreeMap::new();
+            let mut after_rule_counts: std::collections::BTreeMap<
+                (String, Option<FloorId>),
+                usize,
+            > = std::collections::BTreeMap::new();
             for d in &report.diagnostics {
                 if d.severity == Severity::Error
                     && (d.rule_id.starts_with("STAIR-") || d.rule_id.starts_with("CIRC-"))

@@ -674,7 +674,8 @@ fn validate_structure(
                 match stair.kind {
                     StairKind::Straight => {
                         if geom.resolved_exit_side != geom.resolved_entry_side.opposite() {
-                            stair002_issues.push("直階段の降り口は上がり口の対向方位である必要があります");
+                            stair002_issues
+                                .push("直階段の降り口は上がり口の対向方位である必要があります");
                         }
                         if len_along_entry < span_perp {
                             stair002_issues.push("直階段の進行方向長が幅より短くなっています");
@@ -691,7 +692,8 @@ fn validate_structure(
                             .resolved_entry_side
                             .is_perpendicular(geom.resolved_exit_side)
                         {
-                            stair002_issues.push("L字階段の降り口は上がり口と直交方位である必要があります");
+                            stair002_issues
+                                .push("L字階段の降り口は上がり口と直交方位である必要があります");
                         }
                         if !matches!(
                             stair.corner_style,
@@ -704,7 +706,8 @@ fn validate_structure(
                     }
                     StairKind::UShaped => {
                         if geom.resolved_exit_side != geom.resolved_entry_side {
-                            stair002_issues.push("U字階段の降り口は上がり口と同一方位である必要があります");
+                            stair002_issues
+                                .push("U字階段の降り口は上がり口と同一方位である必要があります");
                         }
                         if span_perp < 1_500 {
                             stair002_issues.push("U字階段の幅方向スパンが 2×750mm=1500mm 未満です");

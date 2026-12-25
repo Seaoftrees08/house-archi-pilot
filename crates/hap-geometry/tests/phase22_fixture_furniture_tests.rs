@@ -138,7 +138,10 @@ fn t_st_06_fixture_local_to_world_and_five_kitchen_layouts() {
         elevation: Mm(0),
         preset_id: None,
     };
-    assert_eq!(compute_fixture_polygons(&toilet).secondary_polygons.len(), 1);
+    assert_eq!(
+        compute_fixture_polygons(&toilet).secondary_polygons.len(),
+        1
+    );
 
     // プリセットカタログ検証
     let presets = standard_fixture_presets();
@@ -211,9 +214,25 @@ fn t_st_06_default_fixtures_and_furniture_guides() {
 
     // 家具ガイド算出
     let guides = compute_floor_furniture_guides(&floor);
-    assert!(guides.iter().any(|g| g.kind == FurnitureGuideKind::DiningSet));
+    assert!(
+        guides
+            .iter()
+            .any(|g| g.kind == FurnitureGuideKind::DiningSet)
+    );
     assert!(guides.iter().any(|g| g.kind == FurnitureGuideKind::Sofa));
-    assert!(guides.iter().any(|g| g.kind == FurnitureGuideKind::DoubleBed));
-    assert!(guides.iter().any(|g| g.kind == FurnitureGuideKind::SingleBed));
-    assert!(guides.iter().any(|g| g.kind == FurnitureGuideKind::StudyDesk));
+    assert!(
+        guides
+            .iter()
+            .any(|g| g.kind == FurnitureGuideKind::DoubleBed)
+    );
+    assert!(
+        guides
+            .iter()
+            .any(|g| g.kind == FurnitureGuideKind::SingleBed)
+    );
+    assert!(
+        guides
+            .iter()
+            .any(|g| g.kind == FurnitureGuideKind::StudyDesk)
+    );
 }

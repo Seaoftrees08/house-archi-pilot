@@ -2089,13 +2089,10 @@ pub fn compile_floorplan_blueprint(
                     continue;
                 }
                 // 2F以上非バルコニーは必ず腰高窓 (sill=900mm) のみ
-                if let Some(op) = place_window_on_wall(
-                    &mw.wall,
-                    WindowStyle::StandardWindow,
-                    &built_openings,
-                ) {
-                    cur_win_m2 +=
-                        (op.width.0 as f64 / 1000.0) * (op.height.0 as f64 / 1000.0);
+                if let Some(op) =
+                    place_window_on_wall(&mw.wall, WindowStyle::StandardWindow, &built_openings)
+                {
+                    cur_win_m2 += (op.width.0 as f64 / 1000.0) * (op.height.0 as f64 / 1000.0);
                     built_openings.push((op, mw.wall.clone()));
                 }
             }

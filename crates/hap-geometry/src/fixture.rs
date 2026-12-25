@@ -99,14 +99,7 @@ pub fn compute_fixture_polygons(fixture: &Fixture) -> FixtureGeometry {
                     }
                 }
                 KitchenLayout::ParallelTwoRow => {
-                    secondary_polygons.push(local_rect(
-                        origin,
-                        facing,
-                        0.0,
-                        -aisle - d,
-                        w,
-                        -aisle,
-                    ));
+                    secondary_polygons.push(local_rect(origin, facing, 0.0, -aisle - d, w, -aisle));
                     local_rect(origin, facing, 0.0, 0.0, w, d)
                 }
                 KitchenLayout::IStyle | KitchenLayout::Peninsula | KitchenLayout::Island => {
@@ -132,7 +125,14 @@ pub fn compute_fixture_polygons(fixture: &Fixture) -> FixtureGeometry {
             ..
         } => {
             if *has_handwash_counter {
-                secondary_polygons.push(local_rect(origin, facing, w + 80.0, 0.0, w + 260.0, 800.0));
+                secondary_polygons.push(local_rect(
+                    origin,
+                    facing,
+                    w + 80.0,
+                    0.0,
+                    w + 260.0,
+                    800.0,
+                ));
             }
             local_rect(origin, facing, 0.0, 0.0, w, d)
         }
@@ -385,7 +385,22 @@ pub fn deterministic_auto_fixture_id(room_id: hap_model::RoomId, index: u8) -> F
     b[14] ^= 0x5A ^ index;
     let formatted = format!(
         "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
+        b[0],
+        b[1],
+        b[2],
+        b[3],
+        b[4],
+        b[5],
+        b[6],
+        b[7],
+        b[8],
+        b[9],
+        b[10],
+        b[11],
+        b[12],
+        b[13],
+        b[14],
+        b[15]
     );
     FixtureId::from_str(&formatted).unwrap_or_default()
 }
@@ -490,25 +505,23 @@ pub fn compute_default_room_fixtures(_floor: &Floor, room: &Room) -> Vec<Fixture
                 });
             }
         }
-        RoomKind::Bathroom => {
-            if rw >= 1_600 && rh >= 1_200 {
-                let w = 1_600.min(rw - 80).max(1_200);
-                out.push(Fixture {
-                    id: deterministic_auto_fixture_id(room.id, 0),
-                    room_id: Some(room.id),
-                    name: "浴槽".to_string(),
-                    spec: FixtureSpec::Bathtub {
-                        unit_size_code: "1616".to_string(),
-                    },
-                    origin: Point2::new(min_x + 40 + w, max_y - 40),
-                    facing: CardinalSide::South,
-                    width: Mm(w),
-                    depth: Mm(800),
-                    height: Mm(550),
-                    elevation: Mm(0),
-                    preset_id: Some("bath_1616".to_string()),
-                });
-            }
+        RoomKind::Bathroom if rw >= 1_600 && rh >= 1_200 => {
+            let w = 1_600.min(rw - 80).max(1_200);
+            out.push(Fixture {
+                id: deterministic_auto_fixture_id(room.id, 0),
+                room_id: Some(room.id),
+                name: "浴槽".to_string(),
+                spec: FixtureSpec::Bathtub {
+                    unit_size_code: "1616".to_string(),
+                },
+                origin: Point2::new(min_x + 40 + w, max_y - 40),
+                facing: CardinalSide::South,
+                width: Mm(w),
+                depth: Mm(800),
+                height: Mm(550),
+                elevation: Mm(0),
+                preset_id: Some("bath_1616".to_string()),
+            });
         }
         _ => {}
     }

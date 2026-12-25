@@ -14,7 +14,9 @@ pub use fixture::{
     deterministic_auto_fixture_id, fixture_local_to_world, standard_fixture_presets,
 };
 pub use furniture::{FurnitureGuide, compute_floor_furniture_guides};
-pub use opening::{classify_opening_semantic_role, opening_endpoints, opening_exterior_normal_x1000};
+pub use opening::{
+    classify_opening_semantic_role, opening_endpoints, opening_exterior_normal_x1000,
+};
 pub use stair::{
     STAIR_HALF_DIVIDER_MM, Segment2, StairGeometry2D, StairTreadLine, compute_stair_geometry,
     recommended_stair_dimensions, resolve_stair_sides, stair_corner_consumed_treads,
@@ -494,7 +496,10 @@ pub(crate) fn clip_convex_by_halfplane(
 }
 
 /// 凸多角形 `poly` から CCW 三角形 `tri` を減算し、残余の凸多角形群を返す。
-pub(crate) fn subtract_ccw_triangle(poly: Vec<(f64, f64)>, tri: [(f64, f64); 3]) -> Vec<Vec<(f64, f64)>> {
+pub(crate) fn subtract_ccw_triangle(
+    poly: Vec<(f64, f64)>,
+    tri: [(f64, f64); 3],
+) -> Vec<Vec<(f64, f64)>> {
     let mut remnants = Vec::new();
     let mut current = poly;
     for i in 0..3 {

@@ -83,11 +83,21 @@ fn t_st_05_stage1_over_budget_warning_and_few_shot_selector() {
         }];
         r
     };
-    assert!(select_skeletal_few_shot(&base_rep(1, CardinalSide::South, false)).contains("SingleStory"));
-    assert!(select_skeletal_few_shot(&base_rep(2, CardinalSide::South, true)).contains("Partial-2F"));
-    assert!(select_skeletal_few_shot(&base_rep(2, CardinalSide::North, false)).contains("North-2F"));
-    assert!(select_skeletal_few_shot(&base_rep(2, CardinalSide::East, false)).contains("EastWest-2F"));
-    assert!(select_skeletal_few_shot(&base_rep(2, CardinalSide::South, false)).contains("South-2F"));
+    assert!(
+        select_skeletal_few_shot(&base_rep(1, CardinalSide::South, false)).contains("SingleStory")
+    );
+    assert!(
+        select_skeletal_few_shot(&base_rep(2, CardinalSide::South, true)).contains("Partial-2F")
+    );
+    assert!(
+        select_skeletal_few_shot(&base_rep(2, CardinalSide::North, false)).contains("North-2F")
+    );
+    assert!(
+        select_skeletal_few_shot(&base_rep(2, CardinalSide::East, false)).contains("EastWest-2F")
+    );
+    assert!(
+        select_skeletal_few_shot(&base_rep(2, CardinalSide::South, false)).contains("South-2F")
+    );
     rep.target_floors = 1;
     assert!(select_skeletal_few_shot(&rep).contains("SingleStory"));
 }
@@ -119,21 +129,36 @@ fn t_st_05_compiler_auto_entrance_door_and_safe_2f_windows_and_stair_upgrade() {
                         key: "EN".to_string(),
                         name: "玄関".to_string(),
                         kind: RoomKind::Entrance,
-                        rects: vec![GridRect { x: 0, y: 0, w: 2, h: 2 }],
+                        rects: vec![GridRect {
+                            x: 0,
+                            y: 0,
+                            w: 2,
+                            h: 2,
+                        }],
                         ceiling_height_override: None,
                     },
                     BlueprintRoom {
                         key: "HL".to_string(),
                         name: "ホール".to_string(),
                         kind: RoomKind::Hallway,
-                        rects: vec![GridRect { x: 0, y: 2, w: 2, h: 2 }],
+                        rects: vec![GridRect {
+                            x: 0,
+                            y: 2,
+                            w: 2,
+                            h: 2,
+                        }],
                         ceiling_height_override: None,
                     },
                     BlueprintRoom {
                         key: "LD".to_string(),
                         name: "LDK".to_string(),
                         kind: RoomKind::Living,
-                        rects: vec![GridRect { x: 2, y: 0, w: 4, h: 6 }],
+                        rects: vec![GridRect {
+                            x: 2,
+                            y: 0,
+                            w: 4,
+                            h: 6,
+                        }],
                         ceiling_height_override: None,
                     },
                 ],
@@ -159,21 +184,36 @@ fn t_st_05_compiler_auto_entrance_door_and_safe_2f_windows_and_stair_upgrade() {
                         key: "H2".to_string(),
                         name: "2Fホール".to_string(),
                         kind: RoomKind::Hallway,
-                        rects: vec![GridRect { x: 0, y: 2, w: 2, h: 2 }],
+                        rects: vec![GridRect {
+                            x: 0,
+                            y: 2,
+                            w: 2,
+                            h: 2,
+                        }],
                         ceiling_height_override: None,
                     },
                     BlueprintRoom {
                         key: "B1".to_string(),
                         name: "主寝室".to_string(),
                         kind: RoomKind::Bedroom,
-                        rects: vec![GridRect { x: 2, y: 0, w: 4, h: 6 }],
+                        rects: vec![GridRect {
+                            x: 2,
+                            y: 0,
+                            w: 4,
+                            h: 6,
+                        }],
                         ceiling_height_override: None,
                     },
                     BlueprintRoom {
                         key: "B2".to_string(),
                         name: "洋室".to_string(),
                         kind: RoomKind::Bedroom,
-                        rects: vec![GridRect { x: 0, y: 0, w: 2, h: 2 }],
+                        rects: vec![GridRect {
+                            x: 0,
+                            y: 0,
+                            w: 2,
+                            h: 2,
+                        }],
                         ceiling_height_override: None,
                     },
                 ],
@@ -193,7 +233,12 @@ fn t_st_05_compiler_auto_entrance_door_and_safe_2f_windows_and_stair_upgrade() {
             },
         ],
         stairs: vec![BlueprintStair {
-            rect: GridRect { x: 0, y: 4, w: 2, h: 2 },
+            rect: GridRect {
+                x: 0,
+                y: 4,
+                w: 2,
+                h: 2,
+            },
             kind: StairKind::UShaped,
             from_floor_index: 1,
             to_floor_index: 2,

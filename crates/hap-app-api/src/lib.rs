@@ -43,8 +43,8 @@ pub use hap_validator::{
     BuildingCirculationAnalysis, CirculationEdgeKind, CirculationOverlayEdge, FloorTsuboEntry,
     LifestyleGoalResult, LifestyleGoalStatus, PlanQualityDeduction, PlanQualityScore,
     SiteRatioSummary, ValidationConfig, ValidationProfile, ValidationReport,
-    analyze_building_circulation, compute_site_ratio_summary, geometry,
-    plain_explanation_for_rule, score_floorplan_quality, validate_document,
+    analyze_building_circulation, compute_site_ratio_summary, geometry, plain_explanation_for_rule,
+    score_floorplan_quality, validate_document,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -1495,12 +1495,11 @@ impl AppController {
                     (res, bp_json)
                 };
                 if let Some(blueprint_json) = approved_bp_json {
-                    self.engine.set_last_compiled_blueprint(Some(
-                        StoredBlueprintSnapshot {
+                    self.engine
+                        .set_last_compiled_blueprint(Some(StoredBlueprintSnapshot {
                             applied_revision: res.revision,
                             blueprint_json,
-                        },
-                    ));
+                        }));
                 }
                 self.last_report = res.report;
                 self.last_estimate = estimate_project(self.engine.document()).ok();
@@ -2275,23 +2274,27 @@ impl AppController {
                     .floors
                     .iter()
                     .flat_map(|other| {
-                        other.stairs.iter().filter(|s| s.to_floor == f.id).map(move |s| {
-                            let geom = geometry::compute_stair_geometry(s);
-                            IncomingStairViewDto {
-                                id: s.id.to_string(),
-                                from_floor_id: other.id.to_string(),
-                                from_floor_name: other.name.clone(),
-                                kind: s.kind,
-                                footprint: s.footprint.clone(),
-                                step_count: s.step_count,
-                                corner_style: s.corner_style,
-                                turn_direction: s.turn_direction,
-                                geometry: stair_geom_to_dto(&geom),
-                                is_locked: doc
-                                    .locks
-                                    .is_effectively_locked(doc, &LockTarget::Stair(s.id)),
-                            }
-                        })
+                        other
+                            .stairs
+                            .iter()
+                            .filter(|s| s.to_floor == f.id)
+                            .map(move |s| {
+                                let geom = geometry::compute_stair_geometry(s);
+                                IncomingStairViewDto {
+                                    id: s.id.to_string(),
+                                    from_floor_id: other.id.to_string(),
+                                    from_floor_name: other.name.clone(),
+                                    kind: s.kind,
+                                    footprint: s.footprint.clone(),
+                                    step_count: s.step_count,
+                                    corner_style: s.corner_style,
+                                    turn_direction: s.turn_direction,
+                                    geometry: stair_geom_to_dto(&geom),
+                                    is_locked: doc
+                                        .locks
+                                        .is_effectively_locked(doc, &LockTarget::Stair(s.id)),
+                                }
+                            })
                     })
                     .collect();
                 let outer_dimensions: Vec<DimensionLineViewDto> =

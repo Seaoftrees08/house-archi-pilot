@@ -1,6 +1,5 @@
 use hap_geometry::{
-    abs_double_area, analyze_balcony_legal, is_valid_simple_polygon,
-    polygons_overlap_positive_area,
+    abs_double_area, analyze_balcony_legal, is_valid_simple_polygon, polygons_overlap_positive_area,
 };
 use hap_model::{OpeningKind, ProjectDocument, Room, RoomKind, SQM_PER_TSUBO, WallRole};
 
@@ -85,7 +84,11 @@ pub fn room_largest_inscribed_rect_mm(room: &Room) -> (i64, i64) {
 
 fn extract_target_tsubo_from_brief(doc: &ProjectDocument) -> Option<f64> {
     let brief = doc.design_brief.as_ref()?;
-    for item in brief.must_haves.iter().chain(std::iter::once(&brief.tradeoff_summary)) {
+    for item in brief
+        .must_haves
+        .iter()
+        .chain(std::iter::once(&brief.tradeoff_summary))
+    {
         // 例: "延床32坪", "30坪", "35.5坪"
         let bytes = item.as_bytes();
         let chars: Vec<char> = item.chars().collect();
@@ -128,7 +131,8 @@ pub fn validate_laws_and_balance(doc: &ProjectDocument, report: &mut ValidationR
             if r.kind == RoomKind::Balcony {
                 balcony_total_m2 += a_m2;
                 let info = analyze_balcony_legal(floor, r);
-                if info.is_inner_balcony || info.projection_mm > 1_000 || info.projection_mm > 2_000 {
+                if info.is_inner_balcony || info.projection_mm > 1_000 || info.projection_mm > 2_000
+                {
                     report.diagnostics.push(Diagnostic {
                         rule_id: "LAW-001".to_string(),
                         severity: Severity::Warning,
@@ -217,7 +221,10 @@ pub fn validate_laws_and_balance(doc: &ProjectDocument, report: &mut ValidationR
             let required_light = room_m2 / 7.0;
             if window_m2 + 1e-6 < required_light {
                 let vent_note = if openable_m2 + 1e-6 < room_m2 / 20.0 {
-                    format!("（開放可能窓の換気目安1/20={:.2}m²も確認要）", room_m2 / 20.0)
+                    format!(
+                        "（開放可能窓の換気目安1/20={:.2}m²も確認要）",
+                        room_m2 / 20.0
+                    )
                 } else {
                     String::new()
                 };

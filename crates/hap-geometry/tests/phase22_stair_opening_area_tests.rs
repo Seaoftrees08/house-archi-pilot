@@ -112,7 +112,10 @@ fn t_st_02_stair_five_corner_styles_and_winder_300mm_measurement() {
     ));
     assert_eq!(u_w2.straight_tread_count, 9);
     let w2 = u_w2.min_winder_tread_at_300mm.expect("winder metric");
-    assert!(w2 >= 200, "45-deg winder at 300mm should be >= 200, got {w2}");
+    assert!(
+        w2 >= 200,
+        "45-deg winder at 300mm should be >= 200, got {w2}"
+    );
 
     // 1坪 U字 6段回り: オフセット放射中心により >= 150mm 安定通過かつ < 170mm 安全注意域
     let u_w3 = compute_stair_geometry(&make_stair(
@@ -226,31 +229,59 @@ fn t_st_02_opening_semantic_role_classification_all_seven_roles() {
     };
 
     assert_eq!(
-        classify_opening_semantic_role(&floor, &w_ext, &op(w_ext.id, OpeningKind::HingedDoor, 200, 900, 2_100, 0)),
+        classify_opening_semantic_role(
+            &floor,
+            &w_ext,
+            &op(w_ext.id, OpeningKind::HingedDoor, 200, 900, 2_100, 0)
+        ),
         OpeningSemanticRole::EntranceDoor
     );
     assert_eq!(
-        classify_opening_semantic_role(&floor, &w_ext, &op(w_ext.id, OpeningKind::HingedDoor, 3_000, 800, 2_000, 0)),
+        classify_opening_semantic_role(
+            &floor,
+            &w_ext,
+            &op(w_ext.id, OpeningKind::HingedDoor, 3_000, 800, 2_000, 0)
+        ),
         OpeningSemanticRole::ServiceDoor
     );
     assert_eq!(
-        classify_opening_semantic_role(&floor, &w_int, &op(w_int.id, OpeningKind::SlidingDoor, 500, 800, 2_000, 0)),
+        classify_opening_semantic_role(
+            &floor,
+            &w_int,
+            &op(w_int.id, OpeningKind::SlidingDoor, 500, 800, 2_000, 0)
+        ),
         OpeningSemanticRole::InteriorDoor
     );
     assert_eq!(
-        classify_opening_semantic_role(&floor, &w_ext, &op(w_ext.id, OpeningKind::FixedWindow, 4_000, 600, 1_000, 900)),
+        classify_opening_semantic_role(
+            &floor,
+            &w_ext,
+            &op(w_ext.id, OpeningKind::FixedWindow, 4_000, 600, 1_000, 900)
+        ),
         OpeningSemanticRole::FixedWindow
     );
     assert_eq!(
-        classify_opening_semantic_role(&floor, &w_ext, &op(w_ext.id, OpeningKind::Window, 4_000, 1_650, 2_000, 0)),
+        classify_opening_semantic_role(
+            &floor,
+            &w_ext,
+            &op(w_ext.id, OpeningKind::Window, 4_000, 1_650, 2_000, 0)
+        ),
         OpeningSemanticRole::SweepWindow
     );
     assert_eq!(
-        classify_opening_semantic_role(&floor, &w_ext, &op(w_ext.id, OpeningKind::Window, 4_000, 1_200, 500, 1_800)),
+        classify_opening_semantic_role(
+            &floor,
+            &w_ext,
+            &op(w_ext.id, OpeningKind::Window, 4_000, 1_200, 500, 1_800)
+        ),
         OpeningSemanticRole::HighSideWindow
     );
     assert_eq!(
-        classify_opening_semantic_role(&floor, &w_ext, &op(w_ext.id, OpeningKind::Window, 4_000, 1_200, 1_100, 900)),
+        classify_opening_semantic_role(
+            &floor,
+            &w_ext,
+            &op(w_ext.id, OpeningKind::Window, 4_000, 1_200, 1_100, 900)
+        ),
         OpeningSemanticRole::WaistWindow
     );
 
