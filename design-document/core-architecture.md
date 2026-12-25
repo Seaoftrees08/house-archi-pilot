@@ -55,7 +55,8 @@ flowchart TD
     EST["hap-estimator (リアルタイム簡易概算)"]
     AI["hap-ai (BYOK / 狭ツール / 承認状態機械)"]
     PA["hap-plugin-api (読取ビュー / 名前空間追記)"]
-    APP["hap-app-api (UiCommand / ViewModel / Event)"]
+    APP["hap-app-api (UiCommand / ViewModel / Event / Opt-in IPC)"]
+    MCP["hap-mcp (独立ローカル stdio MCP サーバー)"]
     TAURI["hap-tauri (薄いTauriシェル / GPUI置換対象)"]
 
     G --> M
@@ -77,6 +78,11 @@ flowchart TD
     APP --> EST
     APP --> AI
     APP --> PA
+    MCP --> M
+    MCP --> V
+    MCP --> E
+    MCP --> S
+    MCP --> AI
     TAURI --> APP
 ```
 
@@ -90,10 +96,11 @@ flowchart TD
 | `hap-engine` | `PatchBatch` / `PatchOp` の原子的適用、`LockedElementViolation` 強制拒否、`idempotency_key` 重複防止、`ValidationProfile` 連携・非退行判定、Undo/Redo スタック | Phase 4, 1.5a-1 |
 | `hap-storage` | `.hap-savefile`（ZIP + `manifest.json` + `project.json` + `assets/`）の原子的保存・読込・SHA-256 検証・マイグレーション、3D 連携 `live-scene.json` 出力 | Phase 5 |
 | `hap-estimator` | 延床面積（吹抜・施工面積係数）およびグレード別単価に基づくリアルタイム概算計算・内訳出力 | Phase 6 |
-| `hap-ai` | `LlmProvider` トレイト（BYOK・暗号化 Vault）、3 ステージ決定論パイプライン（面積バジェット・ゾーニング・非対称 Blueprint コンパイラ）、有界自動修正ループ（最大 2 回）、`WAITING_FOR_APPROVAL` 状態機械、別 AI レビュー（1.5b）、実行トレース・2 層 Evals | Phase 7, 9, 17, 18, 1.5 |
+| `hap-ai` | `LlmProvider` トレイト（BYOK・暗号化 Vault）、共通 `DraftToolEngine`（隔離下書き作業台・局所修正ツール・Blueprint コンパイラ）、有界ツールループ（`max_tool_steps`・同一エラー 2 回連続打ち切り）、`WAITING_FOR_APPROVAL` 状態機械、別 AI レビュー（1.5b）、実行トレース・2 層 Evals | Phase 7, 9, 17, 18, 1.5, 8 |
+| `hap-mcp` | `DraftToolEngine` をローカル stdio（JSON-RPC 2.0）で公開する独立 MCP サーバーバイナリ。アプリ内蔵 CLI 向けエフェメラル接続（Mode 1）および外部 MCP クライアント接続（Mode 2：オプトイン Loopback IPC／別名提案ファイル出力）を提供し、確定モデルの直接上書きを禁止する | Phase 8 |
 | `hap-plugin-api` | `Plugins/` マニフェスト読込、`ReadOnlyModelView`、`PluginExtensionPatch`（自名前空間のみ追記可） | Phase 8 |
-| `hap-app-api` | 薄い UI 向けのファサード（`AppController`、`UiCommand`、`ViewModel`、`DomainEvent`）。手動性能計算トリガー枠も保持 | Phase 8 |
-| `hap-tauri` | Tauri コマンドバインディングとウィンドウ初期化のみを行う最薄シェル（業務ロジック保持禁止） | Phase 8 |
+| `hap-app-api` | 薄い UI 向けのファサード（`AppController`、`UiCommand`、`ViewModel`、`DomainEvent`）、サニタイズ済み診断レポート出力、外部 MCP 連携用オプトイン Loopback IPC（Bearer 認証）。手動性能計算トリガー枠も保持 | Phase 8 |
+| `hap-tauri` | Tauri コマンドバインディングとウィンドウ初期化・`hap-mcp` 同梱管理のみを行う最薄シェル（業務ロジック保持禁止） | Phase 8 |
 
 ---
 
