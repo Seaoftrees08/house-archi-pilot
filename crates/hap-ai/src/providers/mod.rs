@@ -685,6 +685,54 @@ pub fn propose_design_brief_parameters_schema() -> Value {
     })
 }
 
+pub fn propose_circulation_preferences_parameters_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["rationale"],
+        "properties": {
+            "allow_separate_bath_and_washroom": {
+                "type": "boolean",
+                "description": "If true, suppresses CIRC-002 warning when bathroom and washroom are separated."
+            },
+            "strict_toilet_isolation": {
+                "type": "boolean",
+                "description": "If true, escalates CIRC-004 (toilet direct to LDK or bedroom-only) to Error."
+            },
+            "lifestyle_goals": {
+                "type": "array",
+                "description": "Approved lifestyle circulation goals using the 6 standard templates.",
+                "items": {
+                    "type": "object",
+                    "required": ["id", "template_id", "name", "max_intermediate_rooms", "rationale"],
+                    "properties": {
+                        "id": { "type": "string" },
+                        "template_id": {
+                            "type": "string",
+                            "enum": [
+                                "return_handwash",
+                                "toilet_to_washroom",
+                                "grocery_to_pantry",
+                                "laundry_flow",
+                                "guest_separation",
+                                "one_floor_aging"
+                            ]
+                        },
+                        "name": { "type": "string" },
+                        "max_intermediate_rooms": { "type": "integer", "minimum": 0, "maximum": 4 },
+                        "max_distance_mm": { "type": "integer", "minimum": 0 },
+                        "priority": { "type": "string", "enum": ["must", "prefer"] },
+                        "rationale": { "type": "string" }
+                    }
+                }
+            },
+            "rationale": {
+                "type": "string",
+                "description": "Reason for proposing this CirculationPreferences update."
+            }
+        }
+    })
+}
+
 pub fn review_floorplan_parameters_schema() -> Value {
     json!({
         "type": "object",
@@ -775,6 +823,11 @@ pub fn tool_definitions_for_mode(mode: AiToolMode) -> Vec<ToolDefinition> {
                 name: "propose_design_brief",
                 description: "Propose a human-approved update to the project DesignBrief (7-axis priority ranking, must-haves, avoid list, tradeoff summary). Use when summarizing or adjusting design priorities with the user.",
                 parameters: propose_design_brief_parameters_schema(),
+            },
+            ToolDefinition {
+                name: "propose_circulation_preferences",
+                description: "Propose a human-approved update to circulation policy (separate bath/washroom allowance, strict toilet isolation) and lifestyle circulation goal templates.",
+                parameters: propose_circulation_preferences_parameters_schema(),
             },
         ],
         AiToolMode::Stage2Zoning => vec![ToolDefinition {

@@ -7,6 +7,7 @@ import type {
   Point2,
   RoomViewDto,
   SelectionTarget,
+  StairViewDto,
   ViewModel,
   WallViewDto,
 } from "../api/types";
@@ -29,6 +30,7 @@ import {
   buildAddStairBatch,
   buildAddWallWithPresetBatch,
   buildMoveRoomBatch,
+  buildMoveStairWithVoidBatch,
   buildResizeRoomBatch,
   buildUpdateWallEndpointsBatch,
 } from "./patchBuilder";
@@ -52,6 +54,7 @@ type DragSession =
   | { kind: "draw_room"; pointerId: number; startMm: Point2 }
   | { kind: "place_stair"; pointerId: number; startMm: Point2 }
   | { kind: "move_room"; pointerId: number; room: RoomViewDto; startMm: Point2 }
+  | { kind: "move_stair"; pointerId: number; stair: StairViewDto; startMm: Point2 }
   | {
       kind: "resize_room";
       pointerId: number;
@@ -191,6 +194,11 @@ export function FloorplanCanvas({
   const stairPreset = useUiStore((s) => s.stairPreset);
   const previewFloorId = useUiStore((s) => s.previewFloorId);
   const diffPreviewMode = useUiStore((s) => s.diffPreviewMode);
+  const showUnderlay = useUiStore((s) => s.showUnderlay);
+  const showDimensions = useUiStore((s) => s.showDimensions);
+  const showCirculation = useUiStore((s) => s.showCirculation);
+  const showFixtures = useUiStore((s) => s.showFixtures);
+  const showFurnitureGuides = useUiStore((s) => s.showFurnitureGuides);
   const setViewport = useUiStore((s) => s.setViewport);
   const setGhostPreview = useUiStore((s) => s.setGhostPreview);
   const setStatusMessage = useUiStore((s) => s.setStatusMessage);
@@ -465,6 +473,18 @@ export function FloorplanCanvas({
         roomId: drag.room.id,
         deltaMm: { x: mm.x - drag.startMm.x, y: mm.y - drag.startMm.y },
       });
+    } else if (drag.kind === "move_stair") {
+      setGhostPreview({
+        kind: "stair",
+        start: {
+          x: drag.stair.footprint[0].x + (mm.x - drag.startMm.x),
+          y: drag.stair.footprint[0].y + (mm.y - drag.startMm.y),
+        },
+        end: {
+          x: (drag.stair.footprint[2]?.x ?? drag.stair.footprint[0].x) + (mm.x - drag.startMm.x),
+          y: (drag.stair.footprint[2]?.y ?? drag.stair.footprint[0].y) + (mm.y - drag.startMm.y),
+        },
+      });
     } else if (drag.kind === "resize_room") {
       setGhostPreview({
         kind: "resize_room",
@@ -535,8 +555,29 @@ export function FloorplanCanvas({
                 stairPreset.kind,
                 nextFloor.id,
                 stairPreset.createVoidOnToFloor,
+                {
+                  cornerStyle: stairPreset.cornerStyle,
+                  entrySide: stairPreset.entrySide,
+                  turnDirection: stairPreset.turnDirection,
+                  floorHeightMm: activeFloor.floor_height_mm,
+                },
               ),
             );
+          }
+        }
+      } else if (drag.kind === "move_stair") {
+        const delta = { x: mm.x - drag.startMm.x, y: mm.y - drag.startMm.y };
+        if (delta.x !== 0 || delta.y !== 0) {
+          const res = buildMoveStairWithVoidBatch(
+            activeFloor.id,
+            drag.stair,
+            delta,
+            viewModel.floorplan.floors,
+          );
+          if (res.ok) {
+            onApplyHumanPatch(res.batch);
+          } else {
+            setStatusMessage(res.reason);
           }
         }
       } else if (drag.kind === "move_room") {
@@ -721,6 +762,74 @@ export function FloorplanCanvas({
           </g>
         </g>
 
+        {/* Layer 2.5: 下階透かし（オニオンスキン） */}
+        {showUnderlay &&
+          displayFloor &&
+          displayFloor.floor_index > 1 &&
+          (() => {
+            const lowerFloor = viewModel.floorplan.floors.find(
+              (f) => f.floor_index === displayFloor.floor_index - 1,
+            );
+            if (!lowerFloor) return null;
+            return (
+              <g data-layer="underlay" opacity={0.28} pointerEvents="none">
+                {lowerFloor.rooms
+                  .filter((r) =>
+                    ["bathroom", "toilet", "washroom", "kitchen"].includes(
+                      r.kind,
+                    ),
+                  )
+                  .map((r) => (
+                    <polygon
+                      key={`ul-wet-${r.id}`}
+                      points={r.polygon
+                        .map((p) => {
+                          const s = mmToScreen(p, viewport);
+                          return `${s.sx},${s.sy}`;
+                        })
+                        .join(" ")}
+                      fill="#38bdf8"
+                      stroke="#94a3b8"
+                      strokeDasharray="4 3"
+                    />
+                  ))}
+                {lowerFloor.walls
+                  .filter((w) => w.role === "exterior" || w.is_load_bearing)
+                  .map((w) => {
+                    const a = mmToScreen(w.start, viewport);
+                    const b = mmToScreen(w.end, viewport);
+                    return (
+                      <line
+                        key={`ul-wall-${w.id}`}
+                        x1={a.sx}
+                        y1={a.sy}
+                        x2={b.sx}
+                        y2={b.sy}
+                        stroke="#cbd5e1"
+                        strokeWidth={3}
+                        strokeDasharray="6 4"
+                      />
+                    );
+                  })}
+                {lowerFloor.stairs.map((st) => (
+                  <polygon
+                    key={`ul-stair-${st.id}`}
+                    points={st.footprint
+                      .map((p) => {
+                        const s = mmToScreen(p, viewport);
+                        return `${s.sx},${s.sy}`;
+                      })
+                      .join(" ")}
+                    fill="none"
+                    stroke="#c084fc"
+                    strokeWidth={1.5}
+                    strokeDasharray="4 3"
+                  />
+                ))}
+              </g>
+            );
+          })()}
+
         {/* Layer 3: 部屋 */}
         <g data-layer="rooms">
           {(() => {
@@ -811,8 +920,327 @@ export function FloorplanCanvas({
           })()}
         </g>
 
-        {/* Layer 4: 階段 */}
+        {/* Layer 3.5: 家具スケール視覚ガイド（スコア非連動・控えめ破線） */}
+        {showFurnitureGuides && (displayFloor?.furniture_guides ?? []).length > 0 && (
+          <g data-layer="furniture-guides" pointerEvents="none" opacity={0.45}>
+            {(displayFloor?.furniture_guides ?? []).map((g, idx) => {
+              const pts = g.polygon
+                .map((p) => {
+                  const s = mmToScreen(p, viewport);
+                  return `${s.sx},${s.sy}`;
+                })
+                .join(" ");
+              const cx =
+                g.polygon.reduce((acc, p) => acc + mmToScreen(p, viewport).sx, 0) /
+                Math.max(1, g.polygon.length);
+              const cy =
+                g.polygon.reduce((acc, p) => acc + mmToScreen(p, viewport).sy, 0) /
+                Math.max(1, g.polygon.length);
+              return (
+                <g key={`furn-${g.room_id}-${g.kind}-${idx}`}>
+                  <polygon
+                    points={pts}
+                    fill="rgba(148, 163, 184, 0.08)"
+                    stroke="#94a3b8"
+                    strokeWidth={1}
+                    strokeDasharray="4 3"
+                  />
+                  <text
+                    x={cx}
+                    y={cy}
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    fill="#94a3b8"
+                    fontSize={9}
+                  >
+                    {g.label}
+                  </text>
+                </g>
+              );
+            })}
+          </g>
+        )}
+
+        {/* Layer 3.5: 主要住宅設備シンボル */}
+        {showFixtures && (displayFloor?.fixtures ?? []).length > 0 && (
+          <g data-layer="fixtures">
+            {(displayFloor?.fixtures ?? []).map((fx) => {
+              const pts = fx.polygon
+                .map((p) => {
+                  const s = mmToScreen(p, viewport);
+                  return `${s.sx},${s.sy}`;
+                })
+                .join(" ");
+              const sPts = fx.polygon.map((p) => mmToScreen(p, viewport));
+              const minX = Math.min(...sPts.map((p) => p.sx));
+              const maxX = Math.max(...sPts.map((p) => p.sx));
+              const minY = Math.min(...sPts.map((p) => p.sy));
+              const maxY = Math.max(...sPts.map((p) => p.sy));
+              const w = Math.max(4, maxX - minX);
+              const h = Math.max(4, maxY - minY);
+              const cx = (minX + maxX) / 2;
+              const cy = (minY + maxY) / 2;
+              const isSelected =
+                viewModel.properties.selection.kind === "fixture" &&
+                viewModel.properties.selection.id === fx.id;
+              const stroke = isSelected ? "#3b82f6" : fx.is_auto_placed ? "#64748b" : "#cbd5e1";
+              const fill = isSelected
+                ? "rgba(59, 130, 246, 0.22)"
+                : fx.spec.kind === "kitchen"
+                  ? "rgba(251, 191, 36, 0.14)"
+                  : fx.spec.kind === "bathtub"
+                    ? "rgba(56, 189, 248, 0.18)"
+                    : "rgba(148, 163, 184, 0.16)";
+              return (
+                <g
+                  key={fx.id}
+                  data-fixture-id={fx.id}
+                  data-fixture-kind={fx.spec.kind}
+                  style={{ cursor: "pointer" }}
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    onSelectElement({ kind: "fixture", id: fx.id });
+                  }}
+                >
+                  {(fx.secondary_polygons ?? []).map((sp, sIdx) => (
+                    <polygon
+                      key={`sec-${sIdx}`}
+                      points={sp
+                        .map((p) => {
+                          const s = mmToScreen(p, viewport);
+                          return `${s.sx},${s.sy}`;
+                        })
+                        .join(" ")}
+                      fill={fill}
+                      stroke={stroke}
+                      strokeWidth={1.1}
+                      strokeDasharray={fx.is_auto_placed ? "3 2" : undefined}
+                    />
+                  ))}
+                  <polygon
+                    points={pts}
+                    fill={fill}
+                    stroke={stroke}
+                    strokeWidth={isSelected ? 2 : 1.3}
+                    strokeDasharray={fx.is_auto_placed ? "3 2" : undefined}
+                  />
+                  {fx.spec.kind === "kitchen" && (
+                    <g pointerEvents="none">
+                      <rect
+                        x={minX + w * 0.12}
+                        y={minY + h * 0.2}
+                        width={w * 0.26}
+                        height={h * 0.55}
+                        rx={2}
+                        fill="none"
+                        stroke={stroke}
+                        strokeWidth={0.9}
+                      />
+                      <circle cx={minX + w * 0.72} cy={minY + h * 0.35} r={Math.max(1.8, Math.min(w, h) * 0.12)} fill="none" stroke={stroke} strokeWidth={0.9} />
+                      <circle cx={minX + w * 0.84} cy={minY + h * 0.52} r={Math.max(1.6, Math.min(w, h) * 0.1)} fill="none" stroke={stroke} strokeWidth={0.9} />
+                      <circle cx={minX + w * 0.72} cy={minY + h * 0.68} r={Math.max(1.6, Math.min(w, h) * 0.1)} fill="none" stroke={stroke} strokeWidth={0.9} />
+                    </g>
+                  )}
+                  {fx.spec.kind === "toilet" && (
+                    <g pointerEvents="none">
+                      {fx.spec.style === "tanked" && (
+                        <rect
+                          x={minX + w * 0.12}
+                          y={minY + h * 0.08}
+                          width={w * 0.76}
+                          height={h * 0.24}
+                          rx={1}
+                          fill={fill}
+                          stroke={stroke}
+                          strokeWidth={0.9}
+                        />
+                      )}
+                      <ellipse
+                        cx={cx}
+                        cy={fx.spec.style === "tanked" ? minY + h * 0.64 : cy}
+                        rx={w * 0.34}
+                        ry={fx.spec.style === "tanked" ? h * 0.28 : h * 0.38}
+                        fill="none"
+                        stroke={stroke}
+                        strokeWidth={1}
+                      />
+                    </g>
+                  )}
+                  {fx.spec.kind === "vanity" && (
+                    <ellipse
+                      pointerEvents="none"
+                      cx={cx}
+                      cy={cy}
+                      rx={w * 0.28}
+                      ry={h * 0.28}
+                      fill="none"
+                      stroke={stroke}
+                      strokeWidth={0.9}
+                    />
+                  )}
+                  {fx.spec.kind === "washing_machine" && (
+                    <g pointerEvents="none">
+                      <circle
+                        cx={cx}
+                        cy={cy}
+                        r={Math.min(w, h) * 0.32}
+                        fill="none"
+                        stroke={stroke}
+                        strokeWidth={0.9}
+                        strokeDasharray={fx.spec.is_drum_type ? "3 2" : undefined}
+                      />
+                      <text
+                        x={cx}
+                        y={cy}
+                        textAnchor="middle"
+                        dominantBaseline="central"
+                        fill={stroke}
+                        fontSize={8}
+                      >
+                        W
+                      </text>
+                    </g>
+                  )}
+                  {fx.spec.kind === "bathtub" && (
+                    <rect
+                      pointerEvents="none"
+                      x={minX + w * 0.1}
+                      y={minY + h * 0.12}
+                      width={w * 0.8}
+                      height={h * 0.76}
+                      rx={4}
+                      fill="none"
+                      stroke={stroke}
+                      strokeWidth={1}
+                    />
+                  )}
+                </g>
+              );
+            })}
+          </g>
+        )}
+
+        {/* Layer 4: 階段（下階投影 incoming_stairs -> 当該階 stairs） */}
         <g data-layer="stairs">
+          {(displayFloor?.incoming_stairs ?? []).map((inc) => {
+            const pts = inc.footprint
+              .map((p) => {
+                const s = mmToScreen(p, viewport);
+                return `${s.sx},${s.sy}`;
+              })
+              .join(" ");
+            const isSelected =
+              selection.kind === "stair" && selection.id === inc.id;
+            const g = inc.geometry;
+            const dnPos = mmToScreen(g.dn_label_pos, viewport);
+            const pathStr = g.walk_path
+              .slice()
+              .reverse()
+              .map((p, i) => {
+                const s = mmToScreen(p, viewport);
+                return `${i === 0 ? "M" : "L"} ${s.sx} ${s.sy}`;
+              })
+              .join(" ");
+            return (
+              <g
+                key={`inc-${inc.id}`}
+                data-testid={`incoming-stair-${inc.id}`}
+                onPointerDown={(e) => {
+                  if (activeTool !== "select" || e.button !== 0 || e.altKey) {
+                    return;
+                  }
+                  e.stopPropagation();
+                  onSelectElement({ kind: "stair", id: inc.id });
+                }}
+              >
+                <polygon
+                  points={pts}
+                  fill="rgba(148, 163, 184, 0.14)"
+                  stroke={isSelected ? "#60a5fa" : "#94a3b8"}
+                  strokeWidth={isSelected ? 2 : 1.2}
+                />
+                {g.landing_polygons.map((lp, idx) => (
+                  <polygon
+                    key={`inc-land-${idx}`}
+                    points={lp
+                      .map((p) => {
+                        const s = mmToScreen(p, viewport);
+                        return `${s.sx},${s.sy}`;
+                      })
+                      .join(" ")}
+                    fill="rgba(148, 163, 184, 0.2)"
+                    stroke="#64748b"
+                    strokeWidth={0.8}
+                  />
+                ))}
+                {g.tread_lines.map((tl, idx) => {
+                  const a = mmToScreen(tl.segment.start, viewport);
+                  const b = mmToScreen(tl.segment.end, viewport);
+                  return (
+                    <line
+                      key={`inc-tread-${idx}`}
+                      x1={a.sx}
+                      y1={a.sy}
+                      x2={b.sx}
+                      y2={b.sy}
+                      stroke="#cbd5e1"
+                      strokeWidth={1}
+                    />
+                  );
+                })}
+                {g.center_divider &&
+                  (() => {
+                    const a = mmToScreen(g.center_divider.start, viewport);
+                    const b = mmToScreen(g.center_divider.end, viewport);
+                    return (
+                      <line
+                        x1={a.sx}
+                        y1={a.sy}
+                        x2={b.sx}
+                        y2={b.sy}
+                        stroke="#e2e8f0"
+                        strokeWidth={2}
+                      />
+                    );
+                  })()}
+                {g.upper_guardrail_edges.map((ge, idx) => {
+                  const a = mmToScreen(ge.start, viewport);
+                  const b = mmToScreen(ge.end, viewport);
+                  return (
+                    <line
+                      key={`inc-rail-${idx}`}
+                      x1={a.sx}
+                      y1={a.sy}
+                      x2={b.sx}
+                      y2={b.sy}
+                      stroke="#f59e0b"
+                      strokeWidth={2}
+                    />
+                  );
+                })}
+                {pathStr && (
+                  <path
+                    d={pathStr}
+                    fill="none"
+                    stroke="#94a3b8"
+                    strokeWidth={1.2}
+                    markerEnd="url(#ai-move-arrow)"
+                  />
+                )}
+                <text
+                  x={dnPos.sx}
+                  y={dnPos.sy}
+                  textAnchor="middle"
+                  fill="#e2e8f0"
+                  fontSize={9}
+                  fontWeight={600}
+                >
+                  DN
+                </text>
+              </g>
+            );
+          })}
+
           {displayFloor?.stairs.map((stair) => {
             const pts = stair.footprint
               .map((p) => {
@@ -820,21 +1248,153 @@ export function FloorplanCanvas({
                 return `${s.sx},${s.sy}`;
               })
               .join(" ");
+            const isSelected =
+              selection.kind === "stair" && selection.id === stair.id;
+            const isHighlighted = highlightedTargetId === stair.id;
+            const g = stair.geometry;
+            const center = mmToScreen(polygonCenterMm(stair.footprint), viewport);
+            const upPos = g ? mmToScreen(g.up_label_pos, viewport) : center;
+            const lowerPath = g
+              ? g.lower_walk_path
+                  .map((p, i) => {
+                    const s = mmToScreen(p, viewport);
+                    return `${i === 0 ? "M" : "L"} ${s.sx} ${s.sy}`;
+                  })
+                  .join(" ")
+              : "";
             return (
-              <polygon
+              <g
                 key={stair.id}
-                points={pts}
-                fill="rgba(168, 85, 247, 0.2)"
-                stroke="#c084fc"
-                strokeWidth={1.5}
+                data-testid={`stair-${stair.id}`}
                 onPointerDown={(e) => {
                   if (activeTool !== "select" || e.button !== 0 || e.altKey) {
                     return;
                   }
                   e.stopPropagation();
                   onSelectElement({ kind: "stair", id: stair.id });
+                  if (!stair.is_locked) {
+                    capturePointer(e.pointerId);
+                    const mm = clientToMmSnapped(e.clientX, e.clientY);
+                    setDrag({
+                      kind: "move_stair",
+                      pointerId: e.pointerId,
+                      stair,
+                      startMm: mm,
+                    });
+                  }
                 }}
-              />
+              >
+                <polygon
+                  points={pts}
+                  fill="rgba(168, 85, 247, 0.16)"
+                  stroke={
+                    isHighlighted
+                      ? "#ef4444"
+                      : isSelected
+                        ? "#60a5fa"
+                        : "#c084fc"
+                  }
+                  strokeWidth={isSelected || isHighlighted ? 2.5 : 1.5}
+                />
+                {g?.landing_polygons.map((lp, idx) => (
+                  <polygon
+                    key={`land-${idx}`}
+                    points={lp
+                      .map((p) => {
+                        const s = mmToScreen(p, viewport);
+                        return `${s.sx},${s.sy}`;
+                      })
+                      .join(" ")}
+                    fill="rgba(192, 132, 252, 0.22)"
+                    stroke="#a855f7"
+                    strokeWidth={0.8}
+                  />
+                ))}
+                {g?.tread_lines.map((tl, idx) => {
+                  const a = mmToScreen(tl.segment.start, viewport);
+                  const b = mmToScreen(tl.segment.end, viewport);
+                  return (
+                    <line
+                      key={`tread-${idx}`}
+                      x1={a.sx}
+                      y1={a.sy}
+                      x2={b.sx}
+                      y2={b.sy}
+                      stroke="#e9d5ff"
+                      strokeWidth={1}
+                      strokeDasharray={tl.is_above_cut ? "3 2" : undefined}
+                    />
+                  );
+                })}
+                {g?.center_divider &&
+                  (() => {
+                    const a = mmToScreen(g.center_divider.start, viewport);
+                    const b = mmToScreen(g.center_divider.end, viewport);
+                    return (
+                      <line
+                        x1={a.sx}
+                        y1={a.sy}
+                        x2={b.sx}
+                        y2={b.sy}
+                        stroke="#c084fc"
+                        strokeWidth={2}
+                      />
+                    );
+                  })()}
+                {g?.cut_line &&
+                  (() => {
+                    const a = mmToScreen(g.cut_line.start, viewport);
+                    const b = mmToScreen(g.cut_line.end, viewport);
+                    return (
+                      <>
+                        <line
+                          x1={a.sx}
+                          y1={a.sy}
+                          x2={b.sx}
+                          y2={b.sy}
+                          stroke="#f8fafc"
+                          strokeWidth={1.4}
+                        />
+                        <line
+                          x1={a.sx + 2}
+                          y1={a.sy + 2}
+                          x2={b.sx + 2}
+                          y2={b.sy + 2}
+                          stroke="#f8fafc"
+                          strokeWidth={1.0}
+                        />
+                      </>
+                    );
+                  })()}
+                {lowerPath && (
+                  <path
+                    d={lowerPath}
+                    fill="none"
+                    stroke="#d8b4fe"
+                    strokeWidth={1.3}
+                    markerEnd="url(#ai-move-arrow)"
+                  />
+                )}
+                <text
+                  x={upPos.sx}
+                  y={upPos.sy}
+                  textAnchor="middle"
+                  fill="#f3e8ff"
+                  fontSize={9}
+                  fontWeight={700}
+                >
+                  UP{stair.is_locked ? " 🔒" : ""}
+                </text>
+                <text
+                  x={center.sx}
+                  y={center.sy + 14}
+                  textAnchor="middle"
+                  fill="#c4b5fd"
+                  fontSize={8}
+                >
+                  {stair.step_count}段
+                </text>
+              </g>
             );
           })}
         </g>
@@ -934,20 +1494,64 @@ export function FloorplanCanvas({
           })}
         </g>
 
-        {/* Layer 6: 建具 */}
+        {/* Layer 6: 建具（壁欠き込み + 開口7種意味分類） */}
         <g data-layer="openings">
           {displayFloor?.openings.map((opening) => {
             const s = mmToScreen(opening.start, viewport);
             const e = mmToScreen(opening.end, viewport);
-            const paths =
-              opening.kind === "hinged_door" ||
-              opening.kind === "double_door" ||
-              opening.kind === "sliding_door"
-                ? renderDoorPaths(opening, viewport)
-                : [];
+            const dx = e.sx - s.sx;
+            const dy = e.sy - s.sy;
+            const len = Math.hypot(dx, dy) || 1;
+            const nx = -dy / len;
+            const ny = dx / len;
+            const role =
+              opening.semantic_role ??
+              (opening.kind === "fixed_window"
+                ? "fixed_window"
+                : opening.kind === "window"
+                  ? opening.sill_height_mm <= 100 && opening.height_mm >= 1800
+                    ? "sweep_window"
+                    : opening.sill_height_mm >= 1500
+                      ? "high_side_window"
+                      : "waist_window"
+                  : opening.wall_role === "exterior"
+                    ? "service_door"
+                    : "interior_door");
+            const isWindow =
+              role === "fixed_window" ||
+              role === "sweep_window" ||
+              role === "high_side_window" ||
+              role === "waist_window";
+            const isSelected =
+              selection.kind === "opening" && selection.id === opening.id;
+            const isHighlighted = highlightedTargetId === opening.id;
+            const strokeColor = isHighlighted
+              ? "#ef4444"
+              : isSelected
+                ? "#60a5fa"
+                : role === "entrance_door"
+                  ? "#f59e0b"
+                  : isWindow
+                    ? "#38bdf8"
+                    : "#fb923c";
+            const wallThickPx = Math.max(
+              5,
+              (opening.wall_thickness_mm ?? 120) * viewport.pxPerMm,
+            );
+            const paths = !isWindow ? renderDoorPaths(opening, viewport) : [];
+            const extNorm = opening.exterior_normal_x1000
+              ? {
+                  x: opening.exterior_normal_x1000.x / 1000,
+                  y: -opening.exterior_normal_x1000.y / 1000,
+                }
+              : { x: nx, y: ny };
+            const midX = (s.sx + e.sx) / 2;
+            const midY = (s.sy + e.sy) / 2;
+
             return (
               <g
                 key={opening.id}
+                data-role={role}
                 onPointerDown={(ev) => {
                   if (activeTool !== "select" || ev.button !== 0 || ev.altKey) {
                     return;
@@ -956,38 +1560,326 @@ export function FloorplanCanvas({
                   onSelectElement({ kind: "opening", id: opening.id });
                 }}
               >
+                {/* 壁欠き込み（背景色抜き） */}
                 <line
                   x1={s.sx}
                   y1={s.sy}
                   x2={e.sx}
                   y2={e.sy}
-                  stroke={
-                    opening.kind === "window" || opening.kind === "fixed_window"
-                      ? "#38bdf8"
-                      : "#fb923c"
-                  }
-                  strokeWidth={4}
+                  stroke="#0f172a"
+                  strokeWidth={wallThickPx + 2}
+                  strokeLinecap="butt"
                 />
-                {paths.map((d, idx) => (
-                  <path
-                    key={`${opening.id}-p-${idx}`}
-                    d={d}
-                    fill={
-                      opening.kind === "sliding_door"
-                        ? "none"
-                        : "rgba(251, 146, 60, 0.14)"
-                    }
-                    stroke="#fb923c"
-                    strokeWidth={opening.kind === "sliding_door" ? 1.5 : 1}
-                    strokeDasharray={
-                      opening.kind === "sliding_door" ? undefined : "3 2"
-                    }
+                {/* 両端枠（ジャム） */}
+                <line
+                  x1={s.sx - nx * (wallThickPx * 0.55)}
+                  y1={s.sy - ny * (wallThickPx * 0.55)}
+                  x2={s.sx + nx * (wallThickPx * 0.55)}
+                  y2={s.sy + ny * (wallThickPx * 0.55)}
+                  stroke={strokeColor}
+                  strokeWidth={1.5}
+                />
+                <line
+                  x1={e.sx - nx * (wallThickPx * 0.55)}
+                  y1={e.sy - ny * (wallThickPx * 0.55)}
+                  x2={e.sx + nx * (wallThickPx * 0.55)}
+                  y2={e.sy + ny * (wallThickPx * 0.55)}
+                  stroke={strokeColor}
+                  strokeWidth={1.5}
+                />
+                {role === "fixed_window" && (
+                  <line
+                    x1={s.sx}
+                    y1={s.sy}
+                    x2={e.sx}
+                    y2={e.sy}
+                    stroke={strokeColor}
+                    strokeWidth={3}
                   />
-                ))}
+                )}
+                {role === "sweep_window" && (
+                  <>
+                    <line
+                      x1={s.sx + nx * 1.5}
+                      y1={s.sy + ny * 1.5}
+                      x2={midX + nx * 1.5}
+                      y2={midY + ny * 1.5}
+                      stroke={strokeColor}
+                      strokeWidth={2}
+                    />
+                    <line
+                      x1={midX - nx * 1.5}
+                      y1={midY - ny * 1.5}
+                      x2={e.sx - nx * 1.5}
+                      y2={e.sy - ny * 1.5}
+                      stroke={strokeColor}
+                      strokeWidth={2}
+                    />
+                    <line
+                      x1={s.sx + extNorm.x * 6}
+                      y1={s.sy + extNorm.y * 6}
+                      x2={e.sx + extNorm.x * 6}
+                      y2={e.sy + extNorm.y * 6}
+                      stroke={strokeColor}
+                      strokeWidth={0.8}
+                      strokeDasharray="2 2"
+                    />
+                  </>
+                )}
+                {role === "waist_window" && (
+                  <>
+                    <line
+                      x1={s.sx + nx * 2}
+                      y1={s.sy + ny * 2}
+                      x2={e.sx + nx * 2}
+                      y2={e.sy + ny * 2}
+                      stroke={strokeColor}
+                      strokeWidth={1.2}
+                    />
+                    <line
+                      x1={s.sx - nx * 2}
+                      y1={s.sy - ny * 2}
+                      x2={e.sx - nx * 2}
+                      y2={e.sy - ny * 2}
+                      stroke={strokeColor}
+                      strokeWidth={1.2}
+                    />
+                  </>
+                )}
+                {role === "high_side_window" && (
+                  <>
+                    <line
+                      x1={s.sx}
+                      y1={s.sy}
+                      x2={e.sx}
+                      y2={e.sy}
+                      stroke={strokeColor}
+                      strokeWidth={1.5}
+                      strokeDasharray="4 2"
+                    />
+                    <text
+                      x={midX + extNorm.x * 9}
+                      y={midY + extNorm.y * 9}
+                      textAnchor="middle"
+                      fill={strokeColor}
+                      fontSize={8}
+                    >
+                      H
+                    </text>
+                  </>
+                )}
+                {!isWindow && (
+                  <>
+                    <line
+                      x1={s.sx}
+                      y1={s.sy}
+                      x2={e.sx}
+                      y2={e.sy}
+                      stroke={strokeColor}
+                      strokeWidth={role === "entrance_door" ? 4.5 : 3}
+                    />
+                    {paths.map((d, idx) => (
+                      <path
+                        key={`${opening.id}-p-${idx}`}
+                        d={d}
+                        fill={
+                          opening.kind === "sliding_door"
+                            ? "none"
+                            : role === "entrance_door"
+                              ? "rgba(245, 158, 11, 0.18)"
+                              : "rgba(251, 146, 60, 0.14)"
+                        }
+                        stroke={strokeColor}
+                        strokeWidth={opening.kind === "sliding_door" ? 1.5 : 1}
+                        strokeDasharray={
+                          opening.kind === "sliding_door" ? undefined : "3 2"
+                        }
+                      />
+                    ))}
+                    {role === "entrance_door" && (
+                      <>
+                        <polygon
+                          points={`${midX + extNorm.x * 4},${midY + extNorm.y * 4} ${midX + extNorm.x * 12 - (dx / len) * 5},${midY + extNorm.y * 12 - (dy / len) * 5} ${midX + extNorm.x * 12 + (dx / len) * 5},${midY + extNorm.y * 12 + (dy / len) * 5}`}
+                          fill="#f59e0b"
+                        />
+                        <text
+                          x={midX + extNorm.x * 22}
+                          y={midY + extNorm.y * 22 + 3}
+                          textAnchor="middle"
+                          fill="#fbbf24"
+                          fontSize={9}
+                          fontWeight={700}
+                        >
+                          玄関
+                        </text>
+                      </>
+                    )}
+                    {role === "service_door" && (
+                      <rect
+                        x={midX + extNorm.x * 7 - 5}
+                        y={midY + extNorm.y * 7 - 3}
+                        width={10}
+                        height={6}
+                        fill="none"
+                        stroke={strokeColor}
+                        strokeWidth={1}
+                      />
+                    )}
+                  </>
+                )}
               </g>
             );
           })}
         </g>
+
+        {/* Layer 6.5: 全館静的動線オーバーレイ */}
+        {showCirculation &&
+          displayFloor &&
+          viewModel.floorplan.circulation && (
+            <g data-layer="circulation" pointerEvents="none">
+              {viewModel.floorplan.circulation.edges
+                .filter((e) => e.floor_id === displayFloor.id)
+                .map((e, idx) => {
+                  const a = mmToScreen(e.from, viewport);
+                  const b = mmToScreen(e.to, viewport);
+                  const stroke =
+                    e.kind === "exterior_door"
+                      ? "#f59e0b"
+                      : e.kind === "exterior_sweep_window"
+                        ? "#38bdf8"
+                        : e.kind === "stair_entry" || e.kind === "stair_exit"
+                          ? "#a855f7"
+                          : e.kind === "open_passage"
+                            ? "#10b981"
+                            : "#22c55e";
+                  return (
+                    <line
+                      key={`circ-edge-${idx}`}
+                      x1={a.sx}
+                      y1={a.sy}
+                      x2={b.sx}
+                      y2={b.sy}
+                      stroke={stroke}
+                      strokeWidth={e.kind === "exterior_door" ? 3 : 2}
+                      strokeDasharray={
+                        e.kind === "exterior_sweep_window" ? "6 4" : undefined
+                      }
+                      opacity={0.85}
+                    />
+                  );
+                })}
+              {displayFloor.rooms
+                .filter((r) =>
+                  viewModel.floorplan.circulation!.unreachable_room_ids.includes(
+                    r.id,
+                  ),
+                )
+                .map((r) => {
+                  const pts = r.polygon
+                    .map((p) => {
+                      const sp = mmToScreen(p, viewport);
+                      return `${sp.sx},${sp.sy}`;
+                    })
+                    .join(" ");
+                  return (
+                    <polygon
+                      key={`circ-unreach-${r.id}`}
+                      points={pts}
+                      fill="rgba(239, 68, 68, 0.14)"
+                      stroke="#ef4444"
+                      strokeWidth={2}
+                      strokeDasharray="6 4"
+                    />
+                  );
+                })}
+              {viewModel.floorplan.circulation.blocked_points
+                .filter((bp) => bp.floor_id === displayFloor.id)
+                .map((bp, idx) => {
+                  const sp = mmToScreen(bp.point, viewport);
+                  return (
+                    <g key={`circ-block-${idx}`} transform={`translate(${sp.sx},${sp.sy})`}>
+                      <circle r={7} fill="#ef4444" opacity={0.9} />
+                      <line x1={-3.5} y1={-3.5} x2={3.5} y2={3.5} stroke="#fff" strokeWidth={1.6} />
+                      <line x1={3.5} y1={-3.5} x2={-3.5} y2={3.5} stroke="#fff" strokeWidth={1.6} />
+                    </g>
+                  );
+                })}
+            </g>
+          )}
+
+        {/* Layer 6.8: 外周寸法線 */}
+        {showDimensions && (displayFloor?.outer_dimensions ?? []).length > 0 && (
+          <g data-layer="outer-dimensions" pointerEvents="none">
+            {(displayFloor?.outer_dimensions ?? []).map((dim, idx) => {
+              const a = mmToScreen(dim.start, viewport);
+              const b = mmToScreen(dim.end, viewport);
+              const offPx = Math.max(18, dim.offset_mm * viewport.pxPerMm);
+              const isShaku = viewModel.properties.module_grid.kind === "shaku910";
+              const kenText = isShaku
+                ? ` (${(dim.length_mm / 1820).toFixed(1)}間)`
+                : "";
+              const label = `${dim.length_mm.toLocaleString("ja-JP")}mm${kenText}`;
+              let x1 = a.sx;
+              let y1 = a.sy;
+              let x2 = b.sx;
+              let y2 = b.sy;
+              if (dim.side_name === "south") {
+                y1 += offPx;
+                y2 += offPx;
+              } else if (dim.side_name === "north") {
+                y1 -= offPx;
+                y2 -= offPx;
+              } else if (dim.side_name === "west") {
+                x1 -= offPx;
+                x2 -= offPx;
+              } else if (dim.side_name === "east") {
+                x1 += offPx;
+                x2 += offPx;
+              }
+              const mx = (x1 + x2) / 2;
+              const my = (y1 + y2) / 2;
+              return (
+                <g key={`dim-${idx}`}>
+                  <line
+                    x1={x1}
+                    y1={y1}
+                    x2={x2}
+                    y2={y2}
+                    stroke="#64748b"
+                    strokeWidth={1}
+                  />
+                  <line
+                    x1={a.sx}
+                    y1={a.sy}
+                    x2={x1}
+                    y2={y1}
+                    stroke="#475569"
+                    strokeWidth={0.7}
+                    strokeDasharray="2 2"
+                  />
+                  <line
+                    x1={b.sx}
+                    y1={b.sy}
+                    x2={x2}
+                    y2={y2}
+                    stroke="#475569"
+                    strokeWidth={0.7}
+                    strokeDasharray="2 2"
+                  />
+                  <text
+                    x={mx}
+                    y={dim.side_name === "south" ? my + 11 : my - 4}
+                    textAnchor="middle"
+                    fill="#94a3b8"
+                    fontSize={9}
+                  >
+                    {label}
+                  </text>
+                </g>
+              );
+            })}
+          </g>
+        )}
 
         {/* Layer 7: ドラッグゴースト & ハイライト */}
         <g data-layer="overlay">

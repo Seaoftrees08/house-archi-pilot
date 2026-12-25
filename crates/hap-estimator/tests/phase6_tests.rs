@@ -40,6 +40,7 @@ fn t_c01_exact_100sqm_standard_wood_estimate_and_grade_switching() {
         columns: vec![],
         openings: vec![],
         stairs: vec![],
+        fixtures: Vec::new(),
     });
 
     let est = estimate_project(&doc).expect("estimate must succeed");
@@ -90,6 +91,7 @@ fn t_c02_zero_rooms_and_void_area_factor() {
         columns: vec![],
         openings: vec![],
         stairs: vec![],
+        fixtures: Vec::new(),
     });
 
     let est_void = estimate_project(&doc).unwrap();
@@ -143,6 +145,7 @@ fn t_c03_invalid_void_factor_and_large_area_safety() {
         columns: vec![],
         openings: vec![],
         stairs: vec![],
+        fixtures: Vec::new(),
     });
     assert!(matches!(
         estimate_project(&doc_huge),

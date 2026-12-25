@@ -219,6 +219,7 @@ fn review_fix_brief_only_allows_draft_errors_and_incremental_respects_brief_hall
         columns: vec![],
         openings: vec![],
         stairs: vec![],
+        fixtures: Vec::new(),
     });
     let inc_engine = PatchEngine::new(base);
     let worsen_batch = PatchBatch {

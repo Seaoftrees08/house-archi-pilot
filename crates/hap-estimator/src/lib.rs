@@ -1,4 +1,4 @@
-use hap_geometry::checked_abs_double_area;
+use hap_geometry::{checked_abs_double_area, compute_floor_legal_areas};
 use hap_model::{
     ConstructionMethod, EstimateGrade, FloorId, ProjectDocument, RoomId, RoomKind, SQM_PER_TSUBO,
 };
@@ -25,6 +25,12 @@ pub struct FloorEstimate {
     pub floor_area_m2: f64,
     pub void_area_m2: f64,
     pub construction_area_m2: f64,
+    #[serde(default)]
+    pub stair_area_m2: f64,
+    #[serde(default)]
+    pub balcony_floor_taxable_m2: f64,
+    #[serde(default)]
+    pub balcony_building_taxable_m2: f64,
     pub rooms: Vec<RoomEstimate>,
 }
 
@@ -84,31 +90,20 @@ pub fn estimate_project(doc: &ProjectDocument) -> Result<EstimateSummary, Estima
         .unwrap_or_else(|| default_unit_price_jpy_per_tsubo(profile.grade));
     let method_factor = construction_method_factor(doc.building.construction_method);
 
-    let mut total_floor_double_mm2: i128 = 0;
-    let mut total_void_double_mm2: i128 = 0;
+    let mut total_floor_area_m2: f64 = 0.0;
+    let mut total_void_area_m2: f64 = 0.0;
+    let mut total_balcony_exempt_m2: f64 = 0.0;
     let mut floor_breakdown = Vec::with_capacity(doc.building.floors.len());
 
     let mut floors_sorted: Vec<_> = doc.building.floors.iter().collect();
     floors_sorted.sort_by_key(|f| f.floor_index);
 
     for floor in floors_sorted {
-        let mut floor_double_mm2: i128 = 0;
-        let mut void_double_mm2: i128 = 0;
         let mut room_estimates = Vec::with_capacity(floor.rooms.len());
-
         for room in &floor.rooms {
             let area2 =
                 checked_abs_double_area(&room.polygon).ok_or(EstimatorError::NumericOverflow)?;
             let is_void = room.is_void || room.kind == RoomKind::Void;
-            if is_void {
-                void_double_mm2 = void_double_mm2
-                    .checked_add(area2)
-                    .ok_or(EstimatorError::NumericOverflow)?;
-            } else {
-                floor_double_mm2 = floor_double_mm2
-                    .checked_add(area2)
-                    .ok_or(EstimatorError::NumericOverflow)?;
-            }
             room_estimates.push(RoomEstimate {
                 room_id: room.id,
                 room_name: room.name.clone(),
@@ -117,16 +112,22 @@ pub fn estimate_project(doc: &ProjectDocument) -> Result<EstimateSummary, Estima
             });
         }
 
-        total_floor_double_mm2 = total_floor_double_mm2
-            .checked_add(floor_double_mm2)
-            .ok_or(EstimatorError::NumericOverflow)?;
-        total_void_double_mm2 = total_void_double_mm2
-            .checked_add(void_double_mm2)
-            .ok_or(EstimatorError::NumericOverflow)?;
+        let legal = compute_floor_legal_areas(floor);
+        let floor_area_m2 = legal.legal_floor_area_m2;
+        let void_area_m2 = legal.void_area_m2;
+        let construction_area_m2 =
+            floor_area_m2 + (void_area_m2 + legal.balcony_floor_exempt_m2) * factor;
 
-        let floor_area_m2 = floor_double_mm2 as f64 / 2_000_000.0;
-        let void_area_m2 = void_double_mm2 as f64 / 2_000_000.0;
-        let construction_area_m2 = floor_area_m2 + void_area_m2 * factor;
+        if !floor_area_m2.is_finite()
+            || !void_area_m2.is_finite()
+            || !construction_area_m2.is_finite()
+        {
+            return Err(EstimatorError::NumericOverflow);
+        }
+
+        total_floor_area_m2 += floor_area_m2;
+        total_void_area_m2 += void_area_m2;
+        total_balcony_exempt_m2 += legal.balcony_floor_exempt_m2;
 
         floor_breakdown.push(FloorEstimate {
             floor_id: floor.id,
@@ -135,13 +136,15 @@ pub fn estimate_project(doc: &ProjectDocument) -> Result<EstimateSummary, Estima
             floor_area_m2,
             void_area_m2,
             construction_area_m2,
+            stair_area_m2: legal.stair_area_m2,
+            balcony_floor_taxable_m2: legal.balcony_floor_taxable_m2,
+            balcony_building_taxable_m2: legal.balcony_building_taxable_m2,
             rooms: room_estimates,
         });
     }
 
-    let total_floor_area_m2 = total_floor_double_mm2 as f64 / 2_000_000.0;
-    let total_void_area_m2 = total_void_double_mm2 as f64 / 2_000_000.0;
-    let construction_area_m2 = total_floor_area_m2 + total_void_area_m2 * factor;
+    let construction_area_m2 =
+        total_floor_area_m2 + (total_void_area_m2 + total_balcony_exempt_m2) * factor;
     let tsubo = construction_area_m2 / SQM_PER_TSUBO;
 
     let price_f64 = tsubo * (unit_price as f64) * method_factor;

@@ -119,6 +119,7 @@ fn t_t01_dirty_flag_undo_redo_and_selection_lock_inheritance() {
                         columns: vec![],
                         openings: vec![],
                         stairs: vec![],
+                        fixtures: Vec::new(),
                     },
                 },
             ],

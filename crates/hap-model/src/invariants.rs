@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    ALL_DESIGN_PRINCIPLE_AXES, ColumnId, CoreError, DesignPrincipleAxis, FloorId,
+    ALL_DESIGN_PRINCIPLE_AXES, ColumnId, CoreError, DesignPrincipleAxis, FixtureId, FloorId,
     MAX_DESIGN_BRIEF_AVOIDS, MAX_DESIGN_BRIEF_ITEM_CHARS, MAX_DESIGN_BRIEF_MUST_HAVES,
     MAX_DESIGN_BRIEF_TRADEOFF_CHARS, ModuleGrid, OpeningId, ProjectDocument, RoofKind, RoomId,
     StairId, WallId,
@@ -89,6 +89,7 @@ impl ProjectDocument {
         let mut seen_columns: BTreeSet<ColumnId> = BTreeSet::new();
         let mut seen_openings: BTreeSet<OpeningId> = BTreeSet::new();
         let mut seen_stairs: BTreeSet<StairId> = BTreeSet::new();
+        let mut seen_fixtures: BTreeSet<FixtureId> = BTreeSet::new();
 
         for floor in &self.building.floors {
             if !seen_floors.insert(floor.id) {
@@ -231,6 +232,32 @@ impl ProjectDocument {
                     return Err(CoreError::InvariantViolation {
                         code: "HAP-MODEL-118",
                         message: format!("stair {} has invalid geometry/dimensions", stair.id),
+                    });
+                }
+            }
+
+            for fixture in &floor.fixtures {
+                if !seen_fixtures.insert(fixture.id) {
+                    return Err(CoreError::InvariantViolation {
+                        code: "HAP-MODEL-120",
+                        message: format!("duplicate fixture id {}", fixture.id),
+                    });
+                }
+                if fixture.width.0 <= 0 || fixture.depth.0 <= 0 || fixture.height.0 <= 0 {
+                    return Err(CoreError::InvariantViolation {
+                        code: "HAP-MODEL-119",
+                        message: format!("fixture {} has non-positive dimensions", fixture.id),
+                    });
+                }
+                if let Some(rid) = fixture.room_id
+                    && !floor.rooms.iter().any(|r| r.id == rid)
+                {
+                    return Err(CoreError::InvariantViolation {
+                        code: "HAP-MODEL-119",
+                        message: format!(
+                            "fixture {} references missing room {} on floor {}",
+                            fixture.id, rid, floor.id
+                        ),
                     });
                 }
             }

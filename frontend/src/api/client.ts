@@ -318,6 +318,23 @@ export function createInMemoryMockClient(initial?: ViewModel): HapClient {
         }
         case "select_element": {
           vm.properties.selection = command.target;
+          if (command.target.kind === "fixture") {
+            const targetId = command.target.id;
+            let matched: typeof vm.properties.selected_properties = null;
+            for (const f of vm.floorplan.floors) {
+              const fx = (f.fixtures ?? []).find((x) => x.id === targetId);
+              if (fx) {
+                matched = {
+                  kind: "fixture",
+                  floor_id: f.id,
+                  fixture: structuredClone(fx),
+                  is_effectively_locked: fx.is_locked,
+                };
+                break;
+              }
+            }
+            vm.properties.selected_properties = matched;
+          }
           events.push({ event: "selection_changed", target: command.target });
           break;
         }
@@ -344,6 +361,49 @@ export function createInMemoryMockClient(initial?: ViewModel): HapClient {
           for (const op of command.batch.operations) {
             if (op.op === "update_design_brief") {
               vm.design_brief = op.brief ? structuredClone(op.brief) : null;
+            } else if (op.op === "update_circulation_preferences") {
+              vm.properties.circulation_preferences = structuredClone(
+                op.preferences,
+              );
+            } else if (op.op === "add_fixture" || op.op === "update_fixture") {
+              const floor = vm.floorplan.floors.find((f) => f.id === op.floor_id);
+              if (floor) {
+                const list = floor.fixtures ?? [];
+                const fx = op.fixture;
+                const dto = {
+                  id: fx.id,
+                  room_id: fx.room_id ?? null,
+                  name: fx.name,
+                  spec: structuredClone(fx.spec),
+                  origin: { ...fx.origin },
+                  polygon: [
+                    { x: fx.origin.x, y: fx.origin.y },
+                    { x: fx.origin.x + fx.width, y: fx.origin.y },
+                    { x: fx.origin.x + fx.width, y: fx.origin.y + fx.depth },
+                    { x: fx.origin.x, y: fx.origin.y + fx.depth },
+                  ],
+                  facing: fx.facing,
+                  width_mm: fx.width,
+                  depth_mm: fx.depth,
+                  height_mm: fx.height,
+                  elevation_mm: fx.elevation ?? 0,
+                  preset_id: fx.preset_id ?? null,
+                  is_auto_placed: false,
+                  is_locked: false,
+                };
+                const idx = list.findIndex((x) => x.id === fx.id);
+                floor.fixtures =
+                  idx >= 0
+                    ? list.map((x, i) => (i === idx ? dto : x))
+                    : [...list, dto];
+              }
+            } else if (op.op === "remove_fixture") {
+              const floor = vm.floorplan.floors.find((f) => f.id === op.floor_id);
+              if (floor) {
+                floor.fixtures = (floor.fixtures ?? []).filter(
+                  (x) => x.id !== op.fixture_id,
+                );
+              }
             }
           }
           vm.properties.revision += 1;

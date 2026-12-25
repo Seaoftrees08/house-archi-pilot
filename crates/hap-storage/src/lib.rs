@@ -479,7 +479,7 @@ fn read_zip_entry(
 fn migrate_project_json(schema_version: u32, raw_bytes: &[u8]) -> Result<Vec<u8>, StorageError> {
     match schema_version {
         SCHEMA_VERSION => Ok(raw_bytes.to_vec()),
-        1 => {
+        1 | 2 => {
             let mut val: serde_json::Value = serde_json::from_slice(raw_bytes)?;
             let obj = val.as_object_mut().ok_or_else(|| {
                 StorageError::Json(serde_json::Error::io(std::io::Error::new(

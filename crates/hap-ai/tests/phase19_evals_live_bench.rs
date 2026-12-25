@@ -391,6 +391,7 @@ fn empty_site_engine(w: i64, h: i64, road_edge_idx: usize) -> PatchEngine {
         columns: Vec::new(),
         openings: Vec::new(),
         stairs: Vec::new(),
+        fixtures: Vec::new(),
     });
     let mut engine = PatchEngine::new(doc);
     engine.set_validation_config(ValidationConfig {

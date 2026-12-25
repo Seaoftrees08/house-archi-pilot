@@ -795,6 +795,13 @@ export function App({ client: providedClient }: AppProps) {
                 <BottomPanel
                   viewModel={viewModel}
                   onJumpToDiagnostic={(d) => void handleJumpToDiagnostic(d)}
+                  onRequestAiFix={(d) => {
+                    useUiStore.getState().setRightSidebarOpen(true);
+                    useUiStore.getState().setRightSidebarTab("ai_chat");
+                    void handleSubmitAiPrompt(
+                      `診断 [${d.rule_id}]「${d.message}」を解消する修正案を提案してください。`,
+                    );
+                  }}
                 />
               </div>
             </>

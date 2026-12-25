@@ -83,7 +83,8 @@ fn check_locks(engine: &PatchEngine, scope: &BlueprintScope) -> Result<(), Bluep
                 || !locks.locked_walls.is_empty()
                 || !locks.locked_columns.is_empty()
                 || !locks.locked_openings.is_empty()
-                || !locks.locked_stairs.is_empty();
+                || !locks.locked_stairs.is_empty()
+                || !locks.locked_fixtures.is_empty();
             if any_lock {
                 return Err(BlueprintCompileError::DocumentContainsLockedElement);
             }
@@ -115,6 +116,10 @@ fn check_locks(engine: &PatchEngine, scope: &BlueprintScope) -> Result<(), Bluep
                     .stairs
                     .iter()
                     .any(|s| locks.locked_stairs.contains(&s.id))
+                || floor
+                    .fixtures
+                    .iter()
+                    .any(|fx| locks.locked_fixtures.contains(&fx.id))
                 || doc.building.floors.iter().any(|f| {
                     f.stairs.iter().any(|s| {
                         (s.from_floor == *floor_id || s.to_floor == *floor_id)
@@ -1577,21 +1582,40 @@ pub fn compile_floorplan_blueprint(
             let x1 = x0 + st.rect.w as i64 * cell_mm;
             let y1 = y0 + st.rect.h as i64 * cell_mm;
             let short_mm = ((st.rect.w.min(st.rect.h)) as i64 * cell_mm).clamp(750, 910);
+            let fp = vec![
+                Point2::new(x0, y0),
+                Point2::new(x1, y0),
+                Point2::new(x1, y1),
+                Point2::new(x0, y1),
+            ];
+            let mut effective_corner = st.corner_style;
+            if st.kind == hap_model::StairKind::UShaped
+                && st.corner_style == hap_model::StairCornerStyle::FlatLanding
+                && st.rect.w.max(st.rect.h) as i64 * cell_mm <= 1_820
+            {
+                effective_corner = hap_model::StairCornerStyle::Winder2Per90;
+            }
+            let (rec_steps, rec_riser, rec_tread) =
+                hap_validator::geometry::recommended_stair_dimensions(
+                    floor_height,
+                    st.kind,
+                    &fp,
+                    effective_corner,
+                );
             built_stairs.push(Stair {
                 id: StairId::new_v4(),
                 kind: st.kind,
-                footprint: vec![
-                    Point2::new(x0, y0),
-                    Point2::new(x1, y0),
-                    Point2::new(x1, y1),
-                    Point2::new(x0, y1),
-                ],
+                footprint: fp,
                 width: Mm(short_mm),
-                step_count: 14,
-                riser_height: Mm((floor_height.0 / 14).max(180)),
-                tread_depth: Mm(220),
+                step_count: rec_steps,
+                riser_height: rec_riser,
+                tread_depth: rec_tread,
                 from_floor: floor_id,
                 to_floor,
+                entry_side: Some(st.entry_side_1f),
+                exit_side: Some(st.exit_side_2f),
+                turn_direction: st.turn_direction,
+                corner_style: effective_corner,
             });
         }
 
@@ -1942,6 +1966,59 @@ pub fn compile_floorplan_blueprint(
             }
         }
 
+        // Step 5b: 玄関外壁ドア自動補完（CIRC-001 回避）
+        if bf.floor_index == 1 {
+            let has_explicit_ent_door = bf.doors.iter().any(|d| {
+                d.from == "EXTERIOR"
+                    && key_to_idx
+                        .get(&d.to)
+                        .is_some_and(|&i| raster.rooms[i].kind == RoomKind::Entrance)
+            });
+            if !has_explicit_ent_door
+                && let Some((ent_idx, _)) = raster
+                    .rooms
+                    .iter()
+                    .enumerate()
+                    .find(|(_, m)| m.kind == RoomKind::Entrance)
+            {
+                let target_side = zoning.map(|z| z.entrance_side);
+                let mut ext_candidates: Vec<&MergedWall> = merged_walls
+                    .iter()
+                    .filter(|mw| {
+                        mw.wall.role == WallRole::Exterior
+                            && (mw.owner_pair.0 == CellOwner::Room(ent_idx)
+                                || mw.owner_pair.1 == CellOwner::Room(ent_idx))
+                    })
+                    .collect();
+                ext_candidates.sort_by_key(|mw| {
+                    let side_match = if target_side.is_some() && mw.exterior_side == target_side {
+                        0
+                    } else {
+                        1
+                    };
+                    (side_match, -wall_len_mm(&mw.wall))
+                });
+                for mw in ext_candidates {
+                    if let Some((op, is_hugged)) = place_door_with_corner_hug(
+                        &mw.wall,
+                        DoorPreference::Hinged,
+                        900,
+                        2_100,
+                        &built_walls,
+                        &built_stairs,
+                        &built_openings,
+                    ) {
+                        built_openings.push((op, mw.wall.clone()));
+                        total_doors += 1;
+                        if is_hugged {
+                            hugged_doors += 1;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
         // Step 6: 窓自動配置
         for win in &bf.windows {
             let Some(&r_idx) = key_to_idx.get(&win.room) else {
@@ -1961,6 +2038,62 @@ pub fn compile_floorplan_blueprint(
                 if let Some(op) = place_window_on_wall(&mw.wall, win.style, &built_openings) {
                     built_openings.push((op, mw.wall.clone()));
                     break;
+                }
+            }
+        }
+
+        // Step 6b: 採光 1/7（LAW-002）安全自動補完
+        // ・2F以上の非バルコニー外壁では絶対に sill_height=0（掃き出し窓）にしない
+        // ・耐力壁の隅角部クリアランス（>= 455mm）を破壊しない範囲で腰高窓のみ補完
+        for (r_idx, meta) in raster.rooms.iter().enumerate() {
+            if !matches!(meta.kind, RoomKind::Living | RoomKind::Bedroom) {
+                continue;
+            }
+            let room_area_m2 = built_rooms
+                .iter()
+                .find(|r| r.name == meta.name && r.kind == meta.kind)
+                .map(|r| hap_validator::geometry::abs_double_area(&r.polygon) as f64 / 2_000_000.0)
+                .unwrap_or(0.0);
+            let required_m2 = room_area_m2 / 7.0;
+            let mut cur_win_m2: f64 = built_openings
+                .iter()
+                .filter(|(o, w)| {
+                    matches!(o.kind, OpeningKind::Window | OpeningKind::FixedWindow)
+                        && w.role == WallRole::Exterior
+                        && merged_walls.iter().any(|mw| {
+                            mw.wall.id == w.id
+                                && (mw.owner_pair.0 == CellOwner::Room(r_idx)
+                                    || mw.owner_pair.1 == CellOwner::Room(r_idx))
+                        })
+                })
+                .map(|(o, _)| (o.width.0 as f64 / 1000.0) * (o.height.0 as f64 / 1000.0))
+                .sum();
+            if cur_win_m2 + 1e-6 >= required_m2 {
+                continue;
+            }
+            let mut ext_candidates: Vec<&MergedWall> = merged_walls
+                .iter()
+                .filter(|mw| {
+                    mw.wall.role == WallRole::Exterior
+                        && (mw.owner_pair.0 == CellOwner::Room(r_idx)
+                            || mw.owner_pair.1 == CellOwner::Room(r_idx))
+                })
+                .collect();
+            ext_candidates.sort_by_key(|mw| -wall_len_mm(&mw.wall));
+            for mw in ext_candidates {
+                if cur_win_m2 + 1e-6 >= required_m2 {
+                    break;
+                }
+                let margin = if mw.wall.is_load_bearing { 455 } else { 150 };
+                if wall_len_mm(&mw.wall) < 900 + margin * 2 {
+                    continue;
+                }
+                // 2F以上非バルコニーは必ず腰高窓 (sill=900mm) のみ
+                if let Some(op) =
+                    place_window_on_wall(&mw.wall, WindowStyle::StandardWindow, &built_openings)
+                {
+                    cur_win_m2 += (op.width.0 as f64 / 1000.0) * (op.height.0 as f64 / 1000.0);
+                    built_openings.push((op, mw.wall.clone()));
                 }
             }
         }
@@ -2068,6 +2201,7 @@ pub fn compile_floorplan_blueprint(
                             columns: Vec::new(),
                             openings: Vec::new(),
                             stairs: Vec::new(),
+                            fixtures: Vec::new(),
                         },
                     });
                 } else {
@@ -2224,7 +2358,7 @@ pub fn compile_floorplan_blueprint(
                     .into_iter()
                     .filter(|d| {
                         d.severity == Severity::Error
-                            && d.rule_id.starts_with("PLAN-")
+                            && (d.rule_id.starts_with("PLAN-") || d.rule_id.starts_with("STAIR-"))
                             && d.floor_id.is_some_and(|fid| fid != *floor_id)
                     })
                     .filter_map(|d| d.floor_id.map(|fid| (d.rule_id, fid, d.target_ids)))
@@ -2268,7 +2402,7 @@ pub fn compile_floorplan_blueprint(
             let mut report = hap_validator::validate_document(check_engine.document(), &full_cfg);
             for d in &mut report.diagnostics {
                 if d.severity == Severity::Error
-                    && d.rule_id.starts_with("PLAN-")
+                    && (d.rule_id.starts_with("PLAN-") || d.rule_id.starts_with("STAIR-"))
                     && let Some(fid) = d.floor_id
                     && fid != *floor_id
                     && preexisting_other_floor_plan_errors.contains(&(

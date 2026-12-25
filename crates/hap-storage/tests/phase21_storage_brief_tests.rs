@@ -24,7 +24,7 @@ impl Drop for TempDirGuard {
 #[test]
 fn t21_01_savefile_roundtrip_with_and_without_design_brief() {
     let dir = TempDirGuard::new("hap-t21-01-storage");
-    assert_eq!(SCHEMA_VERSION, 2);
+    assert_eq!(SCHEMA_VERSION, 3);
 
     // 1. design_brief = None
     let doc_none = sample_two_story_house();
