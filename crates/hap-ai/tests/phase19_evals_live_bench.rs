@@ -143,6 +143,14 @@ impl LlmProvider for CaseInstrumentedProvider {
         self.gate.inner.is_local()
     }
 
+    fn supports_native_web_search(&self) -> bool {
+        self.gate.inner.supports_native_web_search()
+    }
+
+    fn supports_image_attachments(&self) -> bool {
+        self.gate.inner.supports_image_attachments()
+    }
+
     async fn generate(&self, request: LlmRequest) -> Result<LlmResponse, AiProviderError> {
         let wait_ms = self.gate.acquire_pace_slot().await;
 
