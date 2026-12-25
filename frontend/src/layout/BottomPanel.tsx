@@ -6,12 +6,16 @@ interface BottomPanelProps {
   viewModel: ViewModel;
   onJumpToDiagnostic: (diag: Diagnostic) => void;
   onRequestAiFix?: (diag: Diagnostic) => void;
+  onExportDiagnostics?: () => void;
+  onCopyDiagnostics?: () => void;
 }
 
 export function BottomPanel({
   viewModel,
   onJumpToDiagnostic,
   onRequestAiFix,
+  onExportDiagnostics,
+  onCopyDiagnostics,
 }: BottomPanelProps) {
   const bottomPanelTab = useUiStore((s) => s.bottomPanelTab);
   const setBottomPanelTab = useUiStore((s) => s.setBottomPanelTab);
@@ -64,22 +68,61 @@ export function BottomPanel({
             onSelectDiagnostic={onJumpToDiagnostic}
             onRequestAiFix={onRequestAiFix}
           />
-        ) : trace ? (
-          <div className="trace-view">
-            <div>
-              <strong>Run:</strong> {trace.run_id} | <strong>Provider:</strong>{" "}
-              {trace.provider_id} ({trace.model_name}) | <strong>Stop:</strong>{" "}
-              {trace.stop_reason} | <strong>Retries:</strong>{" "}
-              {trace.retry_count} | <strong>Latency:</strong> {trace.latency_ms}ms
-            </div>
-            <div>
-              <strong>Tokens:</strong> in={trace.token_usage.input_tokens}, out=
-              {trace.token_usage.output_tokens} | <strong>Tools:</strong>{" "}
-              {trace.tool_calls.join(" -> ")}
-            </div>
-          </div>
         ) : (
-          <p className="muted-text">AI実行トレースはまだありません。</p>
+          <div className="trace-view">
+            {(onExportDiagnostics || onCopyDiagnostics) && (
+              <div
+                className="trace-actions"
+                style={{
+                  display: "flex",
+                  gap: "8px",
+                  marginBottom: "8px",
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                }}
+              >
+                {onExportDiagnostics && (
+                  <button
+                    type="button"
+                    className="ai-header-btn"
+                    onClick={onExportDiagnostics}
+                    title="秘密情報を自動除外したバグ報告用診断レポート(.json)を保存"
+                  >
+                    診断ログを保存 (.json)
+                  </button>
+                )}
+                {onCopyDiagnostics && (
+                  <button
+                    type="button"
+                    className="ai-header-btn"
+                    onClick={onCopyDiagnostics}
+                    title="秘密情報を自動除外した診断レポートJSONをクリップボードへコピー"
+                  >
+                    診断JSONをコピー
+                  </button>
+                )}
+              </div>
+            )}
+            {trace ? (
+              <>
+                <div>
+                  <strong>Run:</strong> {trace.run_id} |{" "}
+                  <strong>Provider:</strong> {trace.provider_id} (
+                  {trace.model_name}) | <strong>Stop:</strong>{" "}
+                  {trace.stop_reason} | <strong>Retries:</strong>{" "}
+                  {trace.retry_count} | <strong>Latency:</strong>{" "}
+                  {trace.latency_ms}ms
+                </div>
+                <div>
+                  <strong>Tokens:</strong> in={trace.token_usage.input_tokens},
+                  out={trace.token_usage.output_tokens} |{" "}
+                  <strong>Tools:</strong> {trace.tool_calls.join(" -> ")}
+                </div>
+              </>
+            ) : (
+              <p className="muted-text">AI実行トレースはまだありません。</p>
+            )}
+          </div>
         )}
       </div>
     </section>

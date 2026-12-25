@@ -189,6 +189,44 @@ export function App({ client: providedClient }: AppProps) {
     }
   }, [client, sendCommand, setStatusMessage, viewModel]);
 
+  const handleExportDiagnostics = useCallback(async () => {
+    try {
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+      const defaultName = `hap-diagnostics-${stamp}.json`;
+      if (client.pickDiagnosticExportFile && client.exportDiagnosticReport) {
+        const targetPath = await client.pickDiagnosticExportFile(defaultName);
+        if (!targetPath) return;
+        const savedPath = await client.exportDiagnosticReport(targetPath);
+        setStatusMessage(`診断ログを保存しました: ${savedPath}`);
+        return;
+      }
+      if (client.getDiagnosticReportJson) {
+        const json = await client.getDiagnosticReportJson();
+        const blob = new Blob([json], { type: "application/json;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = defaultName;
+        a.click();
+        URL.revokeObjectURL(url);
+        setStatusMessage(`診断ログをダウンロードしました: ${defaultName}`);
+      }
+    } catch (err) {
+      setStatusMessage(`診断ログの保存に失敗しました: ${String(err)}`);
+    }
+  }, [client, setStatusMessage]);
+
+  const handleCopyDiagnostics = useCallback(async () => {
+    try {
+      if (!client.getDiagnosticReportJson) return;
+      const json = await client.getDiagnosticReportJson();
+      await navigator.clipboard.writeText(json);
+      setStatusMessage("診断JSONをクリップボードへコピーしました");
+    } catch (err) {
+      setStatusMessage(`診断JSONのコピーに失敗しました: ${String(err)}`);
+    }
+  }, [client, setStatusMessage]);
+
   const handleSubmitAiPrompt = useCallback(
     async (
       prompt: string,
@@ -802,6 +840,8 @@ export function App({ client: providedClient }: AppProps) {
                       `診断 [${d.rule_id}]「${d.message}」を解消する修正案を提案してください。`,
                     );
                   }}
+                  onExportDiagnostics={() => void handleExportDiagnostics()}
+                  onCopyDiagnostics={() => void handleCopyDiagnostics()}
                 />
               </div>
             </>
