@@ -238,6 +238,7 @@ async fn t_18_04_parallel_sessions_optimistic_lock_and_legacy_migration() {
         diagnostics: vec![],
         questions: vec![],
         activities: vec![],
+        citations: vec![],
         timestamp: "12:00".to_string(),
     });
     save_project(&legacy_path, &legacy_doc, &[]).unwrap();

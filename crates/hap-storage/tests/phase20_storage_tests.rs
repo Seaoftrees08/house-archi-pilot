@@ -71,6 +71,7 @@ fn t_20_01_v2_activities_roundtrip_and_v1_migration_and_v3_rejection() {
         diagnostics: vec![],
         questions: vec![],
         activities: vec![activity.clone()],
+        citations: vec![],
         timestamp: "2026-12-23T11:00:00Z".to_string(),
     };
     doc.ai_chat_history.push(msg.clone());

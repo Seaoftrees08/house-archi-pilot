@@ -54,9 +54,11 @@ pub use reviewer::{
     execute_detached_review_with_activities, reviewer_system_instruction,
 };
 pub use settings::{
-    AiSettings, AiSettingsError, DEFAULT_PROVIDER_TIMEOUT_SECS, DEFAULT_REVIEWER_MAX_ROUNDS,
-    MAX_REVIEWER_MAX_ROUNDS, MIN_REVIEWER_MAX_ROUNDS, ProviderKind, ProviderProfile,
-    load_ai_settings, save_ai_settings, validate_cli_command,
+    AiSettings, AiSettingsError, DEFAULT_BRAVE_KEY_ID, DEFAULT_PROVIDER_TIMEOUT_SECS,
+    DEFAULT_REVIEWER_MAX_ROUNDS, DEFAULT_TAVILY_KEY_ID, DEFAULT_WEB_SEARCH_MAX_CALLS_PER_TURN,
+    MAX_REVIEWER_MAX_ROUNDS, MAX_WEB_SEARCH_CALLS_PER_TURN, MIN_REVIEWER_MAX_ROUNDS,
+    MIN_WEB_SEARCH_CALLS_PER_TURN, ProviderKind, ProviderProfile, WebSearchProviderKind,
+    WebSearchSettings, load_ai_settings, save_ai_settings, validate_cli_command,
 };
 pub use vault::{
     EncryptedVaultCredentialStore, InMemoryVaultBackend, LegacyCredentialMigrator,
