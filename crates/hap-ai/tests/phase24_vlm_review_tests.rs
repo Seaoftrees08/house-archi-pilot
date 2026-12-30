@@ -777,6 +777,7 @@ async fn t_st_05_auto_review_attaches_png_and_falls_back_on_http400() {
         context_str: "{}".to_string(),
         secrets: Vec::new(),
         max_retries: 1,
+        max_tool_steps: hap_ai::DEFAULT_MAX_TOOL_STEPS,
         conversation_history: Vec::new(),
         thinking_effort: ThinkingEffort::Low,
         reviewer: Some(ReviewerConfig {
@@ -1041,6 +1042,7 @@ async fn pr19_fix3_auto_review_round2_reuses_vlm_disabled_flag() {
         context_str: "{}".to_string(),
         secrets: Vec::new(),
         max_retries: 1,
+        max_tool_steps: hap_ai::DEFAULT_MAX_TOOL_STEPS,
         conversation_history: Vec::new(),
         thinking_effort: ThinkingEffort::Low,
         reviewer: Some(ReviewerConfig {

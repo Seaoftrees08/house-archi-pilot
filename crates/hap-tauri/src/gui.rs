@@ -1,12 +1,14 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use hap_app_api::ModuleGrid::Shaku910;
 use hap_app_api::{
     AiActivityEvent, AiCancelHandle, AiSettings, AppController, DomainEvent,
-    EncryptedVaultCredentialStore, ManagedCredentialStore, ModuleGrid, OsKeyringMasterKeyBackend,
-    ProviderKind, SecretRef, ThinkingEffort, UiCommand, UnavailableVaultCredentialStore, ViewModel,
+    EncryptedVaultCredentialStore, IPC_PROTOCOL_VERSION, IpcServerState, IpcSessionInfo,
+    LoopbackIpcHandle, ManagedCredentialStore, ModuleGrid, OsKeyringMasterKeyBackend, ProviderKind,
+    SecretRef, ThinkingEffort, UiCommand, UnavailableVaultCredentialStore, ViewModel,
+    start_loopback_ipc_server, write_ipc_session_file,
 };
 use tauri::{Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
@@ -16,9 +18,105 @@ use crate::{AiSettingsViewDto, TauriDispatchResponse};
 pub const DOMAIN_EVENT_CHANNEL: &str = "hap://domain-event";
 pub const KEYRING_SERVICE_NAME: &str = "house-archi-pilot";
 
+type IpcSessionMeta = Arc<Mutex<Option<(String, Option<String>)>>>;
+
 pub struct GuiAppState {
     pub controller: Arc<Mutex<AppController>>,
     pub active_cancels: Arc<Mutex<HashMap<String, (String, AiCancelHandle)>>>,
+    pub app_data_dir: PathBuf,
+    pub ipc_state: Arc<Mutex<IpcServerState>>,
+    pub ipc_handle: Arc<Mutex<Option<LoopbackIpcHandle>>>,
+    pub ipc_session_meta: IpcSessionMeta,
+}
+
+async fn sync_ipc_server(
+    controller: &Arc<Mutex<AppController>>,
+    ipc_state: &Arc<Mutex<IpcServerState>>,
+    ipc_handle: &Arc<Mutex<Option<LoopbackIpcHandle>>>,
+    ipc_session_meta: &IpcSessionMeta,
+    app_data_dir: &Path,
+) {
+    // ロック順序固定: controller を先に読み取り即解放してから ipc_* を更新する（同時保持禁止）
+    let snap = {
+        let Ok(guard) = controller.lock() else {
+            return;
+        };
+        (
+            guard.ai_settings().external_mcp_enabled,
+            guard.document().clone(),
+            guard.validation_config().clone(),
+            guard.has_pending_proposal(),
+            guard.current_file_path().map(ToOwned::to_owned),
+        )
+    };
+    let (enabled, doc, val_cfg, has_pending, project_path) = snap;
+    let project_id = doc.id.to_string();
+
+    if let Ok(mut st) = ipc_state.lock() {
+        st.document = doc;
+        st.validation_config = val_cfg;
+        st.has_pending_proposal = has_pending;
+    }
+
+    if !enabled {
+        let taken = ipc_handle.lock().ok().and_then(|mut g| g.take());
+        if let Some(handle) = taken {
+            handle.shutdown();
+        }
+        if let Ok(mut meta) = ipc_session_meta.lock() {
+            *meta = None;
+        }
+        return;
+    }
+
+    let existing_port_token = ipc_handle
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|h| (h.port, h.token.clone())));
+
+    match existing_port_token {
+        None => {
+            if let Ok(handle) = start_loopback_ipc_server(
+                Arc::clone(ipc_state),
+                Some(app_data_dir.to_path_buf()),
+                project_path.clone(),
+            )
+            .await
+                && let Ok(mut g) = ipc_handle.lock()
+            {
+                if g.is_none() {
+                    *g = Some(handle);
+                    if let Ok(mut meta) = ipc_session_meta.lock() {
+                        *meta = Some((project_id, project_path));
+                    }
+                } else {
+                    drop(g);
+                    handle.shutdown();
+                }
+            }
+        }
+        Some((port, token)) => {
+            let needs_refresh = ipc_session_meta
+                .lock()
+                .ok()
+                .is_some_and(|m| m.as_ref() != Some(&(project_id.clone(), project_path.clone())));
+            if needs_refresh {
+                let info = IpcSessionInfo {
+                    pid: std::process::id(),
+                    port,
+                    token,
+                    protocol_version: IPC_PROTOCOL_VERSION,
+                    project_id: project_id.clone(),
+                    project_path: project_path.clone(),
+                };
+                if write_ipc_session_file(app_data_dir, &info).is_ok()
+                    && let Ok(mut meta) = ipc_session_meta.lock()
+                {
+                    *meta = Some((project_id, project_path));
+                }
+            }
+        }
+    }
 }
 
 fn emit_events(app: &tauri::AppHandle, events: &[DomainEvent]) {
@@ -102,6 +200,14 @@ pub async fn dispatch_command(
     .map_err(|e| format!("dispatch_command worker failed: {e}"))??;
 
     emit_events(&app, &resp.events);
+    sync_ipc_server(
+        &state.controller,
+        &state.ipc_state,
+        &state.ipc_handle,
+        &state.ipc_session_meta,
+        &state.app_data_dir,
+    )
+    .await;
     Ok(resp)
 }
 
@@ -301,6 +407,14 @@ pub async fn submit_ai_prompt(
         TauriDispatchResponse { events, view_model }
     };
     emit_events(&app, &resp.events);
+    sync_ipc_server(
+        &state.controller,
+        &state.ipc_state,
+        &state.ipc_handle,
+        &state.ipc_session_meta,
+        &state.app_data_dir,
+    )
+    .await;
     Ok(resp)
 }
 
@@ -400,6 +514,14 @@ pub async fn request_ai_review(
         TauriDispatchResponse { events, view_model }
     };
     emit_events(&app, &resp.events);
+    sync_ipc_server(
+        &state.controller,
+        &state.ipc_state,
+        &state.ipc_handle,
+        &state.ipc_session_meta,
+        &state.app_data_dir,
+    )
+    .await;
     Ok(resp)
 }
 
@@ -457,6 +579,14 @@ pub async fn update_ai_settings(
     .map_err(|e| format!("update_ai_settings worker failed: {e}"))??;
 
     emit_events(&app, &events);
+    sync_ipc_server(
+        &state.controller,
+        &state.ipc_state,
+        &state.ipc_handle,
+        &state.ipc_session_meta,
+        &state.app_data_dir,
+    )
+    .await;
     Ok(dto)
 }
 
@@ -728,9 +858,56 @@ pub fn run() {
                 eprintln!("warning: failed to hydrate credentials on startup: {err}");
             }
 
+            let initial_mcp_enabled = controller.ai_settings().external_mcp_enabled;
+            let initial_doc = controller.document().clone();
+            let initial_val_cfg = controller.validation_config().clone();
+            let controller_arc = Arc::new(Mutex::new(controller));
+            let ipc_state_arc = Arc::new(Mutex::new(IpcServerState {
+                document: initial_doc,
+                validation_config: initial_val_cfg,
+                has_pending_proposal: false,
+                last_accepted_proposal: None,
+                on_proposal_accepted: None,
+            }));
+            let controller_for_cb = Arc::clone(&controller_arc);
+            let ipc_state_for_cb = Arc::clone(&ipc_state_arc);
+            let app_handle_for_cb = app.handle().clone();
+            if let Ok(mut st) = ipc_state_arc.lock() {
+                st.on_proposal_accepted = Some(Arc::new(move |payload, _outcome| {
+                    let (events, has_pending) = {
+                        let Ok(mut ctrl) = controller_for_cb.lock() else {
+                            return;
+                        };
+                        let (_res, evs) = ctrl.ingest_external_proposal(payload);
+                        (evs, ctrl.has_pending_proposal())
+                    };
+                    if let Ok(mut ipc_st) = ipc_state_for_cb.lock() {
+                        ipc_st.has_pending_proposal = has_pending;
+                    }
+                    emit_events(&app_handle_for_cb, &events);
+                }));
+            }
+            let ipc_handle_arc = Arc::new(Mutex::new(None));
+            let ipc_meta_arc = Arc::new(Mutex::new(None));
+
+            if initial_mcp_enabled {
+                let c = Arc::clone(&controller_arc);
+                let s = Arc::clone(&ipc_state_arc);
+                let h = Arc::clone(&ipc_handle_arc);
+                let m = Arc::clone(&ipc_meta_arc);
+                let d = app_data_dir.clone();
+                tauri::async_runtime::spawn(async move {
+                    sync_ipc_server(&c, &s, &h, &m, &d).await;
+                });
+            }
+
             app.manage(GuiAppState {
-                controller: Arc::new(Mutex::new(controller)),
+                controller: controller_arc,
                 active_cancels: Arc::new(Mutex::new(HashMap::new())),
+                app_data_dir,
+                ipc_state: ipc_state_arc,
+                ipc_handle: ipc_handle_arc,
+                ipc_session_meta: ipc_meta_arc,
             });
             Ok(())
         })
@@ -757,6 +934,15 @@ pub fn run() {
             export_diagnostic_report,
             get_diagnostic_report_json,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running house-archi-pilot tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building house-archi-pilot tauri application")
+        .run(|app_handle, event| {
+            if matches!(event, tauri::RunEvent::Exit)
+                && let Some(state) = app_handle.try_state::<GuiAppState>()
+                && let Ok(mut guard) = state.ipc_handle.lock()
+                && let Some(handle) = guard.take()
+            {
+                handle.shutdown();
+            }
+        });
 }

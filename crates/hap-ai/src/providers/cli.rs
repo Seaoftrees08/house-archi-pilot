@@ -7,10 +7,11 @@ use async_trait::async_trait;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
+use crate::providers::mcp_session::run_cli_ephemeral_mcp;
 use crate::settings::validate_cli_command;
 use crate::{
-    AiProviderError, CredentialStore, LlmProvider, LlmRequest, LlmResponse, TokenUsage,
-    sanitize_secrets,
+    AiActivityEvent, AiProviderError, CredentialStore, DetachedAiInput, DetachedAiOutcome,
+    LlmProvider, LlmRequest, LlmResponse, TokenUsage, core_v2_system_instruction, sanitize_secrets,
 };
 
 /// CLI サブプロセスの stdout/stderr 読み取り上限（4 MiB）。
@@ -66,6 +67,33 @@ impl CliSubprocessProvider {
 impl LlmProvider for CliSubprocessProvider {
     fn provider_id(&self) -> &str {
         &self.provider_id
+    }
+
+    async fn execute_with_ephemeral_mcp(
+        &self,
+        input: &DetachedAiInput,
+        cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
+        activity_tx: Option<tokio::sync::mpsc::UnboundedSender<AiActivityEvent>>,
+    ) -> Option<Result<DetachedAiOutcome, AiProviderError>> {
+        if validate_cli_command(&self.cli_command).is_err() {
+            return None;
+        }
+        let prompt_body = format!(
+            "{}\n\n[User Request]\n{}\n\nUse the attached `house-archi-pilot` MCP tools to inspect context, build/refine the draft, and call `submit_draft_for_approval` when ready.",
+            core_v2_system_instruction(),
+            input.safe_prompt
+        );
+        run_cli_ephemeral_mcp(
+            &self.provider_id,
+            &self.cli_command,
+            &self.cli_args,
+            self.timeout_secs,
+            prompt_body,
+            input,
+            cancel_rx,
+            activity_tx,
+        )
+        .await
     }
 
     async fn generate(&self, request: LlmRequest) -> Result<LlmResponse, AiProviderError> {

@@ -14,20 +14,21 @@ use std::sync::Arc;
 pub use hap_ai::{
     AiActivityEvent, AiProviderError, AiRunTrace, AiSettings, AiSettingsError, AiWorkflowError,
     AiWorkflowState, ChatTurn, CredentialError, CredentialStore, DEFAULT_BRAVE_KEY_ID,
-    DEFAULT_MAX_RETRIES, DEFAULT_PROVIDER_TIMEOUT_SECS, DEFAULT_REVIEWER_MAX_ROUNDS,
-    DEFAULT_TAVILY_KEY_ID, DEFAULT_WEB_SEARCH_MAX_CALLS_PER_TURN, DetachedAiInput,
-    DetachedAiOutcome, DetachedReviewInput, DetachedReviewOutcome, EncryptedVaultCredentialStore,
-    FloorplanReviewReport, InMemoryCredentialStore, InMemoryVaultBackend, LegacyCredentialMigrator,
-    LlmProvider, MAX_REVIEWER_MAX_ROUNDS, MAX_WEB_SEARCH_CALLS_PER_TURN, MIN_REVIEWER_MAX_ROUNDS,
-    MIN_WEB_SEARCH_CALLS_PER_TURN, ManagedCredentialStore, MasterKeyBackend,
-    OsKeyringCredentialStore, OsKeyringMasterKeyBackend, OutboundAiContextPreview, PendingProposal,
-    ProviderFactory, ProviderKind, ProviderProfile, RequirementCheckItem, ReviewIssue,
-    ReviewIssueSeverity, ReviewVerdict, ReviewerConfig, SanitizedIntakeContext, SecretRef,
-    ThinkingEffort, UnavailableVaultCredentialStore, VaultKdfMode, VaultStatusMode,
-    WebSearchProviderKind, WebSearchSettings, build_outbound_ai_context_preview,
-    build_sanitized_intake_context, evaluate_must_have_checks, fetch_provider_models,
-    load_ai_settings, sanitize_secrets, save_ai_settings, validate_cli_command,
-    validate_local_endpoint,
+    DEFAULT_MAX_RETRIES, DEFAULT_MAX_TOOL_STEPS, DEFAULT_PROVIDER_TIMEOUT_SECS,
+    DEFAULT_REVIEWER_MAX_ROUNDS, DEFAULT_TAVILY_KEY_ID, DEFAULT_WEB_SEARCH_MAX_CALLS_PER_TURN,
+    DetachedAiInput, DetachedAiOutcome, DetachedReviewInput, DetachedReviewOutcome,
+    EncryptedVaultCredentialStore, FloorplanReviewReport, InMemoryCredentialStore,
+    InMemoryVaultBackend, LegacyCredentialMigrator, LlmProvider, MAX_MAX_TOOL_STEPS,
+    MAX_REVIEWER_MAX_ROUNDS, MAX_WEB_SEARCH_CALLS_PER_TURN, MIN_MAX_TOOL_STEPS,
+    MIN_REVIEWER_MAX_ROUNDS, MIN_WEB_SEARCH_CALLS_PER_TURN, ManagedCredentialStore,
+    MasterKeyBackend, OsKeyringCredentialStore, OsKeyringMasterKeyBackend,
+    OutboundAiContextPreview, PendingProposal, ProviderFactory, ProviderKind, ProviderProfile,
+    RequirementCheckItem, ReviewIssue, ReviewIssueSeverity, ReviewVerdict, ReviewerConfig,
+    SanitizedIntakeContext, SecretRef, ThinkingEffort, UnavailableVaultCredentialStore,
+    VaultKdfMode, VaultStatusMode, WebSearchProviderKind, WebSearchSettings,
+    build_outbound_ai_context_preview, build_sanitized_intake_context, evaluate_must_have_checks,
+    fetch_provider_models, load_ai_settings, sanitize_secrets, save_ai_settings,
+    validate_cli_command, validate_local_endpoint,
 };
 use hap_ai::{
     AiOrchestrator, HttpWebResearchBackend, WebResearchConfig, execute_detached_ai,
@@ -1159,15 +1160,29 @@ impl AppController {
         Some(probe.document().clone())
     }
 
+    /// 現在の検証設定を参照する（IPC サーバー同期用）。
+    pub fn validation_config(&self) -> &ValidationConfig {
+        self.engine.validation_config()
+    }
+
+    /// いずれかのセッションに承認待ち提案が存在するかを返す。
+    pub fn has_pending_proposal(&self) -> bool {
+        self.sessions
+            .values()
+            .any(|s| matches!(s.ai.state(), AiWorkflowState::WaitingForApproval(_)))
+    }
+
+    /// 現在開いている保存ファイルのパス（未保存の新規プロジェクトは `None`）。
+    pub fn current_file_path(&self) -> Option<&str> {
+        self.current_file_path.as_deref()
+    }
+
     /// 外部 IPC / `.pending-proposal.json` からの提案を再検証し、`WAITING_FOR_APPROVAL` へ登録する。
     pub fn ingest_external_proposal(
         &mut self,
         payload: ExternalProposalPayload,
     ) -> (IpcValidationOutcome, Vec<DomainEvent>) {
-        let has_pending = self
-            .sessions
-            .values()
-            .any(|s| matches!(s.ai.state(), AiWorkflowState::WaitingForApproval(_)));
+        let has_pending = self.has_pending_proposal();
         let outcome = revalidate_external_proposal(
             self.engine.document(),
             self.engine.validation_config(),
@@ -1179,13 +1194,23 @@ impl AppController {
         }
         let mut batch = payload.batch;
         batch.source = ChangeSource::AiProposal;
+        let report = {
+            let mut probe = PatchEngine::new(self.engine.document().clone());
+            probe.set_validation_config(self.engine.validation_config().clone());
+            match probe.apply_with_profile(&batch, ValidationProfile::BlueprintFull) {
+                Ok(res) => res.report,
+                Err(_) => {
+                    validate_document(self.engine.document(), self.engine.validation_config())
+                }
+            }
+        };
         let run_id = format!("ext-mcp-{}", uuid::Uuid::new_v4());
         let pending = PendingProposal {
             run_id,
             base_revision: payload.base_revision,
             batch,
             rationale: payload.rationale,
-            report: ValidationReport::default(),
+            report,
             designer_profile_id: Some("external-mcp".to_string()),
             baseline_score_total: None,
             source_blueprint: None,
@@ -2090,6 +2115,10 @@ impl AppController {
         } else {
             None
         };
+        input.max_tool_steps = self
+            .ai_settings
+            .max_tool_steps
+            .clamp(MIN_MAX_TOOL_STEPS, MAX_MAX_TOOL_STEPS);
         input.reviewer = auto_reviewer;
         input.web_research = web_research_cfg;
         input.designer_profile_id = sess

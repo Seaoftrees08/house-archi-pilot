@@ -8,13 +8,15 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::providers::cli::{MAX_CLI_OUTPUT_BYTES, build_hidden_cli_command};
+use crate::providers::mcp_session::run_cli_ephemeral_mcp;
 use crate::providers::{
     format_user_payload, parse_text_envelope_to_response_with_mode, tool_definitions_for_request,
 };
 use crate::settings::validate_cli_command;
 use crate::{
-    AiProviderError, AiToolMode, CredentialStore, LlmProvider, LlmRequest, LlmResponse,
-    ThinkingEffort, TokenUsage, sanitize_secrets,
+    AiActivityEvent, AiProviderError, AiToolMode, CredentialStore, DetachedAiInput,
+    DetachedAiOutcome, LlmProvider, LlmRequest, LlmResponse, ThinkingEffort, TokenUsage,
+    core_v2_system_instruction, sanitize_secrets,
 };
 
 /// 公式 Antigravity CLI (`agy`) ヘッドレス実行アダプタ。
@@ -247,6 +249,58 @@ pub async fn fetch_agy_cli_models(
 impl LlmProvider for AgyCliProvider {
     fn provider_id(&self) -> &str {
         &self.provider_id
+    }
+
+    async fn execute_with_ephemeral_mcp(
+        &self,
+        input: &DetachedAiInput,
+        cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
+        activity_tx: Option<tokio::sync::mpsc::UnboundedSender<AiActivityEvent>>,
+    ) -> Option<Result<DetachedAiOutcome, AiProviderError>> {
+        if validate_cli_command(&self.cli_command).is_err() {
+            return None;
+        }
+        let mut extra_args = vec![
+            "--input-format".to_string(),
+            "stream-json".to_string(),
+            "--output-format".to_string(),
+            "stream-json".to_string(),
+            "--print-timeout".to_string(),
+            format!("{}s", self.timeout_secs),
+        ];
+        if !input.model_name.trim().is_empty() {
+            extra_args.push("--model".to_string());
+            extra_args.push(input.model_name.trim().to_string());
+        }
+        if !model_has_effort_suffix(&input.model_name) {
+            extra_args.push("--effort".to_string());
+            extra_args.push(map_effort_flag(input.thinking_effort).to_string());
+        }
+        extra_args.extend(self.cli_args.clone());
+
+        let prompt_body = format!(
+            "{}\n\n[User Request]\n{}\n\nUse the attached `house-archi-pilot` MCP tools to inspect context, build/refine the draft, and call `submit_draft_for_approval` when ready.",
+            core_v2_system_instruction(),
+            input.safe_prompt
+        );
+        let stdin_line = format!(
+            "{}\n",
+            json!({
+                "event": "user",
+                "message": { "content": prompt_body }
+            })
+        );
+        run_cli_ephemeral_mcp(
+            &self.provider_id,
+            &self.cli_command,
+            &extra_args,
+            self.timeout_secs,
+            stdin_line,
+            input,
+            cancel_rx,
+            activity_tx,
+        )
+        .await
     }
 
     async fn generate(&self, request: LlmRequest) -> Result<LlmResponse, AiProviderError> {

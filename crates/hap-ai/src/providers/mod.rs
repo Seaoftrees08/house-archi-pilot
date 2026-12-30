@@ -853,6 +853,7 @@ pub fn tool_definitions_for_mode(mode: AiToolMode) -> Vec<ToolDefinition> {
             parameters: review_floorplan_parameters_schema(),
         }],
         AiToolMode::WebSearchOnly => Vec::new(),
+        AiToolMode::DraftToolLoop => crate::draft_tool_definitions(),
     }
 }
 
@@ -892,6 +893,16 @@ const KNOWN_TOOL_NAMES: &[&str] = &[
     "review_floorplan",
     "web_search",
     "web_fetch",
+    "get_project_context",
+    "apply_draft_blueprint",
+    "inspect_draft",
+    "reassign_draft_cells",
+    "resize_draft_room",
+    "adjust_draft_opening",
+    "adjust_draft_stair",
+    "apply_draft_patch",
+    "reset_draft",
+    "submit_draft_for_approval",
 ];
 
 fn extract_fenced_json_block(raw: &str) -> Option<&str> {
@@ -1098,6 +1109,7 @@ pub fn looks_like_tool_envelope_attempt(text: &str, tool_mode: Option<AiToolMode
                     | AiToolMode::Stage3Blueprint
                     | AiToolMode::ReviewerReadOnly
                     | AiToolMode::IncrementalPatchOnly
+                    | AiToolMode::DraftToolLoop
             )
         )
     {
