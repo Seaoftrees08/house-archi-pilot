@@ -11,12 +11,14 @@ pub use hap_ai::{
     FloorplanReviewReport, InMemoryCredentialStore, InMemoryVaultBackend, LegacyCredentialMigrator,
     LlmProvider, MAX_REVIEWER_MAX_ROUNDS, MAX_WEB_SEARCH_CALLS_PER_TURN, MIN_REVIEWER_MAX_ROUNDS,
     MIN_WEB_SEARCH_CALLS_PER_TURN, ManagedCredentialStore, MasterKeyBackend,
-    OsKeyringCredentialStore, OsKeyringMasterKeyBackend, PendingProposal, ProviderFactory,
-    ProviderKind, ProviderProfile, RequirementCheckItem, ReviewIssue, ReviewIssueSeverity,
-    ReviewVerdict, ReviewerConfig, SecretRef, ThinkingEffort, UnavailableVaultCredentialStore,
-    VaultKdfMode, VaultStatusMode, WebSearchProviderKind, WebSearchSettings,
-    evaluate_must_have_checks, fetch_provider_models, load_ai_settings, sanitize_secrets,
-    save_ai_settings, validate_cli_command, validate_local_endpoint,
+    OsKeyringCredentialStore, OsKeyringMasterKeyBackend, OutboundAiContextPreview, PendingProposal,
+    ProviderFactory, ProviderKind, ProviderProfile, RequirementCheckItem, ReviewIssue,
+    ReviewIssueSeverity, ReviewVerdict, ReviewerConfig, SanitizedIntakeContext, SecretRef,
+    ThinkingEffort, UnavailableVaultCredentialStore, VaultKdfMode, VaultStatusMode,
+    WebSearchProviderKind, WebSearchSettings, build_outbound_ai_context_preview,
+    build_sanitized_intake_context, evaluate_must_have_checks, fetch_provider_models,
+    load_ai_settings, sanitize_secrets, save_ai_settings, validate_cli_command,
+    validate_local_endpoint,
 };
 use hap_ai::{
     AiOrchestrator, HttpWebResearchBackend, WebResearchConfig, execute_detached_ai,
@@ -26,20 +28,25 @@ use hap_engine::{ChangeSource, EngineError, PatchBatch, PatchEngine, PatchOp};
 use hap_estimator::{EstimateSummary, EstimatorError, estimate_project};
 use hap_model::fixtures::starter_project;
 pub use hap_model::{
-    ALL_DESIGN_PRINCIPLE_AXES, AiActivityItem, AiActivityKind, AiActivityStatus,
-    AiChatMessageRecord, AiSessionRecord, CardinalSide, CirculationGoalPriority,
-    CirculationPreferences, CirculationTemplateId, Column, ColumnId, ColumnKind,
-    ConstructionMethod, DesignBrief, DesignPrincipleAxis, Fixture, FixtureId, FixtureSpec, Floor,
-    FloorId, FurnitureGuideKind, KitchenLayout, LifestyleCirculationGoal, LockTarget,
-    MaterialRefId, Mm, ModuleGrid, Opening, OpeningId, OpeningKind, OpeningSemanticRole, PluginId,
-    Point2, ProjectDocument, RoadEdge, Roof, RoofKind, Room, RoomId, RoomKind, Site,
+    ALL_DESIGN_PRINCIPLE_AXES, ALL_EVALUATION_CATEGORIES, AiActivityItem, AiActivityKind,
+    AiActivityStatus, AiChatMessageRecord, AiSessionRecord, AreaUnit, AreaValue, CardinalSide,
+    CirculationGoalPriority, CirculationPreferences, CirculationRequestValue,
+    CirculationTemplateId, Column, ColumnId, ColumnKind, ConstructionMethod, DesignBrief,
+    DesignPrincipleAxis, EvaluationCategory, Fixture, FixtureId, FixtureSpec, Floor, FloorId,
+    FurnitureDimMm, FurnitureGuideKind, HandoverOpenItem, IntakeAnswer, IntakeAnswerStatus,
+    IntakeGenerationSnapshot, IntakeSiteMode, IntakeSource, IntakeValue, KitchenLayout,
+    LifestyleCirculationGoal, LockTarget, MaterialRefId, Mm, ModuleGrid, OpenItemOwner, Opening,
+    OpeningId, OpeningKind, OpeningSemanticRole, PluginId, Point2, ProjectDocument, ProjectIntake,
+    RequirementItem, RequirementPolarity, RequirementPredicate, RequirementPriority,
+    RequirementTimeScope, RoadEdge, Roof, RoofKind, Room, RoomId, RoomKind, RoomRequestValue, Site,
     SiteRegulations, Stair, StairCornerStyle, StairId, StairKind, StairTurnDirection,
     StoredBlueprintSnapshot, SwingDirection, SwingSide, ToiletStyle, VanityStyle, Wall, WallId,
     WallRole, WebCitation, clamp_web_citations,
 };
 use hap_plugin_api::{PluginError, PluginExtensionPatch, PluginHost};
 use hap_storage::{
-    AssetPayload, StorageError, load_project, save_project, write_live_scene_snapshot,
+    AssetPayload, StorageError, delete_intake_draft, load_intake_draft, load_project,
+    save_intake_draft, save_project, write_live_scene_snapshot,
 };
 pub use hap_validator::{
     BuildingCirculationAnalysis, CirculationEdgeKind, CirculationOverlayEdge, FloorTsuboEntry,
@@ -206,6 +213,11 @@ pub enum UiCommand {
     TriggerHeavyCalculation {
         kind: CalculationKind,
     },
+    SaveIntakeDraft {
+        draft: ProjectIntake,
+    },
+    ResumeIntakeDraft,
+    DiscardIntakeDraft,
 }
 
 /// 座標点を指定された `ModuleGrid` の最近接グリッド座標へスナップする純粋関数。
@@ -643,6 +655,14 @@ pub struct ViewModel {
     pub design_brief: Option<DesignBrief>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality_score: Option<PlanQualityScore>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intake: Option<ProjectIntake>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intake_draft: Option<ProjectIntake>,
+    #[serde(default)]
+    pub intake_draft_revision_diverged: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outbound_ai_preview: Option<OutboundAiContextPreview>,
 }
 
 /// Core からの通知イベント。
@@ -976,6 +996,9 @@ pub struct AppController {
     active_floor_id: Option<FloorId>,
     selection: SelectionTarget,
     recent_ai_runs: VecDeque<AiDiagnosticRunRecord>,
+    intake_draft_dir: Option<PathBuf>,
+    intake_draft: Option<ProjectIntake>,
+    intake_draft_revision_diverged: bool,
 }
 
 impl AppController {
@@ -1035,6 +1058,10 @@ impl AppController {
         let initial_floor_id = doc.building.floors.first().map(|f| f.id);
         let (sessions, session_order, active_session_id) =
             build_session_pool_from_doc(&doc, &credential_store, DEFAULT_MAX_RETRIES);
+        let intake_draft_dir = ai_settings_path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf);
         let engine = PatchEngine::new(doc);
         let mut controller = Self {
             engine,
@@ -1058,6 +1085,9 @@ impl AppController {
             active_floor_id: initial_floor_id,
             selection: SelectionTarget::None,
             recent_ai_runs: VecDeque::new(),
+            intake_draft_dir,
+            intake_draft: None,
+            intake_draft_revision_diverged: false,
         };
         controller.recompute_derived();
         controller
@@ -1637,6 +1667,40 @@ impl AppController {
             UiCommand::TriggerHeavyCalculation { kind } => {
                 // Milestone 3 向け非同期ジョブ予約枠
                 events.push(DomainEvent::HeavyCalculationQueued { kind });
+            }
+            UiCommand::SaveIntakeDraft { draft } => {
+                draft
+                    .validate_invariants()
+                    .map_err(|e| AppError::Engine(EngineError::Invariant(e)))?;
+                if let Some(dir) = self.intake_draft_dir.as_deref() {
+                    let doc = self.engine.document();
+                    save_intake_draft(
+                        dir,
+                        doc.id,
+                        doc.revision,
+                        &now_timestamp_string(),
+                        &draft,
+                    )?;
+                }
+                self.intake_draft = Some(draft);
+                self.intake_draft_revision_diverged = false;
+            }
+            UiCommand::ResumeIntakeDraft => {
+                if let Some(dir) = self.intake_draft_dir.as_deref() {
+                    let doc = self.engine.document();
+                    if let Some(status) = load_intake_draft(dir, doc.id, doc.revision)? {
+                        self.intake_draft = Some(status.file.draft);
+                        self.intake_draft_revision_diverged = status.revision_diverged;
+                    }
+                }
+            }
+            UiCommand::DiscardIntakeDraft => {
+                if let Some(dir) = self.intake_draft_dir.as_deref() {
+                    let doc = self.engine.document();
+                    delete_intake_draft(dir, doc.id)?;
+                }
+                self.intake_draft = None;
+                self.intake_draft_revision_diverged = false;
             }
             UiCommand::SubmitAiPrompt { .. } => {
                 return Err(AppError::RequiresAsyncDispatch(
@@ -2624,6 +2688,10 @@ impl AppController {
             vault_status: self.vault_status(),
             design_brief: doc.design_brief.clone(),
             quality_score: self.last_quality_score.clone(),
+            intake: doc.intake.clone(),
+            intake_draft: self.intake_draft.clone(),
+            intake_draft_revision_diverged: self.intake_draft_revision_diverged,
+            outbound_ai_preview: Some(build_outbound_ai_context_preview(doc, false)),
         }
     }
 

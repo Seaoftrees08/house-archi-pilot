@@ -1,3 +1,9 @@
+pub mod intake_draft;
+pub use intake_draft::{
+    IntakeDraftFile, IntakeDraftResumeStatus, delete_intake_draft, load_intake_draft,
+    save_intake_draft,
+};
+
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Write};

@@ -2,10 +2,13 @@ pub mod blueprint;
 pub mod blueprint_compiler;
 pub mod budget;
 pub mod credentials;
+pub mod eval_fixtures;
 pub mod floorplan_preview;
+pub mod intake_context;
 pub mod providers;
 pub mod reviewer;
 pub mod settings;
+pub mod telemetry;
 pub mod vault;
 pub mod web_research;
 pub mod zoning;
@@ -44,10 +47,20 @@ pub use budget::{
 pub use credentials::{
     CredentialError, ManagedCredentialStore, OsKeyringCredentialStore, VaultStatusMode,
 };
+pub use eval_fixtures::{EvalCaseFixture, default_eval_fixtures};
 pub use floorplan_preview::{
     FloorLegendEntry, FloorplanPreviewBundle, MAX_PREVIEW_FLOORS, PREVIEW_IMAGE_HEIGHT,
     PREVIEW_IMAGE_WIDTH, RenderedFloorPreview, assign_floor_room_codes,
     build_floorplan_legend_text, decode_rgb_png, render_floorplan_preview_bundle,
+};
+pub use intake_context::{
+    OutboundAiContextPreview, SanitizedCostSummary, SanitizedIntakeContext,
+    build_outbound_ai_context_preview, build_sanitized_intake_context,
+    format_sanitized_intake_prompt_block,
+};
+pub use telemetry::{
+    AttemptStage, EvaluationMetricsSummary, GenerationMode, GenerationRunTelemetry,
+    RunTerminationReason, aggregate_metrics,
 };
 pub use providers::{
     AgyCliProvider, AnthropicProvider, CliSubprocessProvider, GeminiProvider,

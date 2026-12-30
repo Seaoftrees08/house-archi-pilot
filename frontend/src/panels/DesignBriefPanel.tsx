@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { IntakeConditionsPanel } from "./IntakeConditionsPanel";
 import {
   ALL_DESIGN_PRINCIPLE_AXES,
   DESIGN_PRINCIPLE_LABELS,
@@ -549,6 +550,7 @@ export function DesignBriefPanel({
           ))}
         </div>
       </div>
+      <IntakeConditionsPanel viewModel={viewModel} />
     </div>
   );
 }

@@ -334,6 +334,10 @@ impl ProjectDocument {
             }
         }
 
+        if let Some(intake) = &self.intake {
+            intake.validate_invariants()?;
+        }
+
         Ok(())
     }
 }

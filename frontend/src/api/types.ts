@@ -963,6 +963,106 @@ export interface ViewModel {
   vault_status: VaultStatusMode;
   design_brief?: DesignBrief | null;
   quality_score?: PlanQualityScore | null;
+  intake?: ProjectIntake | null;
+  intake_draft?: ProjectIntake | null;
+  intake_draft_revision_diverged?: boolean;
+  outbound_ai_preview?: OutboundAiContextPreview | null;
+}
+
+export type IntakeSiteMode = "real" | "provisional";
+export type IntakeAnswerStatus =
+  | "unanswered"
+  | "undecided"
+  | "request_proposal"
+  | "not_applicable"
+  | "answered";
+export type RequirementPriority = "must" | "prefer";
+export type RequirementPolarity = "affirm" | "avoid";
+export type IntakeSource = "client" | "existing_drawing" | "ai_assumption";
+export type AreaUnit = "mm2" | "m2" | "jo" | "tsubo";
+
+export interface AreaValue {
+  original_value: number;
+  original_unit: AreaUnit;
+  conversion_basis: string;
+  area_mm2: number;
+}
+
+export interface RoomRequestValue {
+  target_room_id: string;
+  room_kind: RoomKind;
+  name: string;
+  floor_index?: number | null;
+  min_area?: AreaValue | null;
+  preferred_area?: AreaValue | null;
+  sharable?: boolean;
+  furniture_dims_mm?: Array<{
+    name: string;
+    width_mm: number;
+    depth_mm: number;
+    height_mm?: number | null;
+  }>;
+}
+
+export type IntakeValue =
+  | { kind: "none" }
+  | { kind: "text"; value: string }
+  | { kind: "length_mm"; value_mm: number }
+  | { kind: "count"; value: number }
+  | { kind: "bool"; value: boolean }
+  | { kind: "area"; value: AreaValue }
+  | { kind: "room_request"; value: RoomRequestValue }
+  | { kind: "string_list"; values: string[] };
+
+export interface IntakeAnswer {
+  answer_id: string;
+  question_id: string;
+  instance_id?: string | null;
+  status: IntakeAnswerStatus;
+  priority?: RequirementPriority | null;
+  polarity?: RequirementPolarity | null;
+  value: IntakeValue;
+  free_text?: string | null;
+  source: IntakeSource;
+  confirmed: boolean;
+}
+
+export interface ProjectIntake {
+  requirements_version: number;
+  site_mode: IntakeSiteMode;
+  answers: IntakeAnswer[];
+  requirements: Array<{
+    id: string;
+    source_answer_ids?: string[];
+    category: string;
+    purpose: string;
+    means?: string | null;
+    target_room_ids?: string[];
+    phase_scope?: "current" | "future" | "both";
+    priority: RequirementPriority;
+    polarity: RequirementPolarity;
+    predicate: Record<string, unknown>;
+    confirmed_by?: string | null;
+    rationale: string;
+    not_applicable?: boolean;
+  }>;
+  assumptions: string[];
+  open_items: Array<{
+    id: string;
+    owner: "client" | "builder" | "architect";
+    topic: string;
+    detail: string;
+    source_requirement_ids?: string[];
+  }>;
+  needs_reconfirm_ids?: string[];
+}
+
+export interface OutboundAiContextPreview {
+  requirements_version: number;
+  site_mode: IntakeSiteMode;
+  included_requirement_ids: string[];
+  included_cost_summary: boolean;
+  excluded_fields: string[];
 }
 
 export type DomainEvent =
