@@ -233,7 +233,7 @@ fn handle_json_rpc_request(
                         let _ = atomic_write_json(output_path, outcome);
                     } else if let Some(best) = &engine.workspace.best_valid_draft {
                         let preview = DraftTerminalOutcome::Submitted {
-                            candidate: best.clone(),
+                            candidate: Box::new(best.clone()),
                             rationale: format!(
                                 "（自動保存: ステップ {} の最良有効案）",
                                 best.step_no

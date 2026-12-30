@@ -650,6 +650,8 @@ async fn t_aiui_02_review_override_without_default_reviewer_and_diff_summary_and
         reviewer_profile_id: None,
         reviewer_max_rounds: 1,
         web_search: Default::default(),
+        max_tool_steps: 10,
+        external_mcp_enabled: false,
     };
     ctrl.update_ai_settings(settings).unwrap();
 

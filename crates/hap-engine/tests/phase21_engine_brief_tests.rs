@@ -58,7 +58,7 @@ fn update_design_brief_supports_undo_redo_and_ignores_member_locks() {
 
 #[test]
 fn review_fix_brief_only_allows_draft_errors_and_incremental_respects_brief_hallway_limit() {
-    use hap_engine::{EngineError, ValidationMode};
+    use hap_engine::ValidationMode;
     use hap_model::{Floor, FloorId, Mm, Point2, Room, RoomId, RoomKind, Wall, WallId, WallRole};
     use hap_validator::{ValidationConfig, ValidationProfile};
 
@@ -301,12 +301,15 @@ fn review_fix_brief_only_allows_draft_errors_and_incremental_respects_brief_hall
         },
         ValidationProfile::IncrementalPatch,
     );
+    // 008 §5.2: StructureCost 上位時は警告上限 15% へ強化しつつ、硬上限 32% は下げない
     assert!(
         matches!(
             &res,
-            Err(EngineError::ValidationFailed(rep))
-                if rep.diagnostics.iter().any(|d| d.rule_id == "PLAN-002")
+            Ok(rep)
+                if rep.diagnostics.iter().any(|d| d.rule_id == "PLAN-002"
+                    && d.severity == hap_validator::Severity::Warning
+                    && d.expected.as_deref() == Some("<= 15% (硬上限 32%)"))
         ),
-        "expected PLAN-002 error under StructureCost brief, got {res:?}"
+        "expected PLAN-002 warning (<= 15% warn / 32% hard) under StructureCost brief, got {res:?}"
     );
 }

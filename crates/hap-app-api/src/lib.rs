@@ -232,7 +232,7 @@ pub enum UiCommand {
     DiscardIntakeDraft,
     ApproveIntakeRequirements {
         expected_base_revision: u64,
-        intake: ProjectIntake,
+        intake: Box<ProjectIntake>,
         #[serde(default)]
         site: Option<Site>,
         #[serde(default)]
@@ -1781,7 +1781,7 @@ impl AppController {
                     ops.push(PatchOp::UpdateCirculationPreferences { preferences: p });
                 }
                 ops.push(PatchOp::UpdateIntake {
-                    intake: Some(intake),
+                    intake: Some(*intake),
                 });
                 let batch = PatchBatch {
                     idempotency_key: format!("approve-intake-{}", uuid::Uuid::new_v4()),
@@ -3674,7 +3674,7 @@ mod phase1_6b_tests {
         // 版不一致は拒否
         let conflict = ctrl.dispatch_sync(UiCommand::ApproveIntakeRequirements {
             expected_base_revision: initial_rev + 99,
-            intake: intake.clone(),
+            intake: Box::new(intake.clone()),
             site: Some(provisional_site.clone()),
             design_brief: None,
             circulation_preferences: None,
@@ -3687,7 +3687,7 @@ mod phase1_6b_tests {
         // 正常承認: 単一 PatchBatch で revision が1回進み requirements_version == revision
         ctrl.dispatch_sync(UiCommand::ApproveIntakeRequirements {
             expected_base_revision: initial_rev,
-            intake,
+            intake: Box::new(intake),
             site: Some(provisional_site),
             design_brief: None,
             circulation_preferences: None,
@@ -3752,7 +3752,7 @@ mod phase1_6b_tests {
 
         let res = ctrl.dispatch_sync(UiCommand::ApproveIntakeRequirements {
             expected_base_revision: rev,
-            intake,
+            intake: Box::new(intake),
             site: None,
             design_brief: None,
             circulation_preferences: None,

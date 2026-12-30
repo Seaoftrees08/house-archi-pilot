@@ -59,7 +59,7 @@ pub struct SavedDraftCandidate {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DraftTerminalOutcome {
     Submitted {
-        candidate: SavedDraftCandidate,
+        candidate: Box<SavedDraftCandidate>,
         rationale: String,
         rescued: bool,
         preview_only: bool,
@@ -423,7 +423,7 @@ impl DraftToolEngine {
     fn build_rescue_outcome(&self, reason: String) -> DraftTerminalOutcome {
         if let Some(best_must) = &self.workspace.best_must_satisfied_draft {
             return DraftTerminalOutcome::Submitted {
-                candidate: best_must.clone(),
+                candidate: Box::new(best_must.clone()),
                 rationale: format!(
                     "（自動救済: ステップ {} の必須達成・最良有効案を提出）{}",
                     best_must.step_no, reason
@@ -434,7 +434,7 @@ impl DraftToolEngine {
         }
         if let Some(best_valid) = &self.workspace.best_valid_draft {
             return DraftTerminalOutcome::Submitted {
-                candidate: best_valid.clone(),
+                candidate: Box::new(best_valid.clone()),
                 rationale: format!(
                     "（閲覧専用救済: ステップ {} の Hard 0 案・必須未達あり・適用不可）{}",
                     best_valid.step_no, reason
@@ -460,6 +460,7 @@ impl DraftToolEngine {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn make_result(
         &self,
         tool_name: &str,
@@ -1772,7 +1773,7 @@ impl DraftToolEngine {
         };
 
         self.workspace.frozen_outcome = Some(DraftTerminalOutcome::Submitted {
-            candidate,
+            candidate: Box::new(candidate),
             rationale: parsed.rationale,
             rescued: false,
             preview_only: false,
