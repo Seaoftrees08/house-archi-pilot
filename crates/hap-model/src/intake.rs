@@ -430,7 +430,10 @@ impl ProjectIntake {
             {
                 return Err(CoreError::InvariantViolation {
                     code: "HAP-MODEL-132",
-                    message: format!("intake answer '{}' has invalid negative area", ans.answer_id),
+                    message: format!(
+                        "intake answer '{}' has invalid negative area",
+                        ans.answer_id
+                    ),
                 });
             }
             if let IntakeValue::RoomRequest { value } = &ans.value {

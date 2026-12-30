@@ -214,7 +214,11 @@ pub fn preflight_area_check(input: &PreflightAreaCheckInput) -> PreflightAreaChe
                 })
             {
                 let mut moved = input.clone();
-                if let Some(mr) = moved.rooms.iter_mut().find(|r| r.room_id == movable.room_id) {
+                if let Some(mr) = moved
+                    .rooms
+                    .iter_mut()
+                    .find(|r| r.room_id == movable.room_id)
+                {
                     mr.floor_index = Some(other_floor.floor_index);
                 }
                 let recheck_move = recheck_without_options(&moved);
@@ -319,10 +323,7 @@ pub struct PreflightGateReport {
 }
 
 /// 必須と禁止の衝突やロック済み居室への変更要求を検出する。
-pub fn detect_requirement_conflicts(
-    doc: &ProjectDocument,
-    intake: &ProjectIntake,
-) -> Vec<String> {
+pub fn detect_requirement_conflicts(doc: &ProjectDocument, intake: &ProjectIntake) -> Vec<String> {
     let mut conflicts = Vec::new();
     let active_reqs: Vec<&RequirementItem> = intake
         .requirements
@@ -508,10 +509,17 @@ mod tests {
         assert_eq!(report.floor_results[0].required_room_cells, 76);
         assert_eq!(report.floor_results[0].required_core_cells, 8);
         assert_eq!(report.floor_results[0].shortfall_cells, 4);
-        assert!(report.floor_results[0]
-            .related_requirement_ids
-            .contains(&"REQ-STUDY".to_string()));
-        assert!(report.adjustment_options.iter().any(|o| o.rechecked_feasible));
+        assert!(
+            report.floor_results[0]
+                .related_requirement_ids
+                .contains(&"REQ-STUDY".to_string())
+        );
+        assert!(
+            report
+                .adjustment_options
+                .iter()
+                .any(|o| o.rechecked_feasible)
+        );
     }
 
     #[test]
@@ -562,7 +570,8 @@ mod tests {
     fn detect_conflicts_catches_must_vs_avoid_and_locked_room() {
         let mut doc = sample_two_story_house();
         let locked_room_id = doc.building.floors[0].rooms[0].id;
-        doc.locks.set_locked(&LockTarget::Room(locked_room_id), true);
+        doc.locks
+            .set_locked(&LockTarget::Room(locked_room_id), true);
 
         let intake = ProjectIntake {
             requirements_version: 0,

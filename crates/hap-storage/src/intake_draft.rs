@@ -104,12 +104,12 @@ pub fn delete_intake_draft(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hap_model::ModuleGrid;
     use hap_model::{
         AreaUnit, AreaValue, IntakeAnswer, IntakeAnswerStatus, IntakeSource, IntakeValue,
         ProjectDocument, RequirementPolarity, RequirementPriority, RoomKind, RoomRequestValue,
         fixtures::empty_project,
     };
-    use hap_model::ModuleGrid;
 
     #[test]
     fn old_document_without_intake_loads_as_none() {

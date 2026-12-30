@@ -66,11 +66,7 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 
 /// 暗号論的乱数 256-bit Bearer トークンを生成する。
 pub fn generate_bearer_token() -> String {
-    format!(
-        "{}{}",
-        Uuid::new_v4().simple(),
-        Uuid::new_v4().simple()
-    )
+    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
 }
 
 /// HTTP リクエストヘッダの防御チェック（Bearer 認証・Host 厳格限定・Origin 全拒否・ボディ上限）。
@@ -220,8 +216,9 @@ pub fn load_and_validate_pending_proposal_file(
     if bytes.len() > MAX_IPC_BODY_BYTES {
         return Err("payload_too_large (413)".to_string());
     }
-    let payload: ExternalProposalPayload = serde_json::from_slice(&bytes)
-        .map_err(|e| format!("invalid pending proposal schema (requirements_version required): {e}"))?;
+    let payload: ExternalProposalPayload = serde_json::from_slice(&bytes).map_err(|e| {
+        format!("invalid pending proposal schema (requirements_version required): {e}")
+    })?;
     let outcome = revalidate_external_proposal(
         current_doc,
         validation_config,
@@ -232,7 +229,10 @@ pub fn load_and_validate_pending_proposal_file(
 }
 
 /// `ipc-session.json` を原子的書き込みする。
-pub fn write_ipc_session_file(dir: &Path, info: &IpcSessionInfo) -> Result<PathBuf, std::io::Error> {
+pub fn write_ipc_session_file(
+    dir: &Path,
+    info: &IpcSessionInfo,
+) -> Result<PathBuf, std::io::Error> {
     fs::create_dir_all(dir)?;
     let target = dir.join("ipc-session.json");
     let tmp = dir.join(format!("ipc-session.tmp-{}", Uuid::new_v4()));
@@ -497,7 +497,12 @@ pub async fn start_loopback_ipc_server(
     let token = generate_bearer_token();
 
     if let Some(dir) = session_dir.as_deref() {
-        let project_id = state.lock().expect("ipc state lock").document.id.to_string();
+        let project_id = state
+            .lock()
+            .expect("ipc state lock")
+            .document
+            .id
+            .to_string();
         let info = IpcSessionInfo {
             pid: std::process::id(),
             port,
@@ -626,7 +631,8 @@ mod tests {
                 operations: vec![PatchOp::UpdateDesignBrief { brief: None }],
             },
         };
-        let r_409 = revalidate_external_proposal(&doc, &ValidationConfig::default(), false, &payload);
+        let r_409 =
+            revalidate_external_proposal(&doc, &ValidationConfig::default(), false, &payload);
         assert_eq!(r_409.status_code, 409);
 
         // 既存承認待ちあり -> 409

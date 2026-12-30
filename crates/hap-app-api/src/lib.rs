@@ -58,10 +58,13 @@ use hap_storage::{
     save_intake_draft, save_project, write_live_scene_snapshot,
 };
 pub use hap_validator::{
-    BuildingCirculationAnalysis, CirculationEdgeKind, CirculationOverlayEdge, FloorTsuboEntry,
+    BuildingCirculationAnalysis, CirculationEdgeKind, CirculationOverlayEdge,
+    EvaluationCategoryRow, EvaluationDiffEntry, FloorTsuboEntry, FloorplanEvaluationReport,
     LifestyleGoalResult, LifestyleGoalStatus, PlanQualityDeduction, PlanQualityScore,
-    SiteRatioSummary, ValidationConfig, ValidationProfile, ValidationReport,
-    analyze_building_circulation, compute_site_ratio_summary, geometry, plain_explanation_for_rule,
+    RequirementEvaluationItem, RequirementEvaluationStatus, SiteRatioSummary, ValidationConfig,
+    ValidationProfile, ValidationReport, analyze_building_circulation,
+    build_handover_memo_markdown, compute_site_ratio_summary, diff_evaluation_reports,
+    evaluate_floorplan_against_intake, geometry, plain_explanation_for_rule,
     score_floorplan_quality, validate_document,
 };
 use serde::{Deserialize, Serialize};
@@ -631,6 +634,12 @@ pub struct PendingAiDiffViewModel {
     pub designer_profile_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<DiffSummaryDto>,
+    #[serde(default)]
+    pub preview_only: bool,
+    #[serde(default)]
+    pub requirements_version: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluation_report: Option<FloorplanEvaluationReport>,
 }
 
 /// 個別 AI チャットセッションの ViewModel サマリ（Read-Only）。
@@ -682,6 +691,10 @@ pub struct ViewModel {
     pub intake_draft_revision_diverged: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outbound_ai_preview: Option<OutboundAiContextPreview>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluation_report: Option<FloorplanEvaluationReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handover_memo_markdown: Option<String>,
 }
 
 /// Core からの通知イベント。
@@ -1710,13 +1723,7 @@ impl AppController {
                     .map_err(|e| AppError::Engine(EngineError::Invariant(e)))?;
                 if let Some(dir) = self.intake_draft_dir.as_deref() {
                     let doc = self.engine.document();
-                    save_intake_draft(
-                        dir,
-                        doc.id,
-                        doc.revision,
-                        &now_timestamp_string(),
-                        &draft,
-                    )?;
+                    save_intake_draft(dir, doc.id, doc.revision, &now_timestamp_string(), &draft)?;
                 }
                 self.intake_draft = Some(draft);
                 self.intake_draft_revision_diverged = false;
@@ -1755,7 +1762,8 @@ impl AppController {
                 intake
                     .validate_invariants()
                     .map_err(|e| AppError::Engine(EngineError::Invariant(e)))?;
-                let conflicts = hap_ai::detect_requirement_conflicts(self.engine.document(), &intake);
+                let conflicts =
+                    hap_ai::detect_requirement_conflicts(self.engine.document(), &intake);
                 if !conflicts.is_empty() {
                     return Err(AppError::ReviewPrecondition(format!(
                         "条件矛盾が解消されていません: {}",
@@ -2681,15 +2689,26 @@ impl AppController {
 
         let active = self.active_session();
         let pending_ai_diff = match active.ai.state() {
-            AiWorkflowState::WaitingForApproval(p) => Some(PendingAiDiffViewModel {
-                run_id: p.run_id.clone(),
-                base_revision: p.base_revision,
-                idempotency_key: p.batch.idempotency_key.clone(),
-                rationale: p.rationale.clone(),
-                operations: p.batch.operations.clone(),
-                designer_profile_id: p.designer_profile_id.clone(),
-                summary: self.build_diff_summary(p),
-            }),
+            AiWorkflowState::WaitingForApproval(p) => {
+                let eval_rep = if doc.intake.is_some() {
+                    Some(evaluate_floorplan_against_intake(doc))
+                } else {
+                    None
+                };
+                let req_ver = doc.intake.as_ref().map_or(0, |i| i.requirements_version);
+                Some(PendingAiDiffViewModel {
+                    run_id: p.run_id.clone(),
+                    base_revision: p.base_revision,
+                    idempotency_key: p.batch.idempotency_key.clone(),
+                    rationale: p.rationale.clone(),
+                    operations: p.batch.operations.clone(),
+                    designer_profile_id: p.designer_profile_id.clone(),
+                    summary: self.build_diff_summary(p),
+                    preview_only: false,
+                    requirements_version: req_ver,
+                    evaluation_report: eval_rep,
+                })
+            }
             _ => None,
         };
 
@@ -2707,6 +2726,15 @@ impl AppController {
                         operations: p.batch.operations.clone(),
                         designer_profile_id: p.designer_profile_id.clone(),
                         summary: self.build_diff_summary(p),
+                        preview_only: false,
+                        requirements_version: doc
+                            .intake
+                            .as_ref()
+                            .map_or(0, |i| i.requirements_version),
+                        evaluation_report: doc
+                            .intake
+                            .as_ref()
+                            .map(|_| evaluate_floorplan_against_intake(doc)),
                     }),
                     _ => None,
                 };
@@ -2787,6 +2815,14 @@ impl AppController {
             intake_draft: self.intake_draft.clone(),
             intake_draft_revision_diverged: self.intake_draft_revision_diverged,
             outbound_ai_preview: Some(build_outbound_ai_context_preview(doc, false)),
+            evaluation_report: doc
+                .intake
+                .as_ref()
+                .map(|_| evaluate_floorplan_against_intake(doc)),
+            handover_memo_markdown: doc.intake.as_ref().map(|_| {
+                let ev = evaluate_floorplan_against_intake(doc);
+                build_handover_memo_markdown(doc, &ev, "現在承認中の図面", &[])
+            }),
         }
     }
 
@@ -3688,7 +3724,8 @@ mod phase1_6b_tests {
     fn approve_intake_requirements_rejects_conflict_and_locked_room_avoid() {
         let mut doc = sample_two_story_house();
         let locked_room_id = doc.building.floors[0].rooms[0].id;
-        doc.locks.set_locked(&LockTarget::Room(locked_room_id), true);
+        doc.locks
+            .set_locked(&LockTarget::Room(locked_room_id), true);
         let rev = doc.revision;
         let mut ctrl = AppController::with_default_store(doc, None);
 

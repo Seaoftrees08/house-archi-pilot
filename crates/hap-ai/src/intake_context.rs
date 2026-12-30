@@ -70,12 +70,15 @@ fn contains_sensitive_budget_or_pii_marker(text: &str) -> bool {
 
 fn extract_max_total_floor_area_mm2(doc: &ProjectDocument) -> Option<i64> {
     let intake = doc.intake.as_ref()?;
-    intake.requirements.iter().find_map(|req| match req.predicate {
-        hap_model::RequirementPredicate::TotalFloorAreaMaxMm2 { max_area_mm2 } => {
-            Some(max_area_mm2)
-        }
-        _ => None,
-    })
+    intake
+        .requirements
+        .iter()
+        .find_map(|req| match req.predicate {
+            hap_model::RequirementPredicate::TotalFloorAreaMaxMm2 { max_area_mm2 } => {
+                Some(max_area_mm2)
+            }
+            _ => None,
+        })
 }
 
 /// 承認済み `intake` から AI 送信に必要な非機密項目のみ抽出する。
@@ -105,8 +108,7 @@ pub fn build_sanitized_intake_context(
     // 自由記述のうち予算原文・住所・氏名等の疑いがあるものおよび B2(家族詳細)/B5(予算原文) は既定で除外。
     let mut client_data_notes = Vec::new();
     for ans in &intake.answers {
-        if ans.question_id.eq_ignore_ascii_case("B2")
-            || ans.question_id.eq_ignore_ascii_case("B5")
+        if ans.question_id.eq_ignore_ascii_case("B2") || ans.question_id.eq_ignore_ascii_case("B5")
         {
             continue;
         }

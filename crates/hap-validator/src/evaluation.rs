@@ -616,10 +616,8 @@ pub fn build_handover_memo_markdown(
     }
 
     out.push_str("\n## ⑤ 担当者別の宿題\n");
-    let open_items: &[HandoverOpenItem] = doc
-        .intake
-        .as_ref()
-        .map_or(&[], |i| i.open_items.as_slice());
+    let open_items: &[HandoverOpenItem] =
+        doc.intake.as_ref().map_or(&[], |i| i.open_items.as_slice());
     if open_items.is_empty() {
         out.push_str("- 施主: 家具・乾燥機等の実寸確認\n");
         out.push_str("- 工務店: 標準仕様との差額・見積確認\n");

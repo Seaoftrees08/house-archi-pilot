@@ -234,7 +234,10 @@ fn handle_json_rpc_request(
                     } else if let Some(best) = &engine.workspace.best_valid_draft {
                         let preview = DraftTerminalOutcome::Submitted {
                             candidate: best.clone(),
-                            rationale: format!("（自動保存: ステップ {} の最良有効案）", best.step_no),
+                            rationale: format!(
+                                "（自動保存: ステップ {} の最良有効案）",
+                                best.step_no
+                            ),
                             rescued: true,
                             preview_only: !best.unsatisfied_must_ids.is_empty(),
                         };
@@ -256,7 +259,8 @@ fn handle_json_rpc_request(
                         // ファイルフォールバック時は元 .hap-savefile を絶対に上書きしない
                         let target = output_draft.clone().or_else(|| {
                             project_path.as_ref().map(|p| {
-                                let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("project");
+                                let stem =
+                                    p.file_stem().and_then(|s| s.to_str()).unwrap_or("project");
                                 p.with_file_name(format!("{stem}.pending-proposal.json"))
                             })
                         });

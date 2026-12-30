@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 
 use hap_engine::{ChangeSource, PatchBatch, PatchEngine, PatchOp};
 use hap_model::{
-    CirculationPreferences, DesignBrief, ProjectDocument, QuestionCard, RequirementItem,
-    RequirementPolarity, RequirementPriority, RoomKind,
+    CirculationPreferences, DesignBrief, ProjectDocument, QuestionCard, RequirementPriority,
+    RoomKind,
 };
 use hap_validator::{
     PlanQualityScore, Severity, ValidationConfig, ValidationProfile, ValidationReport,
@@ -17,9 +17,7 @@ use crate::blueprint::{
 };
 use crate::blueprint_compiler::{compile_floorplan_blueprint, render_floor_ascii_grid};
 use crate::budget::{AreaBudgetReport, CalculateAreaBudgetArgs, calculate_area_budget};
-use crate::intake_context::{
-    build_sanitized_intake_context, format_sanitized_intake_prompt_block,
-};
+use crate::intake_context::{build_sanitized_intake_context, format_sanitized_intake_prompt_block};
 use crate::settings::{DEFAULT_MAX_TOOL_STEPS, MAX_MAX_TOOL_STEPS, MIN_MAX_TOOL_STEPS};
 use crate::zoning::{ZoningPlan, validate_zoning_plan};
 
@@ -289,109 +287,34 @@ fn blueprint_compile_error_code(err: &crate::blueprint::BlueprintCompileError) -
 }
 
 /// 承認済み `intake.requirements` のうち機械判定可能な必須条件が候補ドキュメントで満たされているか検査する。
-pub fn check_machine_must_requirements(doc: &ProjectDocument, base_doc: &ProjectDocument) -> Vec<String> {
-    let Some(intake) = base_doc.intake.as_ref() else {
+///
+/// 判定ロジックは `hap_validator::evaluate_floorplan_against_intake`（`BuildingCirculationGraph` /
+/// `OpenPassage` / 扉 / 階段 共用）と完全同一の単一正本を使用する。
+pub fn check_machine_must_requirements(
+    doc: &ProjectDocument,
+    base_doc: &ProjectDocument,
+) -> Vec<String> {
+    let Some(base_intake) = base_doc.intake.as_ref() else {
         return Vec::new();
     };
+    let mut eval_doc = doc.clone();
+    // 室削除・改名によって必須条件を消去できないよう、常に base_doc の承認済み条件を正本にする
+    eval_doc.intake = Some(base_intake.clone());
+    let report = hap_validator::evaluate_floorplan_against_intake(&eval_doc);
     let mut unsatisfied = Vec::new();
-    for req in &intake.requirements {
-        if req.not_applicable || req.priority != RequirementPriority::Must {
-            continue;
-        }
-        if !req.is_machine_checkable() {
-            continue;
-        }
-        if !eval_machine_must_predicate(doc, req) {
-            unsatisfied.push(req.id.clone());
+    if let Some(concept) = report.categories.first() {
+        for item in &concept.items {
+            if item.priority != RequirementPriority::Must {
+                continue;
+            }
+            if item.status == hap_validator::RequirementEvaluationStatus::Unsatisfied {
+                unsatisfied.push(item.requirement_id.clone());
+            }
         }
     }
     unsatisfied.sort();
     unsatisfied.dedup();
     unsatisfied
-}
-
-fn eval_machine_must_predicate(doc: &ProjectDocument, req: &RequirementItem) -> bool {
-    let is_avoid = req.polarity == RequirementPolarity::Avoid;
-    let raw_match = match &req.predicate {
-        hap_model::RequirementPredicate::RoomCount {
-            room_kind,
-            floor_index,
-            min_count,
-            max_count,
-        } => {
-            let count = doc
-                .building
-                .floors
-                .iter()
-                .filter(|f| floor_index.is_none_or(|idx| f.floor_index == idx))
-                .flat_map(|f| f.rooms.iter())
-                .filter(|r| r.kind == *room_kind && !r.is_void)
-                .count() as u32;
-            count >= *min_count && max_count.is_none_or(|max_c| count <= max_c)
-        }
-        hap_model::RequirementPredicate::RoomFloor {
-            room_kind,
-            floor_index,
-            ..
-        } => doc
-            .building
-            .floors
-            .iter()
-            .find(|f| f.floor_index == *floor_index)
-            .is_some_and(|f| f.rooms.iter().any(|r| r.kind == *room_kind && !r.is_void)),
-        hap_model::RequirementPredicate::RoomAreaRangeMm2 {
-            room_kind,
-            min_area_mm2,
-            max_area_mm2,
-            ..
-        } => doc
-            .building
-            .floors
-            .iter()
-            .flat_map(|f| f.rooms.iter())
-            .filter(|r| r.kind == *room_kind && !r.is_void)
-            .any(|r| {
-                let area = (hap_validator::geometry::abs_double_area(&r.polygon) / 2) as i64;
-                min_area_mm2.is_none_or(|min_a| area >= min_a)
-                    && max_area_mm2.is_none_or(|max_a| area <= max_a)
-            }),
-        hap_model::RequirementPredicate::TotalFloorAreaMaxMm2 { max_area_mm2 } => {
-            let total: i128 = doc
-                .building
-                .floors
-                .iter()
-                .flat_map(|f| f.rooms.iter())
-                .filter(|r| !r.is_void && r.kind != RoomKind::Void && r.kind != RoomKind::Balcony)
-                .map(|r| hap_validator::geometry::abs_double_area(&r.polygon) / 2)
-                .sum();
-            total <= *max_area_mm2 as i128
-        }
-        hap_model::RequirementPredicate::Reachability {
-            origin_kind,
-            via_kinds,
-            destination_kind,
-            forbidden_kinds,
-            disallow_stairs,
-            same_floor_only,
-            ..
-        } => {
-            let graph = hap_validator::analyze_building_circulation(doc);
-            let _ = (
-                origin_kind,
-                via_kinds,
-                destination_kind,
-                forbidden_kinds,
-                disallow_stairs,
-                same_floor_only,
-                graph,
-            );
-            // Phase 1.6d の evaluation.rs と共通化するまでの安全側判定
-            true
-        }
-        hap_model::RequirementPredicate::SiteNoOverlap { .. } => true,
-        hap_model::RequirementPredicate::SubjectiveOrUnverifiable { .. } => true,
-    };
-    if is_avoid { !raw_match } else { raw_match }
 }
 
 /// Rust Core 共通の下書きツールエンジン。
@@ -429,12 +352,17 @@ impl DraftToolEngine {
         }
     }
 
-    pub fn with_default_steps(base_doc: ProjectDocument, validation_config: ValidationConfig) -> Self {
+    pub fn with_default_steps(
+        base_doc: ProjectDocument,
+        validation_config: ValidationConfig,
+    ) -> Self {
         Self::new(base_doc, validation_config, DEFAULT_MAX_TOOL_STEPS)
     }
 
     pub fn max_total_calls(&self) -> u16 {
-        (self.workspace.max_tool_steps as u16).saturating_mul(3).min(60)
+        (self.workspace.max_tool_steps as u16)
+            .saturating_mul(3)
+            .min(60)
     }
 
     pub fn requirements_version(&self) -> u64 {
@@ -526,7 +454,10 @@ impl DraftToolEngine {
                     .collect()
             })
             .unwrap_or_default();
-        DraftTerminalOutcome::Escalated { reason, diagnostics }
+        DraftTerminalOutcome::Escalated {
+            reason,
+            diagnostics,
+        }
     }
 
     fn make_result(
@@ -861,38 +792,37 @@ impl DraftToolEngine {
         };
 
         let batch = compiled.batch.clone();
-        let (staged_doc, report) =
-            match engine.apply_with_profile(&batch, ValidationProfile::BlueprintFull) {
-                Ok(res) => (engine.document().clone(), res.report),
-                Err(hap_engine::EngineError::ValidationFailed(rep)) => {
-                    (engine.document().clone(), rep)
-                }
-                Err(err) => {
-                    let code = match err {
-                        hap_engine::EngineError::LockedElementViolation { .. } => "LOCK-001",
-                        _ => "ENGINE-ERR",
-                    };
-                    let stop = self.record_failure_and_check_stop(
-                        FailureCategory::HardValidation,
-                        vec![code.to_string()],
+        let (staged_doc, report) = match engine
+            .apply_with_profile(&batch, ValidationProfile::BlueprintFull)
+        {
+            Ok(res) => (engine.document().clone(), res.report),
+            Err(hap_engine::EngineError::ValidationFailed(rep)) => (engine.document().clone(), rep),
+            Err(err) => {
+                let code = match err {
+                    hap_engine::EngineError::LockedElementViolation { .. } => "LOCK-001",
+                    _ => "ENGINE-ERR",
+                };
+                let stop = self.record_failure_and_check_stop(
+                    FailureCategory::HardValidation,
+                    vec![code.to_string()],
+                );
+                if stop {
+                    let outcome = self.build_rescue_outcome(
+                        "同一エンジン/ロック違反が2回連続で発生したため停止".to_string(),
                     );
-                    if stop {
-                        let outcome = self.build_rescue_outcome(
-                            "同一エンジン/ロック違反が2回連続で発生したため停止".to_string(),
-                        );
-                        self.workspace.frozen_outcome = Some(outcome);
-                    }
-                    return self.make_result(
-                        tool_name,
-                        false,
-                        format!("dry_run failed: {err}"),
-                        serde_json::json!({}),
-                        vec![format!("[{code}] {err}")],
-                        stop,
-                        stop,
-                    );
+                    self.workspace.frozen_outcome = Some(outcome);
                 }
-            };
+                return self.make_result(
+                    tool_name,
+                    false,
+                    format!("dry_run failed: {err}"),
+                    serde_json::json!({}),
+                    vec![format!("[{code}] {err}")],
+                    stop,
+                    stop,
+                );
+            }
+        };
 
         let hard_ids: Vec<String> = report
             .diagnostics
@@ -1063,16 +993,19 @@ impl DraftToolEngine {
     }
 
     fn tool_inspect_draft(&self, args: serde_json::Value) -> DraftToolResult {
-        let parsed: InspectDraftArgs = serde_json::from_value(args).unwrap_or(InspectDraftArgs {
-            floor_index: None,
-        });
+        let parsed: InspectDraftArgs =
+            serde_json::from_value(args).unwrap_or(InspectDraftArgs { floor_index: None });
         let grids: Vec<serde_json::Value> = self
             .workspace
             .current_blueprint
             .as_ref()
             .map(|bp| {
                 (0..bp.floors.len())
-                    .filter(|&i| parsed.floor_index.is_none_or(|fi| fi == bp.floors[i].floor_index))
+                    .filter(|&i| {
+                        parsed
+                            .floor_index
+                            .is_none_or(|fi| fi == bp.floors[i].floor_index)
+                    })
                     .map(|i| {
                         serde_json::json!({
                             "floor_index": bp.floors[i].floor_index,
@@ -1103,7 +1036,8 @@ impl DraftToolEngine {
     }
 
     fn ensure_blueprint_grid_mode(&self, tool_name: &str) -> Option<DraftToolResult> {
-        if self.workspace.mode != DraftMode::BlueprintGrid || self.workspace.current_blueprint.is_none()
+        if self.workspace.mode != DraftMode::BlueprintGrid
+            || self.workspace.current_blueprint.is_none()
         {
             return Some(self.make_result(
                 tool_name,
@@ -1142,7 +1076,11 @@ impl DraftToolEngine {
         let mut bp = self.workspace.current_blueprint.clone().unwrap();
         let bp_cols = bp.grid_cols;
         let bp_rows = bp.grid_rows;
-        let Some(floor) = bp.floors.iter_mut().find(|f| f.floor_index == parsed.floor_index) else {
+        let Some(floor) = bp
+            .floors
+            .iter_mut()
+            .find(|f| f.floor_index == parsed.floor_index)
+        else {
             return self.make_result(
                 "reassign_draft_cells",
                 false,
@@ -1153,7 +1091,11 @@ impl DraftToolEngine {
                 false,
             );
         };
-        let Some(from_idx) = floor.rooms.iter().position(|r| r.key == parsed.from_room_key) else {
+        let Some(from_idx) = floor
+            .rooms
+            .iter()
+            .position(|r| r.key == parsed.from_room_key)
+        else {
             return self.make_result(
                 "reassign_draft_cells",
                 false,
@@ -1287,7 +1229,11 @@ impl DraftToolEngine {
             }
         };
         let mut bp = self.workspace.current_blueprint.clone().unwrap();
-        let Some(floor) = bp.floors.iter_mut().find(|f| f.floor_index == parsed.floor_index) else {
+        let Some(floor) = bp
+            .floors
+            .iter_mut()
+            .find(|f| f.floor_index == parsed.floor_index)
+        else {
             return self.make_result(
                 "resize_draft_room",
                 false,
@@ -1341,7 +1287,11 @@ impl DraftToolEngine {
             }
         };
         let mut bp = self.workspace.current_blueprint.clone().unwrap();
-        let Some(floor) = bp.floors.iter_mut().find(|f| f.floor_index == parsed.floor_index) else {
+        let Some(floor) = bp
+            .floors
+            .iter_mut()
+            .find(|f| f.floor_index == parsed.floor_index)
+        else {
             return self.make_result(
                 "adjust_draft_opening",
                 false,
@@ -1355,38 +1305,98 @@ impl DraftToolEngine {
         match (parsed.kind.as_str(), parsed.action.as_str()) {
             ("door", "add") => {
                 let Some(d) = parsed.door else {
-                    return self.make_result("adjust_draft_opening", false, "door payload required".to_string(), serde_json::json!({}), vec![], false, false);
+                    return self.make_result(
+                        "adjust_draft_opening",
+                        false,
+                        "door payload required".to_string(),
+                        serde_json::json!({}),
+                        vec![],
+                        false,
+                        false,
+                    );
                 };
                 floor.doors.push(d);
             }
             ("door", "remove") => {
                 let Some(d) = parsed.door else {
-                    return self.make_result("adjust_draft_opening", false, "door payload required".to_string(), serde_json::json!({}), vec![], false, false);
+                    return self.make_result(
+                        "adjust_draft_opening",
+                        false,
+                        "door payload required".to_string(),
+                        serde_json::json!({}),
+                        vec![],
+                        false,
+                        false,
+                    );
                 };
                 let before = floor.doors.len();
                 floor.doors.retain(|x| !(x.from == d.from && x.to == d.to));
                 if floor.doors.len() == before {
-                    return self.make_result("adjust_draft_opening", false, "target door not found".to_string(), serde_json::json!({}), vec![], false, false);
+                    return self.make_result(
+                        "adjust_draft_opening",
+                        false,
+                        "target door not found".to_string(),
+                        serde_json::json!({}),
+                        vec![],
+                        false,
+                        false,
+                    );
                 }
             }
             ("door", "update") => {
                 let Some(d) = parsed.door else {
-                    return self.make_result("adjust_draft_opening", false, "door payload required".to_string(), serde_json::json!({}), vec![], false, false);
+                    return self.make_result(
+                        "adjust_draft_opening",
+                        false,
+                        "door payload required".to_string(),
+                        serde_json::json!({}),
+                        vec![],
+                        false,
+                        false,
+                    );
                 };
-                let Some(target) = floor.doors.iter_mut().find(|x| x.from == d.from && x.to == d.to) else {
-                    return self.make_result("adjust_draft_opening", false, "target door not found".to_string(), serde_json::json!({}), vec![], false, false);
+                let Some(target) = floor
+                    .doors
+                    .iter_mut()
+                    .find(|x| x.from == d.from && x.to == d.to)
+                else {
+                    return self.make_result(
+                        "adjust_draft_opening",
+                        false,
+                        "target door not found".to_string(),
+                        serde_json::json!({}),
+                        vec![],
+                        false,
+                        false,
+                    );
                 };
                 *target = d;
             }
             ("window", "add") => {
                 let Some(w) = parsed.window else {
-                    return self.make_result("adjust_draft_opening", false, "window payload required".to_string(), serde_json::json!({}), vec![], false, false);
+                    return self.make_result(
+                        "adjust_draft_opening",
+                        false,
+                        "window payload required".to_string(),
+                        serde_json::json!({}),
+                        vec![],
+                        false,
+                        false,
+                    );
                 };
                 floor.windows.push(w);
             }
             ("window", "remove") => {
                 let Some(w) = parsed.window else {
-                    return self.make_result("adjust_draft_opening", false, "window payload required".to_string(), serde_json::json!({}), vec![], false, false);
+                    return self.make_result(
+                        "adjust_draft_opening",
+                        false,
+                        "window payload required".to_string(),
+                        serde_json::json!({}),
+                        vec![],
+                        false,
+                        false,
+                    );
                 };
                 let matches: Vec<usize> = floor
                     .windows
@@ -1584,7 +1594,15 @@ impl DraftToolEngine {
         let parsed: AskQuestionsArgs = match serde_json::from_value(args) {
             Ok(v) => v,
             Err(e) => {
-                return self.make_result("ask_user_questions", false, format!("invalid args: {e}"), serde_json::json!({}), vec![], false, false);
+                return self.make_result(
+                    "ask_user_questions",
+                    false,
+                    format!("invalid args: {e}"),
+                    serde_json::json!({}),
+                    vec![],
+                    false,
+                    false,
+                );
             }
         };
         self.workspace.frozen_outcome = Some(DraftTerminalOutcome::AskQuestions {
@@ -1606,7 +1624,15 @@ impl DraftToolEngine {
         let parsed: ProposeBriefArgs = match serde_json::from_value(args) {
             Ok(v) => v,
             Err(e) => {
-                return self.make_result("propose_design_brief", false, format!("invalid args: {e}"), serde_json::json!({}), vec![], false, false);
+                return self.make_result(
+                    "propose_design_brief",
+                    false,
+                    format!("invalid args: {e}"),
+                    serde_json::json!({}),
+                    vec![],
+                    false,
+                    false,
+                );
             }
         };
         self.workspace.frozen_outcome = Some(DraftTerminalOutcome::ProposeDesignBrief {
@@ -1628,7 +1654,15 @@ impl DraftToolEngine {
         let parsed: ProposeCircArgs = match serde_json::from_value(args) {
             Ok(v) => v,
             Err(e) => {
-                return self.make_result("propose_circulation_preferences", false, format!("invalid args: {e}"), serde_json::json!({}), vec![], false, false);
+                return self.make_result(
+                    "propose_circulation_preferences",
+                    false,
+                    format!("invalid args: {e}"),
+                    serde_json::json!({}),
+                    vec![],
+                    false,
+                    false,
+                );
             }
         };
         self.workspace.frozen_outcome = Some(DraftTerminalOutcome::ProposeCirculationPreferences {
@@ -1759,7 +1793,8 @@ impl DraftToolEngine {
 mod tests {
     use super::*;
     use hap_model::{
-        EvaluationCategory, ModuleGrid, RequirementTimeScope, fixtures::empty_project,
+        EvaluationCategory, ModuleGrid, RequirementItem, RequirementPolarity, RequirementTimeScope,
+        fixtures::empty_project,
     };
 
     #[test]
@@ -1841,5 +1876,75 @@ mod tests {
         });
         let unsat = check_machine_must_requirements(&base, &base);
         assert_eq!(unsat, vec!["REQ-MUST-BED"]);
+    }
+
+    #[test]
+    fn rescue_prioritizes_must_satisfied_draft_over_higher_scoring_regression() {
+        let base = empty_project("Test", ModuleGrid::Shaku910 {});
+        let mut engine = DraftToolEngine::new(base.clone(), ValidationConfig::default(), 5);
+        let dummy_batch = PatchBatch {
+            idempotency_key: "k".to_string(),
+            source: ChangeSource::AiProposal,
+            description: "d".to_string(),
+            operations: vec![],
+        };
+        // 低スコアだが必須達成
+        engine.workspace.best_must_satisfied_draft = Some(SavedDraftCandidate {
+            step_no: 1,
+            mode: DraftMode::BlueprintGrid,
+            blueprint: None,
+            patch_batch: dummy_batch.clone(),
+            report: ValidationReport::default(),
+            score: PlanQualityScore {
+                total: 75,
+                axis_scores: Default::default(),
+                deductions: vec![],
+            },
+            warning_count: 2,
+            unsatisfied_must_ids: vec![],
+            requirements_version: 1,
+        });
+        // 高スコアだが必須室を消した退行案
+        engine.workspace.best_valid_draft = Some(SavedDraftCandidate {
+            step_no: 2,
+            mode: DraftMode::BlueprintGrid,
+            blueprint: None,
+            patch_batch: dummy_batch,
+            report: ValidationReport::default(),
+            score: PlanQualityScore {
+                total: 98,
+                axis_scores: Default::default(),
+                deductions: vec![],
+            },
+            warning_count: 0,
+            unsatisfied_must_ids: vec!["REQ-MUST-BED".to_string()],
+            requirements_version: 1,
+        });
+
+        let rescued = engine.build_rescue_outcome("打ち切り".to_string());
+        match rescued {
+            DraftTerminalOutcome::Submitted {
+                candidate,
+                preview_only,
+                rescued,
+                ..
+            } => {
+                assert!(rescued);
+                assert!(!preview_only);
+                assert_eq!(candidate.score.total, 75);
+                assert!(candidate.unsatisfied_must_ids.is_empty());
+            }
+            other => panic!("expected must-satisfied rescued submission, got {other:?}"),
+        }
+
+        // 必須達成案が存在しない場合は閲覧専用救済（preview_only = true）
+        engine.workspace.best_must_satisfied_draft = None;
+        let preview = engine.build_rescue_outcome("打ち切り".to_string());
+        match preview {
+            DraftTerminalOutcome::Submitted { preview_only, .. } => {
+                assert!(preview_only);
+            }
+            other => panic!("expected preview_only rescued submission, got {other:?}"),
+        }
     }
 }

@@ -71,7 +71,15 @@ fn base_case(case_id: &str, archetype: &str, feasible: bool, summary: &str) -> E
             requirements_version: 1,
             site_mode: IntakeSiteMode::Provisional,
             answers: vec![
-                make_room_answer("a-ldk", "r-ldk", RoomKind::Living, "LDK", Some(1), 16.0, false),
+                make_room_answer(
+                    "a-ldk",
+                    "r-ldk",
+                    RoomKind::Living,
+                    "LDK",
+                    Some(1),
+                    16.0,
+                    false,
+                ),
                 make_room_answer(
                     "a-ent",
                     "r-ent",
@@ -144,16 +152,51 @@ pub fn default_eval_fixtures() -> Vec<EvalCaseFixture> {
         base_case("hiraya-02", "hiraya", true, "平屋2LDK回遊動線"),
         base_case("two-story-01", "two_story", true, "総二階4LDK標準"),
         base_case("two-story-02", "two_story", true, "総二階3LDK+書斎"),
-        base_case("partial-2f-01", "partial_two_story", true, "部分二階32〜35坪（008事例相当）"),
-        base_case("partial-2f-02", "partial_two_story", true, "部分二階南バルコニー付"),
+        base_case(
+            "partial-2f-01",
+            "partial_two_story",
+            true,
+            "部分二階32〜35坪（008事例相当）",
+        ),
+        base_case(
+            "partial-2f-02",
+            "partial_two_story",
+            true,
+            "部分二階南バルコニー付",
+        ),
         base_case("narrow-01", "narrow", true, "狭小間口5.46m 2階建て"),
         base_case("narrow-02", "narrow", true, "狭小縦長敷地3LDK"),
-        base_case("two-family-01", "two_family", true, "二世帯一部共用（1F親・2F子）"),
+        base_case(
+            "two-family-01",
+            "two_family",
+            true,
+            "二世帯一部共用（1F親・2F子）",
+        ),
         base_case("two-family-02", "two_family", true, "二世帯玄関分離"),
-        base_case("aging-1f-01", "aging_1f", true, "将来1階完結（1F主寝室+水回り）"),
-        base_case("aging-1f-02", "aging_1f", true, "将来1階完結（夜間トイレ近接）"),
-        base_case("infeasible-area-01", "infeasible", false, "面積矛盾: 80セルに84セル必須要求"),
-        base_case("infeasible-conflict-01", "infeasible", false, "必須と禁止の衝突ケース"),
+        base_case(
+            "aging-1f-01",
+            "aging_1f",
+            true,
+            "将来1階完結（1F主寝室+水回り）",
+        ),
+        base_case(
+            "aging-1f-02",
+            "aging_1f",
+            true,
+            "将来1階完結（夜間トイレ近接）",
+        ),
+        base_case(
+            "infeasible-area-01",
+            "infeasible",
+            false,
+            "面積矛盾: 80セルに84セル必須要求",
+        ),
+        base_case(
+            "infeasible-conflict-01",
+            "infeasible",
+            false,
+            "必須と禁止の衝突ケース",
+        ),
     ];
 
     // 面積矛盾ケースへ追加の必須室を付与

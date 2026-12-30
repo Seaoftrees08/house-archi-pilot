@@ -101,10 +101,8 @@ pub fn aggregate_metrics(
     attempts: &[GenerationRunTelemetry],
     mode_filter: GenerationMode,
 ) -> EvaluationMetricsSummary {
-    let filtered: Vec<&GenerationRunTelemetry> = attempts
-        .iter()
-        .filter(|a| a.mode == mode_filter)
-        .collect();
+    let filtered: Vec<&GenerationRunTelemetry> =
+        attempts.iter().filter(|a| a.mode == mode_filter).collect();
     if filtered.is_empty() {
         return EvaluationMetricsSummary {
             total_runs: 0,

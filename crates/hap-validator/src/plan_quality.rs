@@ -954,14 +954,15 @@ fn evaluate_floor_internal(
         metrics.hallway_ratio_pct_x100 = ratio_x100;
         // 008 §5.2: 小面積 2F 以上（実室内面積 < 54.0 m²、2倍面積基準で 108_000_000 mm² 未満）は
         // Warning しきい値を max(max_hallway_ratio_percent, 25) へ自動緩和（Hard 上限は不変）。
-        let is_small_upper_floor =
-            floor.floor_index >= 2 && total_interior_double < 108_000_000;
+        let is_small_upper_floor = floor.floor_index >= 2 && total_interior_double < 108_000_000;
         let warn_threshold_pct = if is_small_upper_floor {
             config.max_hallway_ratio_percent.max(25)
         } else {
             config.max_hallway_ratio_percent
         };
-        let hard_threshold_pct = config.hard_max_hallway_ratio_percent.max(warn_threshold_pct);
+        let hard_threshold_pct = config
+            .hard_max_hallway_ratio_percent
+            .max(warn_threshold_pct);
         let warn_ratio_x100 = warn_threshold_pct as u32 * 100;
         let hard_ratio_x100 = hard_threshold_pct as u32 * 100;
 
@@ -1033,7 +1034,9 @@ fn evaluate_floor_internal(
                     floor.name,
                     candidates.join(", ")
                 ),
-                expected: Some(format!("<= {warn_threshold_pct}% (硬上限 {hard_threshold_pct}%)")),
+                expected: Some(format!(
+                    "<= {warn_threshold_pct}% (硬上限 {hard_threshold_pct}%)"
+                )),
                 actual: Some(format!("{ratio_pct:.1}% ({hall_tatami:.1}畳)")),
             });
         }

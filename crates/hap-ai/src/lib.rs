@@ -70,10 +70,6 @@ pub use preflight::{
     detect_requirement_conflicts, evaluate_preflight_gate, partition_budget_rooms_from_intake,
     preflight_area_check,
 };
-pub use telemetry::{
-    AttemptStage, EvaluationMetricsSummary, GenerationMode, GenerationRunTelemetry,
-    RunTerminationReason, aggregate_metrics,
-};
 pub use providers::{
     AgyCliProvider, AnthropicProvider, CliSubprocessProvider, GeminiProvider,
     INVALID_TOOL_ENVELOPE_MARKER, OpenAiCompatibleProvider, ProviderFactory, fetch_agy_cli_models,
@@ -92,6 +88,10 @@ pub use settings::{
     MAX_REVIEWER_MAX_ROUNDS, MAX_WEB_SEARCH_CALLS_PER_TURN, MIN_REVIEWER_MAX_ROUNDS,
     MIN_WEB_SEARCH_CALLS_PER_TURN, ProviderKind, ProviderProfile, WebSearchProviderKind,
     WebSearchSettings, load_ai_settings, save_ai_settings, validate_cli_command,
+};
+pub use telemetry::{
+    AttemptStage, EvaluationMetricsSummary, GenerationMode, GenerationRunTelemetry,
+    RunTerminationReason, aggregate_metrics,
 };
 pub use vault::{
     EncryptedVaultCredentialStore, InMemoryVaultBackend, LegacyCredentialMigrator,

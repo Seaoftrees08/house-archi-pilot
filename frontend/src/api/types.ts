@@ -864,6 +864,52 @@ export interface PendingAiDiffViewModel {
   operations: PatchOp[];
   designer_profile_id?: string | null;
   summary?: DiffSummaryDto | null;
+  preview_only?: boolean;
+  requirements_version?: number;
+  evaluation_report?: FloorplanEvaluationReport | null;
+}
+
+export type RequirementEvaluationStatus =
+  | "satisfied"
+  | "unsatisfied"
+  | "undetermined"
+  | "not_applicable";
+
+export interface RequirementEvaluationItem {
+  requirement_id: string;
+  category: string;
+  priority: RequirementPriority;
+  polarity: RequirementPolarity;
+  status: RequirementEvaluationStatus;
+  requirements_version: number;
+  document_revision: number;
+  target_ids: string[];
+  expected: string;
+  observed: string;
+  method: string;
+  confirmation_owner: "client" | "builder" | "architect";
+}
+
+export interface EvaluationCategoryRow {
+  category: string;
+  label_ja: string;
+  items: RequirementEvaluationItem[];
+  satisfied_count: number;
+  unsatisfied_count: number;
+  undetermined_count: number;
+  not_applicable_count: number;
+}
+
+export interface FloorplanEvaluationReport {
+  requirements_version: number;
+  document_revision: number;
+  must_total: number;
+  must_satisfied: number;
+  must_unsatisfied: number;
+  must_undetermined: number;
+  must_not_applicable: number;
+  categories: EvaluationCategoryRow[];
+  summary_line: string;
 }
 
 export interface TokenUsage {
@@ -984,6 +1030,8 @@ export interface ViewModel {
   intake_draft?: ProjectIntake | null;
   intake_draft_revision_diverged?: boolean;
   outbound_ai_preview?: OutboundAiContextPreview | null;
+  evaluation_report?: FloorplanEvaluationReport | null;
+  handover_memo_markdown?: string | null;
 }
 
 export type IntakeSiteMode = "real" | "provisional";
