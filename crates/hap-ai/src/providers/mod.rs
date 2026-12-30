@@ -2,6 +2,7 @@ pub mod agy;
 pub mod anthropic;
 pub mod cli;
 pub mod gemini;
+pub mod mcp_session;
 pub mod openai_compat;
 
 use std::sync::Arc;
@@ -19,6 +20,7 @@ pub use agy::{AgyCliProvider, fetch_agy_cli_models};
 pub use anthropic::AnthropicProvider;
 pub use cli::CliSubprocessProvider;
 pub use gemini::GeminiProvider;
+pub use mcp_session::{EphemeralMcpSession, WINDOWS_CREATE_NO_WINDOW_FLAG};
 pub use openai_compat::OpenAiCompatibleProvider;
 
 pub(crate) fn is_loopback_url(parsed: &url::Url) -> bool {

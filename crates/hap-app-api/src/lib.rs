@@ -1,3 +1,12 @@
+pub mod ipc_server;
+pub use ipc_server::{
+    ExternalProposalPayload, IPC_PROTOCOL_VERSION, IpcServerState, IpcSessionInfo,
+    IpcValidationOutcome, LoopbackIpcHandle, MAX_IPC_BODY_BYTES, constant_time_eq,
+    generate_bearer_token, load_and_validate_pending_proposal_file, remove_ipc_session_file,
+    revalidate_external_proposal, start_loopback_ipc_server, validate_ipc_http_headers,
+    write_ipc_session_file,
+};
+
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

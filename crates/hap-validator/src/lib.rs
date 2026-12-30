@@ -1,6 +1,7 @@
 pub mod circulation;
 pub mod diagnostic;
 pub mod document;
+pub mod evaluation;
 pub mod laws;
 pub mod plan_quality;
 pub mod site;
@@ -13,6 +14,11 @@ pub use circulation::{
 };
 pub use diagnostic::{Diagnostic, Severity, ValidationReport, plain_explanation_for_rule};
 pub use document::{ValidationConfig, ValidationProfile, validate_document};
+pub use evaluation::{
+    EvaluationCategoryRow, EvaluationDiffEntry, FloorplanEvaluationReport,
+    RequirementEvaluationItem, RequirementEvaluationStatus, build_handover_memo_markdown,
+    diff_evaluation_reports, evaluate_floorplan_against_intake,
+};
 pub use laws::{room_largest_inscribed_rect_mm, validate_laws_and_balance};
 pub use plan_quality::{
     CirculationHopsSummary, FloorPlanMetrics, PlanMetrics, PlanQualityDeduction, PlanQualityScore,

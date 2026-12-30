@@ -10,6 +10,7 @@ members = [
     "crates/hap-ai",
     "crates/hap-plugin-api",
     "crates/hap-app-api",
+    "crates/hap-mcp",
     "crates/hap-tauri",
 ]
 
