@@ -218,6 +218,16 @@ pub enum UiCommand {
     },
     ResumeIntakeDraft,
     DiscardIntakeDraft,
+    ApproveIntakeRequirements {
+        expected_base_revision: u64,
+        intake: ProjectIntake,
+        #[serde(default)]
+        site: Option<Site>,
+        #[serde(default)]
+        design_brief: Option<DesignBrief>,
+        #[serde(default)]
+        circulation_preferences: Option<CirculationPreferences>,
+    },
 }
 
 /// 座標点を指定された `ModuleGrid` の最近接グリッド座標へスナップする純粋関数。
@@ -1100,6 +1110,21 @@ impl AppController {
             .expect("at least one AI session must exist")
     }
 
+    fn invalidate_pending_proposals_if_stale(&mut self) {
+        let current_rev = self.engine.document().revision;
+        for sess in self.sessions.values_mut() {
+            let stale_run_id = match sess.ai.state() {
+                AiWorkflowState::WaitingForApproval(p) if p.base_revision != current_rev => {
+                    Some(p.run_id.clone())
+                }
+                _ => None,
+            };
+            if let Some(rid) = stale_run_id {
+                let _ = sess.ai.reject_proposal(&rid);
+            }
+        }
+    }
+
     fn find_session_id_by_run_id(&self, run_id: &str) -> Option<String> {
         for sid in &self.session_order {
             if let Some(sess) = self.sessions.get(sid) {
@@ -1513,6 +1538,7 @@ impl AppController {
             }
             UiCommand::Undo => {
                 self.engine.undo()?;
+                self.invalidate_pending_proposals_if_stale();
                 self.normalize_active_floor_and_selection();
                 self.recompute_derived();
                 events.push(DomainEvent::DocumentUpdated {
@@ -1522,6 +1548,7 @@ impl AppController {
             }
             UiCommand::Redo => {
                 self.engine.redo()?;
+                self.invalidate_pending_proposals_if_stale();
                 self.normalize_active_floor_and_selection();
                 self.recompute_derived();
                 events.push(DomainEvent::DocumentUpdated {
@@ -1701,6 +1728,65 @@ impl AppController {
                 }
                 self.intake_draft = None;
                 self.intake_draft_revision_diverged = false;
+            }
+            UiCommand::ApproveIntakeRequirements {
+                expected_base_revision,
+                intake,
+                site,
+                design_brief,
+                circulation_preferences,
+            } => {
+                let current_rev = self.engine.document().revision;
+                if current_rev != expected_base_revision {
+                    return Err(AppError::Ai(AiWorkflowError::RevisionConflict {
+                        base_revision: expected_base_revision,
+                        current_revision: current_rev,
+                    }));
+                }
+                intake
+                    .validate_invariants()
+                    .map_err(|e| AppError::Engine(EngineError::Invariant(e)))?;
+                let conflicts = hap_ai::detect_requirement_conflicts(self.engine.document(), &intake);
+                if !conflicts.is_empty() {
+                    return Err(AppError::ReviewPrecondition(format!(
+                        "条件矛盾が解消されていません: {}",
+                        conflicts.join(" / ")
+                    )));
+                }
+                let mut ops = Vec::new();
+                if let Some(s) = site {
+                    ops.push(PatchOp::UpdateSite { site: s });
+                }
+                if let Some(b) = design_brief {
+                    ops.push(PatchOp::UpdateDesignBrief { brief: Some(b) });
+                }
+                if let Some(p) = circulation_preferences {
+                    ops.push(PatchOp::UpdateCirculationPreferences { preferences: p });
+                }
+                ops.push(PatchOp::UpdateIntake {
+                    intake: Some(intake),
+                });
+                let batch = PatchBatch {
+                    idempotency_key: format!("approve-intake-{}", uuid::Uuid::new_v4()),
+                    source: ChangeSource::Human,
+                    description: "家づくりの条件を一括承認".to_string(),
+                    operations: ops,
+                };
+                let res = self.engine.apply(&batch)?;
+                if let Some(dir) = self.intake_draft_dir.as_deref() {
+                    let _ = delete_intake_draft(dir, self.engine.document().id);
+                }
+                self.intake_draft = None;
+                self.intake_draft_revision_diverged = false;
+                self.invalidate_pending_proposals_if_stale();
+                self.last_report = res.report;
+                self.last_estimate = estimate_project(self.engine.document()).ok();
+                self.recompute_quality_score();
+                events.push(DomainEvent::DocumentUpdated {
+                    revision: res.revision,
+                });
+                events.push(DomainEvent::AiSessionsUpdated);
+                self.sync_live_scene_if_configured(&mut events)?;
             }
             UiCommand::SubmitAiPrompt { .. } => {
                 return Err(AppError::RequiresAsyncDispatch(
@@ -3503,4 +3589,128 @@ fn resolve_opening_endpoints(floor: &Floor, opening: &Opening) -> (Point2, Point
         wall.start.y.0 + (uy * off1).round() as i64,
     );
     (p0, p1)
+}
+
+#[cfg(test)]
+mod phase1_6b_tests {
+    use super::*;
+    use hap_model::fixtures::sample_two_story_house;
+
+    #[test]
+    fn approve_intake_requirements_updates_site_and_version_atomically_with_undo_redo() {
+        let doc = sample_two_story_house();
+        let initial_rev = doc.revision;
+        let mut ctrl = AppController::with_default_store(doc.clone(), None);
+
+        let mut provisional_site = doc.site.clone();
+        provisional_site.north_azimuth_deg = 15.0;
+
+        let intake = ProjectIntake {
+            requirements_version: 0,
+            site_mode: IntakeSiteMode::Provisional,
+            answers: vec![IntakeAnswer {
+                answer_id: "ans-b6-1".to_string(),
+                question_id: "B6".to_string(),
+                instance_id: None,
+                status: IntakeAnswerStatus::Answered,
+                priority: Some(RequirementPriority::Must),
+                polarity: Some(RequirementPolarity::Affirm),
+                value: IntakeValue::Text {
+                    value: "1FにLDK".to_string(),
+                },
+                free_text: None,
+                source: IntakeSource::Client,
+                confirmed: true,
+            }],
+            assumptions: vec!["仮敷地・北振れ15度".to_string()],
+            ..Default::default()
+        };
+
+        // 版不一致は拒否
+        let conflict = ctrl.dispatch_sync(UiCommand::ApproveIntakeRequirements {
+            expected_base_revision: initial_rev + 99,
+            intake: intake.clone(),
+            site: Some(provisional_site.clone()),
+            design_brief: None,
+            circulation_preferences: None,
+        });
+        assert!(matches!(
+            conflict,
+            Err(AppError::Ai(AiWorkflowError::RevisionConflict { .. }))
+        ));
+
+        // 正常承認: 単一 PatchBatch で revision が1回進み requirements_version == revision
+        ctrl.dispatch_sync(UiCommand::ApproveIntakeRequirements {
+            expected_base_revision: initial_rev,
+            intake,
+            site: Some(provisional_site),
+            design_brief: None,
+            circulation_preferences: None,
+        })
+        .unwrap();
+
+        let after_rev = ctrl.engine.document().revision;
+        assert_eq!(after_rev, initial_rev + 1);
+        let saved_intake = ctrl.engine.document().intake.as_ref().unwrap();
+        assert_eq!(saved_intake.requirements_version, after_rev);
+        assert_eq!(saved_intake.site_mode, IntakeSiteMode::Provisional);
+        assert!((ctrl.engine.document().site.north_azimuth_deg - 15.0).abs() < 1e-6);
+
+        // Undo で site と intake が一括で戻る
+        ctrl.dispatch_sync(UiCommand::Undo).unwrap();
+        assert!(ctrl.engine.document().intake.is_none());
+        assert!((ctrl.engine.document().site.north_azimuth_deg - 0.0).abs() < 1e-6);
+
+        // Redo で一括再適用
+        ctrl.dispatch_sync(UiCommand::Redo).unwrap();
+        assert_eq!(
+            ctrl.engine
+                .document()
+                .intake
+                .as_ref()
+                .unwrap()
+                .requirements_version,
+            after_rev
+        );
+        assert!((ctrl.engine.document().site.north_azimuth_deg - 15.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn approve_intake_requirements_rejects_conflict_and_locked_room_avoid() {
+        let mut doc = sample_two_story_house();
+        let locked_room_id = doc.building.floors[0].rooms[0].id;
+        doc.locks.set_locked(&LockTarget::Room(locked_room_id), true);
+        let rev = doc.revision;
+        let mut ctrl = AppController::with_default_store(doc, None);
+
+        let intake = ProjectIntake {
+            requirements: vec![RequirementItem {
+                id: "REQ-LOCK-CONFLICT".to_string(),
+                source_answer_ids: vec![],
+                category: EvaluationCategory::Concept,
+                purpose: "ロック済み居室を避ける".to_string(),
+                means: None,
+                target_room_ids: vec![locked_room_id.to_string()],
+                phase_scope: RequirementTimeScope::Current,
+                priority: RequirementPriority::Must,
+                polarity: RequirementPolarity::Avoid,
+                predicate: RequirementPredicate::SubjectiveOrUnverifiable {
+                    description: "avoid".to_string(),
+                },
+                confirmed_by: None,
+                rationale: String::new(),
+                not_applicable: false,
+            }],
+            ..Default::default()
+        };
+
+        let res = ctrl.dispatch_sync(UiCommand::ApproveIntakeRequirements {
+            expected_base_revision: rev,
+            intake,
+            site: None,
+            design_brief: None,
+            circulation_preferences: None,
+        });
+        assert!(matches!(res, Err(AppError::ReviewPrecondition(_))));
+    }
 }

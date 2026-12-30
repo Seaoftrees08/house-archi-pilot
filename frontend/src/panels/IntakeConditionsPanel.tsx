@@ -35,6 +35,10 @@ interface IntakeConditionsPanelProps {
   onSaveDraft?: (draft: ProjectIntake) => void;
   onResumeDraft?: () => void;
   onDiscardDraft?: () => void;
+  onApproveRequirements?: (
+    expectedBaseRevision: number,
+    intake: ProjectIntake,
+  ) => void;
 }
 
 function emptyIntake(base?: ProjectIntake | null): ProjectIntake {
@@ -54,12 +58,14 @@ export function IntakeConditionsPanel({
   onSaveDraft,
   onResumeDraft,
   onDiscardDraft,
+  onApproveRequirements,
 }: IntakeConditionsPanelProps) {
   const [draft, setDraft] = useState<ProjectIntake>(() =>
     emptyIntake(viewModel.intake_draft ?? viewModel.intake),
   );
   const [stepIdx, setStepIdx] = useState(0);
   const [showDetails, setShowDetails] = useState(false);
+  const [showConfirmSummary, setShowConfirmSummary] = useState(false);
 
   const currentQ = BASIC_QUESTIONS[stepIdx];
   const existingAnswer = draft.answers.find((a) => a.question_id === currentQ.id);
@@ -284,7 +290,56 @@ export function IntakeConditionsPanel({
         <button type="button" onClick={() => onDiscardDraft?.()}>
           下書きを破棄
         </button>
+        <button
+          type="button"
+          onClick={() => setShowConfirmSummary((v) => !v)}
+        >
+          {showConfirmSummary ? "確認表を閉じる" : "条件の確認・承認"}
+        </button>
       </div>
+
+      {showConfirmSummary && (
+        <div
+          className="intake-confirm-summary"
+          data-testid="intake-confirm-summary"
+        >
+          <h5>生成条件の確認（{draft.site_mode === "provisional" ? "仮敷地" : "実敷地"}）</h5>
+          <ul>
+            <li>
+              <strong>必ず守る:</strong>{" "}
+              {draft.answers.filter(
+                (a) => a.priority === "must" && a.polarity !== "avoid",
+              ).length}件
+            </li>
+            <li>
+              <strong>できれば:</strong>{" "}
+              {draft.answers.filter(
+                (a) => a.priority === "prefer" && a.polarity !== "avoid",
+              ).length}件
+            </li>
+            <li>
+              <strong>避ける:</strong>{" "}
+              {draft.answers.filter((a) => a.polarity === "avoid").length}件
+            </li>
+            <li>
+              <strong>今回の仮定:</strong> {draft.assumptions.length}件
+            </li>
+            <li>
+              <strong>設計士に確認:</strong>{" "}
+              {draft.open_items.filter((i) => i.owner === "architect").length}件
+            </li>
+          </ul>
+          <button
+            type="button"
+            disabled={!onApproveRequirements}
+            onClick={() =>
+              onApproveRequirements?.(viewModel.properties.revision, draft)
+            }
+          >
+            要件を一括承認（図面承認とは別操作）
+          </button>
+        </div>
+      )}
     </section>
   );
 }

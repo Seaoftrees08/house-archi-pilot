@@ -5,6 +5,7 @@ pub mod credentials;
 pub mod eval_fixtures;
 pub mod floorplan_preview;
 pub mod intake_context;
+pub mod preflight;
 pub mod providers;
 pub mod reviewer;
 pub mod settings;
@@ -57,6 +58,12 @@ pub use intake_context::{
     OutboundAiContextPreview, SanitizedCostSummary, SanitizedIntakeContext,
     build_outbound_ai_context_preview, build_sanitized_intake_context,
     format_sanitized_intake_prompt_block,
+};
+pub use preflight::{
+    AreaAdjustmentOption, FloorAreaCheckResult, FloorEnvelopeInput, PreflightAreaCheckInput,
+    PreflightAreaCheckReport, PreflightGateReport, PreflightGateStatus, PreflightRoomRequirement,
+    detect_requirement_conflicts, evaluate_preflight_gate, partition_budget_rooms_from_intake,
+    preflight_area_check,
 };
 pub use telemetry::{
     AttemptStage, EvaluationMetricsSummary, GenerationMode, GenerationRunTelemetry,
@@ -3603,7 +3610,8 @@ pub(crate) fn op_priority_bucket(op: &PatchOp) -> u8 {
         | PatchOp::UpdateRoof { .. }
         | PatchOp::SetLock { .. }
         | PatchOp::UpdateDesignBrief { .. }
-        | PatchOp::UpdateCirculationPreferences { .. } => 0,
+        | PatchOp::UpdateCirculationPreferences { .. }
+        | PatchOp::UpdateIntake { .. } => 0,
         PatchOp::AddFloor { .. } | PatchOp::UpdateFloor { .. } | PatchOp::RemoveFloor { .. } => 1,
         PatchOp::AddRoom { room, .. } if !room.is_void => 2,
         PatchOp::UpdateRoom { room, .. } if !room.is_void => 2,

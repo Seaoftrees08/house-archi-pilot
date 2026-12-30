@@ -373,6 +373,10 @@ export type PatchOp =
   | {
       op: "update_circulation_preferences";
       preferences: CirculationPreferences;
+    }
+  | {
+      op: "update_intake";
+      intake: ProjectIntake | null;
     };
 
 export interface PatchBatch {
@@ -468,7 +472,18 @@ export type UiCommand =
       expected_base_revision: number;
     }
   | { command: "reject_ai_proposal"; run_id: string; reason?: string | null }
-  | { command: "trigger_heavy_calculation"; kind: CalculationKind };
+  | { command: "trigger_heavy_calculation"; kind: CalculationKind }
+  | { command: "save_intake_draft"; draft: ProjectIntake }
+  | { command: "resume_intake_draft" }
+  | { command: "discard_intake_draft" }
+  | {
+      command: "approve_intake_requirements";
+      expected_base_revision: number;
+      intake: ProjectIntake;
+      site?: Site | null;
+      design_brief?: DesignBrief | null;
+      circulation_preferences?: CirculationPreferences | null;
+    };
 
 export interface RoomViewDto {
   id: string;
