@@ -25,6 +25,10 @@ fn default_max_hallway_ratio_percent() -> u8 {
     20
 }
 
+fn default_hard_max_hallway_ratio_percent() -> u8 {
+    32
+}
+
 fn default_min_storage_ratio_percent() -> u8 {
     10
 }
@@ -55,9 +59,12 @@ pub struct ValidationConfig {
     /// 有効ルール群プロファイル（既定: `CoreGeometryOnly`）。
     #[serde(default)]
     pub profile: ValidationProfile,
-    /// 階ごとの廊下・ホール面積比率上限（既定: 20 = 20%）。
+    /// 階ごとの廊下・ホール面積比率 Warning しきい値（既定: 20 = 20%）。
     #[serde(default = "default_max_hallway_ratio_percent")]
     pub max_hallway_ratio_percent: u8,
+    /// 階ごとの廊下・ホール面積比率 Hard Error しきい値（既定: 32 = 32%）。
+    #[serde(default = "default_hard_max_hallway_ratio_percent")]
+    pub hard_max_hallway_ratio_percent: u8,
     /// 推奨収納率下限（既定: 10 = 10%、Warning 基準）。
     #[serde(default = "default_min_storage_ratio_percent")]
     pub min_storage_ratio_percent: u8,
@@ -70,6 +77,7 @@ impl Default for ValidationConfig {
             min_room_area_mm2: 250_000,
             profile: ValidationProfile::CoreGeometryOnly,
             max_hallway_ratio_percent: default_max_hallway_ratio_percent(),
+            hard_max_hallway_ratio_percent: default_hard_max_hallway_ratio_percent(),
             min_storage_ratio_percent: default_min_storage_ratio_percent(),
         }
     }

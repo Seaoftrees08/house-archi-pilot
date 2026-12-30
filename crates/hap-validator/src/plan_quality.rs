@@ -952,12 +952,30 @@ fn evaluate_floor_internal(
     if total_interior_double > 0 && hallway_double > 0 {
         let ratio_x100 = ((hallway_double * 10_000) / total_interior_double) as u32;
         metrics.hallway_ratio_pct_x100 = ratio_x100;
-        let max_ratio_x100 = config.max_hallway_ratio_percent as u32 * 100;
-        let exceeds_max_hab =
-            floor.floor_index >= 2 && has_habitable && hallway_double > max_habitable_double;
-        metrics.hallway_exceeds_max_habitable = exceeds_max_hab;
+        // 008 §5.2: 小面積 2F 以上（実室内面積 < 54.0 m²、2倍面積基準で 108_000_000 mm² 未満）は
+        // Warning しきい値を max(max_hallway_ratio_percent, 25) へ自動緩和（Hard 上限は不変）。
+        let is_small_upper_floor =
+            floor.floor_index >= 2 && total_interior_double < 108_000_000;
+        let warn_threshold_pct = if is_small_upper_floor {
+            config.max_hallway_ratio_percent.max(25)
+        } else {
+            config.max_hallway_ratio_percent
+        };
+        let hard_threshold_pct = config.hard_max_hallway_ratio_percent.max(warn_threshold_pct);
+        let warn_ratio_x100 = warn_threshold_pct as u32 * 100;
+        let hard_ratio_x100 = hard_threshold_pct as u32 * 100;
 
-        if (ratio_x100 > max_ratio_x100 || exceeds_max_hab)
+        let exceeds_max_hab_warn =
+            floor.floor_index >= 2 && has_habitable && hallway_double > max_habitable_double;
+        let exceeds_max_hab_hard = floor.floor_index >= 2
+            && has_habitable
+            && hallway_double * 2 > max_habitable_double * 3;
+        metrics.hallway_exceeds_max_habitable = exceeds_max_hab_warn;
+
+        let is_hard = ratio_x100 > hard_ratio_x100 || exceeds_max_hab_hard;
+        let is_warn = !is_hard && (ratio_x100 > warn_ratio_x100 || exceeds_max_hab_warn);
+
+        if (is_hard || is_warn)
             && let Some(rep) = report.as_deref_mut()
         {
             let ratio_pct = ratio_x100 as f64 / 100.0;
@@ -974,22 +992,34 @@ fn evaluate_floor_internal(
                 })
                 .map(|r| r.name.clone())
                 .collect();
-            let reason = if exceeds_max_hab && ratio_x100 > max_ratio_x100 {
+            let reason = if is_hard {
+                if exceeds_max_hab_hard && ratio_x100 > hard_ratio_x100 {
+                    format!(
+                        "廊下比率 {ratio_pct:.1}% > 硬上限 {hard_threshold_pct}% かつ 2F以上廊下 ({hall_tatami:.1}畳) > 最大居室1.5倍 ({max_hab_tatami:.1}畳)"
+                    )
+                } else if exceeds_max_hab_hard {
+                    format!(
+                        "2F以上廊下 ({hall_tatami:.1}畳) が最大居室 ({max_hab_tatami:.1}畳) の1.5倍を超過"
+                    )
+                } else {
+                    format!("廊下比率 {ratio_pct:.1}% > 硬上限 {hard_threshold_pct}%")
+                }
+            } else if exceeds_max_hab_warn && ratio_x100 > warn_ratio_x100 {
                 format!(
-                    "廊下比率 {ratio_pct:.1}% > 上限 {}% かつ 2F以上廊下 ({hall_tatami:.1}畳) > 最大居室 ({max_hab_tatami:.1}畳)",
-                    config.max_hallway_ratio_percent
+                    "廊下比率 {ratio_pct:.1}% > 警告上限 {warn_threshold_pct}% かつ 2F以上廊下 ({hall_tatami:.1}畳) > 最大居室 ({max_hab_tatami:.1}畳)"
                 )
-            } else if exceeds_max_hab {
+            } else if exceeds_max_hab_warn {
                 format!("2F以上廊下 ({hall_tatami:.1}畳) が最大居室 ({max_hab_tatami:.1}畳) を超過")
             } else {
-                format!(
-                    "廊下比率 {ratio_pct:.1}% > 上限 {}%",
-                    config.max_hallway_ratio_percent
-                )
+                format!("廊下比率 {ratio_pct:.1}% > 警告上限 {warn_threshold_pct}%")
             };
             rep.diagnostics.push(Diagnostic {
                 rule_id: "PLAN-002".to_string(),
-                severity: Severity::Error,
+                severity: if is_hard {
+                    Severity::Error
+                } else {
+                    Severity::Warning
+                },
                 floor_id: Some(floor.id),
                 target_ids: floor
                     .rooms
@@ -1003,7 +1033,7 @@ fn evaluate_floor_internal(
                     floor.name,
                     candidates.join(", ")
                 ),
-                expected: Some(format!("<= {}%", config.max_hallway_ratio_percent)),
+                expected: Some(format!("<= {warn_threshold_pct}% (硬上限 {hard_threshold_pct}%)")),
                 actual: Some(format!("{ratio_pct:.1}% ({hall_tatami:.1}畳)")),
             });
         }
@@ -1828,6 +1858,13 @@ pub fn score_floorplan_quality(
         let axis = rule_to_axis(&d.rule_id, &d.message);
         let base_pts: u8 = match d.rule_id.as_str() {
             "PLAN-005A" if d.severity == Severity::Warning => 3,
+            "PLAN-002" if d.severity == Severity::Warning => {
+                if struct_priority {
+                    12
+                } else {
+                    8
+                }
+            }
             "PLAN-001" | "PLAN-002" | "PLAN-003" | "PLAN-004" | "PLAN-005A" | "PLAN-005B" => 15,
             "PLAN-005C" => {
                 if d.message.contains("複雑または突起") || d.message.contains("極小収納")

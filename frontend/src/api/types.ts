@@ -451,6 +451,8 @@ export interface AiSettings {
   reviewer_profile_id?: string | null;
   reviewer_max_rounds?: number;
   web_search?: WebSearchSettings;
+  max_tool_steps?: number;
+  external_mcp_enabled?: boolean;
 }
 
 export type UiCommand =

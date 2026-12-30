@@ -2,6 +2,7 @@ pub mod blueprint;
 pub mod blueprint_compiler;
 pub mod budget;
 pub mod credentials;
+pub mod draft_engine;
 pub mod eval_fixtures;
 pub mod floorplan_preview;
 pub mod intake_context;
@@ -47,6 +48,10 @@ pub use budget::{
 };
 pub use credentials::{
     CredentialError, ManagedCredentialStore, OsKeyringCredentialStore, VaultStatusMode,
+};
+pub use draft_engine::{
+    DraftMode, DraftTerminalOutcome, DraftToolEngine, DraftToolResult, DraftWorkspace,
+    FailureCategory, SavedDraftCandidate, check_machine_must_requirements, draft_tool_names,
 };
 pub use eval_fixtures::{EvalCaseFixture, default_eval_fixtures};
 pub use floorplan_preview::{
