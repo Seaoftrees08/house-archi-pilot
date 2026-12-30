@@ -240,6 +240,9 @@ pub enum UiCommand {
         #[serde(default)]
         circulation_preferences: Option<CirculationPreferences>,
     },
+    ImportPendingProposalFile {
+        path: PathBuf,
+    },
 }
 
 /// 座標点を指定された `ModuleGrid` の最近接グリッド座標へスナップする純粋関数。
@@ -1147,6 +1150,64 @@ impl AppController {
         }
     }
 
+    /// 提案 `p.batch` を複製 `PatchEngine` に適用した**提案後の仮ドキュメント**を構築する。
+    fn simulate_proposal_doc(&self, p: &PendingProposal) -> Option<ProjectDocument> {
+        let mut probe = PatchEngine::new(self.engine.document().clone());
+        let mut batch = p.batch.clone();
+        batch.source = ChangeSource::Human;
+        probe.apply(&batch).ok()?;
+        Some(probe.document().clone())
+    }
+
+    /// 外部 IPC / `.pending-proposal.json` からの提案を再検証し、`WAITING_FOR_APPROVAL` へ登録する。
+    pub fn ingest_external_proposal(
+        &mut self,
+        payload: ExternalProposalPayload,
+    ) -> (IpcValidationOutcome, Vec<DomainEvent>) {
+        let has_pending = self
+            .sessions
+            .values()
+            .any(|s| matches!(s.ai.state(), AiWorkflowState::WaitingForApproval(_)));
+        let outcome = revalidate_external_proposal(
+            self.engine.document(),
+            self.engine.validation_config(),
+            has_pending,
+            &payload,
+        );
+        if outcome.status_code != 200 {
+            return (outcome, Vec::new());
+        }
+        let mut batch = payload.batch;
+        batch.source = ChangeSource::AiProposal;
+        let run_id = format!("ext-mcp-{}", uuid::Uuid::new_v4());
+        let pending = PendingProposal {
+            run_id,
+            base_revision: payload.base_revision,
+            batch,
+            rationale: payload.rationale,
+            report: ValidationReport::default(),
+            designer_profile_id: Some("external-mcp".to_string()),
+            baseline_score_total: None,
+            source_blueprint: None,
+            source_budget: None,
+            source_zoning: None,
+            preview_only: payload.preview_only,
+            requirements_version: payload.requirements_version,
+        };
+        let active_sid = self.active_session_id.clone();
+        if let Some(sess) = self.sessions.get_mut(&active_sid) {
+            sess.ai.set_external_pending_proposal(pending);
+        }
+        let events = vec![
+            DomainEvent::AiStateChanged {
+                session_id: Some(active_sid),
+                state_name: "waiting_for_approval".to_string(),
+            },
+            DomainEvent::AiSessionsUpdated,
+        ];
+        (outcome, events)
+    }
+
     fn find_session_id_by_run_id(&self, run_id: &str) -> Option<String> {
         for sid in &self.session_order {
             if let Some(sess) = self.sessions.get(sid) {
@@ -1804,6 +1865,27 @@ impl AppController {
                 });
                 events.push(DomainEvent::AiSessionsUpdated);
                 self.sync_live_scene_if_configured(&mut events)?;
+            }
+            UiCommand::ImportPendingProposalFile { path } => {
+                let has_pending = self
+                    .sessions
+                    .values()
+                    .any(|s| matches!(s.ai.state(), AiWorkflowState::WaitingForApproval(_)));
+                let (payload, outcome) = load_and_validate_pending_proposal_file(
+                    &path,
+                    self.engine.document(),
+                    self.engine.validation_config(),
+                    has_pending,
+                )
+                .map_err(AppError::ReviewPrecondition)?;
+                if outcome.status_code != 200 {
+                    return Err(AppError::ReviewPrecondition(format!(
+                        "外部提案を拒否しました (HTTP {}): {} {:?}",
+                        outcome.status_code, outcome.reason, outcome.violation_ids
+                    )));
+                }
+                let (_, mut evs) = self.ingest_external_proposal(payload);
+                events.append(&mut evs);
             }
             UiCommand::SubmitAiPrompt { .. } => {
                 return Err(AppError::RequiresAsyncDispatch(
@@ -2690,12 +2772,13 @@ impl AppController {
         let active = self.active_session();
         let pending_ai_diff = match active.ai.state() {
             AiWorkflowState::WaitingForApproval(p) => {
+                // #2: 提案適用前の現在 doc ではなく、p.batch を dry_run 適用した staged_doc を評価
                 let eval_rep = if doc.intake.is_some() {
-                    Some(evaluate_floorplan_against_intake(doc))
+                    let staged = self.simulate_proposal_doc(p);
+                    staged.as_ref().map(evaluate_floorplan_against_intake)
                 } else {
                     None
                 };
-                let req_ver = doc.intake.as_ref().map_or(0, |i| i.requirements_version);
                 Some(PendingAiDiffViewModel {
                     run_id: p.run_id.clone(),
                     base_revision: p.base_revision,
@@ -2704,8 +2787,8 @@ impl AppController {
                     operations: p.batch.operations.clone(),
                     designer_profile_id: p.designer_profile_id.clone(),
                     summary: self.build_diff_summary(p),
-                    preview_only: false,
-                    requirements_version: req_ver,
+                    preview_only: p.preview_only,
+                    requirements_version: p.requirements_version,
                     evaluation_report: eval_rep,
                 })
             }
@@ -2718,24 +2801,26 @@ impl AppController {
             .filter_map(|sid| self.sessions.get(sid))
             .map(|sess| {
                 let s_pending = match sess.ai.state() {
-                    AiWorkflowState::WaitingForApproval(p) => Some(PendingAiDiffViewModel {
-                        run_id: p.run_id.clone(),
-                        base_revision: p.base_revision,
-                        idempotency_key: p.batch.idempotency_key.clone(),
-                        rationale: p.rationale.clone(),
-                        operations: p.batch.operations.clone(),
-                        designer_profile_id: p.designer_profile_id.clone(),
-                        summary: self.build_diff_summary(p),
-                        preview_only: false,
-                        requirements_version: doc
-                            .intake
-                            .as_ref()
-                            .map_or(0, |i| i.requirements_version),
-                        evaluation_report: doc
-                            .intake
-                            .as_ref()
-                            .map(|_| evaluate_floorplan_against_intake(doc)),
-                    }),
+                    AiWorkflowState::WaitingForApproval(p) => {
+                        let eval_rep = if doc.intake.is_some() {
+                            let staged = self.simulate_proposal_doc(p);
+                            staged.as_ref().map(evaluate_floorplan_against_intake)
+                        } else {
+                            None
+                        };
+                        Some(PendingAiDiffViewModel {
+                            run_id: p.run_id.clone(),
+                            base_revision: p.base_revision,
+                            idempotency_key: p.batch.idempotency_key.clone(),
+                            rationale: p.rationale.clone(),
+                            operations: p.batch.operations.clone(),
+                            designer_profile_id: p.designer_profile_id.clone(),
+                            summary: self.build_diff_summary(p),
+                            preview_only: p.preview_only,
+                            requirements_version: p.requirements_version,
+                            evaluation_report: eval_rep,
+                        })
+                    }
                     _ => None,
                 };
                 AiSessionSummaryDto {

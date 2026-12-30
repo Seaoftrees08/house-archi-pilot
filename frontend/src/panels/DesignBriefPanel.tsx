@@ -9,6 +9,7 @@ import {
   type DesignBrief,
   type DesignPrincipleAxis,
   type PatchBatch,
+  type UiCommand,
   type ViewModel,
 } from "../api/types";
 
@@ -71,6 +72,7 @@ function effectiveCirculation(
 interface DesignBriefPanelProps {
   viewModel: ViewModel;
   onApplyHumanPatch: (batch: PatchBatch) => void;
+  onDispatchCommand?: (command: UiCommand) => void;
 }
 
 const MAX_MUST_HAVES = 20;
@@ -147,6 +149,7 @@ function effectiveBrief(brief: DesignBrief | null | undefined): DesignBrief {
 export function DesignBriefPanel({
   viewModel,
   onApplyHumanPatch,
+  onDispatchCommand,
 }: DesignBriefPanelProps) {
   const brief = effectiveBrief(viewModel.design_brief);
   const circ = effectiveCirculation(
@@ -550,7 +553,34 @@ export function DesignBriefPanel({
           ))}
         </div>
       </div>
-      <IntakeConditionsPanel viewModel={viewModel} />
+      <IntakeConditionsPanel
+        viewModel={viewModel}
+        onSaveDraft={
+          onDispatchCommand
+            ? (draft) => onDispatchCommand({ command: "save_intake_draft", draft })
+            : undefined
+        }
+        onResumeDraft={
+          onDispatchCommand
+            ? () => onDispatchCommand({ command: "resume_intake_draft" })
+            : undefined
+        }
+        onDiscardDraft={
+          onDispatchCommand
+            ? () => onDispatchCommand({ command: "discard_intake_draft" })
+            : undefined
+        }
+        onApproveRequirements={
+          onDispatchCommand
+            ? (expectedBaseRevision, intake) =>
+                onDispatchCommand({
+                  command: "approve_intake_requirements",
+                  expected_base_revision: expectedBaseRevision,
+                  intake,
+                })
+            : undefined
+        }
+      />
     </div>
   );
 }

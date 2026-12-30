@@ -51,7 +51,8 @@ pub use credentials::{
 };
 pub use draft_engine::{
     DraftMode, DraftTerminalOutcome, DraftToolEngine, DraftToolResult, DraftWorkspace,
-    FailureCategory, SavedDraftCandidate, check_machine_must_requirements, draft_tool_names,
+    FailureCategory, SavedDraftCandidate, check_machine_must_requirements, draft_tool_definitions,
+    draft_tool_names,
 };
 pub use eval_fixtures::{EvalCaseFixture, default_eval_fixtures};
 pub use floorplan_preview::{
@@ -623,6 +624,12 @@ pub struct PendingProposal {
     /// Stage 2 ゾーニング結果（手動レビューでの再コンパイル用）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_zoning: Option<ZoningPlan>,
+    /// 閲覧専用救済案（必須条件未達のため適用・承認不可）。
+    #[serde(default)]
+    pub preview_only: bool,
+    /// 提案作成時の承認済み条件版（`ProjectIntake.requirements_version`）。
+    #[serde(default)]
+    pub requirements_version: u64,
 }
 
 /// アプリ内 AI ワークフロー状態機械。
@@ -686,6 +693,15 @@ pub enum AiWorkflowError {
 
     #[error("proposal idempotency_key '{0}' was already applied")]
     AlreadyApplied(String),
+
+    #[error("preview-only proposal cannot be applied (unsatisfied must requirements)")]
+    PreviewOnlyCannotBeApplied,
+
+    #[error("requirements_version conflict: proposal={expected}, current={actual}")]
+    RequirementsVersionConflict { expected: u64, actual: u64 },
+
+    #[error("proposal violates must requirements: {0:?}")]
+    MustRequirementsUnsatisfied(Vec<String>),
 
     #[error("max_retries ({0}) exceeds allowed hard cap ({DEFAULT_MAX_RETRIES})")]
     InvalidRetryCap(u8),
@@ -899,6 +915,11 @@ impl AiOrchestrator {
         }
     }
 
+    /// 外部 IPC / `.pending-proposal.json` からの再検証済み提案を承認待ちキューへ登録する。
+    pub fn set_external_pending_proposal(&mut self, proposal: PendingProposal) {
+        self.state = AiWorkflowState::WaitingForApproval(proposal);
+    }
+
     /// ロック外で実行された AI 結果を検証し、状態機械と直近トレースを更新する。
     pub fn finish_detached_run(
         &mut self,
@@ -974,6 +995,34 @@ impl AiOrchestrator {
                 base_revision: expected_base_revision,
                 current_revision: current_rev,
             });
+        }
+
+        // 009 01 §5.1 / §5.2: 閲覧専用案・条件版不一致・必須条件違反は Rust Core 側で適用を強制拒否
+        if pending.preview_only {
+            return Err(AiWorkflowError::PreviewOnlyCannotBeApplied);
+        }
+        let current_req_ver = engine
+            .document()
+            .intake
+            .as_ref()
+            .map_or(0, |i| i.requirements_version);
+        if pending.requirements_version != current_req_ver {
+            return Err(AiWorkflowError::RequirementsVersionConflict {
+                expected: pending.requirements_version,
+                actual: current_req_ver,
+            });
+        }
+        if engine.document().intake.is_some() {
+            let mut probe = engine.clone();
+            if probe.validation_config().profile == ValidationProfile::HumanDraft {
+                probe.apply_with_profile(&pending.batch, ValidationProfile::IncrementalPatch)?;
+            } else {
+                probe.apply(&pending.batch)?;
+            }
+            let unsat = check_machine_must_requirements(probe.document(), engine.document());
+            if !unsat.is_empty() {
+                return Err(AiWorkflowError::MustRequirementsUnsatisfied(unsat));
+            }
         }
 
         let res = if engine.validation_config().profile == ValidationProfile::HumanDraft {
@@ -1781,6 +1830,42 @@ async fn execute_ai_attempts(
 
     let patch_profile = effective_patch_profile(&input.engine_snapshot);
 
+    // 009 01 §4: 生成開始前の Preflight Gate 評価（条件矛盾・ロック衝突は生成を止める）
+    if let Some(intake) = input.engine_snapshot.document().intake.as_ref() {
+        let gate = evaluate_preflight_gate(input.engine_snapshot.document(), intake, None);
+        if gate.status == PreflightGateStatus::NeedsAdjustment {
+            return DetachedAiOutcome {
+                run_id: input.run_id.clone(),
+                base_revision: input.base_revision,
+                next_state: AiWorkflowState::Escalated {
+                    run_id: input.run_id.clone(),
+                    reason: "生成前チェックで条件矛盾・調整必須事項が見つかりました".to_string(),
+                    diagnostics: gate.conflicts,
+                },
+                trace: AiRunTrace {
+                    run_id: input.run_id.clone(),
+                    provider_id: provider.provider_id().to_string(),
+                    model_name: input.model_name.clone(),
+                    prompt_version: PROMPT_VERSION.to_string(),
+                    tool_calls,
+                    retry_count: 0,
+                    validation_reports,
+                    token_usage: total_usage,
+                    stop_reason: "preflight_needs_adjustment".to_string(),
+                    latency_ms: start.elapsed().as_millis() as u64,
+                },
+                cancelled: false,
+                assistant_message: Some(
+                    "家づくりの条件に矛盾があるため生成を停止しました。条件を確認・調整してください。"
+                        .to_string(),
+                ),
+                questions: Vec::new(),
+                activities: recorder.finish(),
+                citations: Vec::new(),
+            };
+        }
+    }
+
     let web_cfg = input.web_research.as_ref().filter(|w| w.enabled);
     let has_layer2_search = web_cfg.is_some_and(|w| w.backend.has_search_provider());
     let native_search_allowed = web_cfg.is_some_and(|w| w.enable_provider_native_search)
@@ -2436,6 +2521,13 @@ async fn execute_ai_attempts(
                     source_blueprint: None,
                     source_budget: None,
                     source_zoning: None,
+                    preview_only: false,
+                    requirements_version: input
+                        .engine_snapshot
+                        .document()
+                        .intake
+                        .as_ref()
+                        .map_or(0, |i| i.requirements_version),
                 }),
                 trace: AiRunTrace {
                     run_id: input.run_id.clone(),
@@ -2577,6 +2669,13 @@ async fn execute_ai_attempts(
                     source_blueprint: None,
                     source_budget: None,
                     source_zoning: None,
+                    preview_only: false,
+                    requirements_version: input
+                        .engine_snapshot
+                        .document()
+                        .intake
+                        .as_ref()
+                        .map_or(0, |i| i.requirements_version),
                 }),
                 trace: AiRunTrace {
                     run_id: input.run_id.clone(),
@@ -2995,6 +3094,13 @@ async fn execute_ai_attempts(
                         source_blueprint: None,
                         source_budget: None,
                         source_zoning: None,
+                        preview_only: false,
+                        requirements_version: input
+                            .engine_snapshot
+                            .document()
+                            .intake
+                            .as_ref()
+                            .map_or(0, |i| i.requirements_version),
                     }),
                     trace: AiRunTrace {
                         run_id: input.run_id.clone(),
@@ -3076,6 +3182,13 @@ async fn execute_ai_attempts(
                                     source_blueprint: None,
                                     source_budget: None,
                                     source_zoning: None,
+                                    preview_only: false,
+                                    requirements_version: input
+                                        .engine_snapshot
+                                        .document()
+                                        .intake
+                                        .as_ref()
+                                        .map_or(0, |i| i.requirements_version),
                                 }),
                                 trace: AiRunTrace {
                                     run_id: input.run_id.clone(),
@@ -3164,6 +3277,13 @@ async fn execute_ai_attempts(
                                                 source_blueprint: None,
                                                 source_budget: None,
                                                 source_zoning: None,
+                                                preview_only: false,
+                                                requirements_version: input
+                                                    .engine_snapshot
+                                                    .document()
+                                                    .intake
+                                                    .as_ref()
+                                                    .map_or(0, |i| i.requirements_version),
                                             },
                                         ),
                                         trace: AiRunTrace {
@@ -4477,6 +4597,13 @@ async fn execute_three_stage_pipeline(
                     source_blueprint: Some(bp_args.clone()),
                     source_budget: Some(budget.clone()),
                     source_zoning: Some(zoning.clone()),
+                    preview_only: false,
+                    requirements_version: input
+                        .engine_snapshot
+                        .document()
+                        .intake
+                        .as_ref()
+                        .map_or(0, |i| i.requirements_version),
                 };
                 if let Some(reviewer_cfg) = &input.reviewer {
                     let rev_out = reviewer::run_auto_review_rounds(
@@ -4831,6 +4958,13 @@ async fn execute_incremental_patch_fallback(
                     source_blueprint: None,
                     source_budget: None,
                     source_zoning: None,
+                    preview_only: false,
+                    requirements_version: input
+                        .engine_snapshot
+                        .document()
+                        .intake
+                        .as_ref()
+                        .map_or(0, |i| i.requirements_version),
                 }),
                 trace: AiRunTrace {
                     run_id: input.run_id.clone(),

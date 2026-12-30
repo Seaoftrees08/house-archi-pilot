@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use hap_geometry::abs_double_area;
 use hap_model::{
     ALL_EVALUATION_CATEGORIES, EvaluationCategory, HandoverOpenItem, OpenItemOwner,
-    ProjectDocument, RequirementItem, RequirementPolarity, RequirementPredicate,
-    RequirementPriority, RoomKind,
+    ProjectDocument, ProjectIntake, RequirementItem, RequirementPolarity, RequirementPredicate,
+    RequirementPriority, RoomId, RoomKind,
 };
 use serde::{Deserialize, Serialize};
 
@@ -88,7 +88,8 @@ pub struct EvaluationDiffEntry {
 }
 
 /// 動線グラフ上で `origin -> via[0] -> ... -> destination` の到達性を検査する。
-/// 接続データが欠落している場合は `None`（未判定）、完全グラフで経路がない場合は `Some(false)`（未達）。
+/// 接続グラフ自体が空（部屋数 0 または複数室に対して辺が完全に無い）の場合のみ `None`（未判定）。
+/// 部屋が存在する完全な図面で起点室・終点室が不在の場合は `Some(false)`（未達）を返す。
 fn check_reachability_in_graph(
     doc: &ProjectDocument,
     origin_kind: RoomKind,
@@ -103,7 +104,7 @@ fn check_reachability_in_graph(
         return None;
     }
     let graph = BuildingCirculationGraph::build(doc);
-    if graph.room_meta.is_empty() {
+    if graph.room_meta.is_empty() || (total_rooms > 1 && graph.edges.is_empty()) {
         return None;
     }
 
@@ -120,7 +121,8 @@ fn check_reachability_in_graph(
         .map(|(rid, (fid, _, _, _, _))| CirculationNode::Room(*fid, *rid))
         .collect();
     if current_candidates.is_empty() {
-        return None;
+        // 部屋が存在し接続グラフもある状態で起点室が無いのは「室削除による回避」を許さず未達扱い
+        return Some(false);
     }
 
     for target_kind in &sequence[1..] {
@@ -191,10 +193,145 @@ fn check_reachability_in_graph(
     Some(true)
 }
 
+#[derive(Debug, Clone)]
+struct ActualRoomInfo {
+    id: RoomId,
+    floor_index: i32,
+    kind: RoomKind,
+    name: String,
+    area_mm2: i64,
+}
+
+/// 同名・同種別室を区別するため、`target_room_id` を実室へ排他的に割り当てる。
+///
+/// 1. `target_room_id` が実際の `RoomId` 文字列と一致する室を最優先で割当
+/// 2. `intake.snapshot.room_key_mapping` の `(floor_index, room_key)` に一致する室を割当
+/// 3. 未割当の同種別複数 `target_room_id` は要求最小面積降順で未使用の実室へ排他割当（二重計上防止）
+fn resolve_target_room_assignments(
+    doc: &ProjectDocument,
+    intake: &ProjectIntake,
+) -> BTreeMap<String, ActualRoomInfo> {
+    let mut rooms: Vec<ActualRoomInfo> = Vec::new();
+    for f in &doc.building.floors {
+        for r in &f.rooms {
+            if r.is_void {
+                continue;
+            }
+            let area_mm2 = (abs_double_area(&r.polygon) / 2) as i64;
+            rooms.push(ActualRoomInfo {
+                id: r.id,
+                floor_index: f.floor_index,
+                kind: r.kind,
+                name: r.name.clone(),
+                area_mm2,
+            });
+        }
+    }
+
+    let mut assigned: BTreeMap<String, ActualRoomInfo> = BTreeMap::new();
+    let mut used_room_ids: BTreeSet<RoomId> = BTreeSet::new();
+
+    // 1. 直接 UUID 一致 & 2. snapshot.room_key_mapping 一致
+    let mut pending_targets: Vec<(String, RoomKind, Option<i64>, Option<i32>)> = Vec::new();
+    let mut seen_targets: BTreeSet<String> = BTreeSet::new();
+
+    for req in &intake.requirements {
+        if req.not_applicable {
+            continue;
+        }
+        let (target_id, kind, min_area, pref_floor) = match &req.predicate {
+            RequirementPredicate::RoomFloor {
+                target_room_id,
+                room_kind,
+                floor_index,
+            } => (target_room_id.clone(), *room_kind, None, Some(*floor_index)),
+            RequirementPredicate::RoomAreaRangeMm2 {
+                target_room_id,
+                room_kind,
+                min_area_mm2,
+                ..
+            } => (target_room_id.clone(), *room_kind, *min_area_mm2, None),
+            _ => continue,
+        };
+        if target_id.trim().is_empty() {
+            continue;
+        }
+
+        if let Some(existing_entry) = pending_targets
+            .iter_mut()
+            .find(|(id, _, _, _)| id == &target_id)
+        {
+            if let Some(m) = min_area {
+                existing_entry.2 = Some(existing_entry.2.map_or(m, |prev| prev.max(m)));
+            }
+            if existing_entry.3.is_none() {
+                existing_entry.3 = pref_floor;
+            }
+            continue;
+        }
+        if !seen_targets.insert(target_id.clone()) {
+            continue;
+        }
+
+        if let Some(found) = rooms
+            .iter()
+            .find(|r| r.id.to_string() == target_id && !used_room_ids.contains(&r.id))
+        {
+            used_room_ids.insert(found.id);
+            assigned.insert(target_id, found.clone());
+            continue;
+        }
+
+        if let Some(snapshot) = &intake.snapshot
+            && let Some((snap_floor, snap_key)) = snapshot.room_key_mapping.get(&target_id)
+            && let Some(found) = rooms.iter().find(|r| {
+                r.floor_index == *snap_floor
+                    && (r.name == *snap_key || r.id.to_string() == *snap_key)
+                    && !used_room_ids.contains(&r.id)
+            })
+        {
+            used_room_ids.insert(found.id);
+            assigned.insert(target_id, found.clone());
+            continue;
+        }
+
+        pending_targets.push((target_id, kind, min_area, pref_floor));
+    }
+
+    // 3. 未割当ターゲットを最小面積降順で未使用実室へ排他割当
+    pending_targets.sort_by(|a, b| {
+        b.2.unwrap_or(0)
+            .cmp(&a.2.unwrap_or(0))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+
+    for (target_id, kind, min_area, pref_floor) in pending_targets {
+        let mut candidates: Vec<&ActualRoomInfo> = rooms
+            .iter()
+            .filter(|r| r.kind == kind && !used_room_ids.contains(&r.id))
+            .collect();
+        // 階・面積条件に合う実室を優先して割当て（無ければ同種別の未使用最大室）
+        candidates.sort_by(|a, b| {
+            let a_floor_ok = pref_floor.is_none_or(|pf| a.floor_index == pf);
+            let b_floor_ok = pref_floor.is_none_or(|pf| b.floor_index == pf);
+            let a_area_ok = min_area.is_none_or(|m| a.area_mm2 >= m);
+            let b_area_ok = min_area.is_none_or(|m| b.area_mm2 >= m);
+            (b_floor_ok, b_area_ok, b.area_mm2).cmp(&(a_floor_ok, a_area_ok, a.area_mm2))
+        });
+        if let Some(chosen) = candidates.first() {
+            used_room_ids.insert(chosen.id);
+            assigned.insert(target_id, (*chosen).clone());
+        }
+    }
+
+    assigned
+}
+
 fn evaluate_single_requirement(
     doc: &ProjectDocument,
     req_version: u64,
     req: &RequirementItem,
+    room_assignments: &BTreeMap<String, ActualRoomInfo>,
 ) -> RequirementEvaluationItem {
     if req.not_applicable {
         return RequirementEvaluationItem {
@@ -244,16 +381,39 @@ fn evaluate_single_requirement(
             )
         }
         RequirementPredicate::RoomFloor {
+            target_room_id,
             room_kind,
             floor_index,
-            ..
         } => {
-            let found = doc
-                .building
-                .floors
-                .iter()
-                .find(|f| f.floor_index == *floor_index)
-                .is_some_and(|f| f.rooms.iter().any(|r| r.kind == *room_kind && !r.is_void));
+            let (found, obs_text) = if !target_room_id.trim().is_empty() {
+                if let Some(assigned) = room_assignments.get(target_room_id) {
+                    let ok_floor = assigned.floor_index == *floor_index;
+                    (
+                        ok_floor,
+                        format!(
+                            "対象ID={target_room_id} → {} ({}F)",
+                            assigned.name, assigned.floor_index
+                        ),
+                    )
+                } else {
+                    (false, format!("対象ID={target_room_id} に対応する実室なし"))
+                }
+            } else {
+                let any = doc
+                    .building
+                    .floors
+                    .iter()
+                    .find(|f| f.floor_index == *floor_index)
+                    .is_some_and(|f| f.rooms.iter().any(|r| r.kind == *room_kind && !r.is_void));
+                (
+                    any,
+                    if any {
+                        format!("{floor_index}Fに配置あり")
+                    } else {
+                        format!("{floor_index}Fに配置なし")
+                    },
+                )
+            };
             let ok = if is_avoid { !found } else { found };
             (
                 if ok {
@@ -261,55 +421,88 @@ fn evaluate_single_requirement(
                 } else {
                     RequirementEvaluationStatus::Unsatisfied
                 },
-                format!("{floor_index}Fに{room_kind:?}"),
-                if found {
-                    format!("{floor_index}Fに配置あり")
-                } else {
-                    format!("{floor_index}Fに配置なし")
-                },
+                format!("{floor_index}Fに{room_kind:?} (target={target_room_id})"),
+                obs_text,
                 "room_floor".to_string(),
                 OpenItemOwner::Client,
             )
         }
         RequirementPredicate::RoomAreaRangeMm2 {
+            target_room_id,
             room_kind,
             min_area_mm2,
             max_area_mm2,
-            ..
         } => {
-            let areas: Vec<i64> = doc
-                .building
-                .floors
-                .iter()
-                .flat_map(|f| f.rooms.iter())
-                .filter(|r| r.kind == *room_kind && !r.is_void)
-                .map(|r| (abs_double_area(&r.polygon) / 2) as i64)
-                .collect();
-            if areas.is_empty() {
-                (
-                    RequirementEvaluationStatus::Unsatisfied,
-                    format!("{room_kind:?} 面積条件"),
-                    "対象室なし".to_string(),
-                    "room_area".to_string(),
-                    OpenItemOwner::Client,
-                )
+            if !target_room_id.trim().is_empty() {
+                if let Some(assigned) = room_assignments.get(target_room_id) {
+                    let raw_ok = min_area_mm2.is_none_or(|min_a| assigned.area_mm2 >= min_a)
+                        && max_area_mm2.is_none_or(|max_a| assigned.area_mm2 <= max_a);
+                    let ok = if is_avoid { !raw_ok } else { raw_ok };
+                    (
+                        if ok {
+                            RequirementEvaluationStatus::Satisfied
+                        } else {
+                            RequirementEvaluationStatus::Unsatisfied
+                        },
+                        format!(
+                            "{room_kind:?} (target={target_room_id}) min={min_area_mm2:?} max={max_area_mm2:?} mm²"
+                        ),
+                        format!("{} 実測 {} mm²", assigned.name, assigned.area_mm2),
+                        "room_area".to_string(),
+                        OpenItemOwner::Client,
+                    )
+                } else {
+                    (
+                        if is_avoid {
+                            RequirementEvaluationStatus::Satisfied
+                        } else {
+                            RequirementEvaluationStatus::Unsatisfied
+                        },
+                        format!("{room_kind:?} (target={target_room_id}) 面積条件"),
+                        format!("対象ID={target_room_id} に対応する実室なし"),
+                        "room_area".to_string(),
+                        OpenItemOwner::Client,
+                    )
+                }
             } else {
-                let raw_ok = areas.iter().any(|a| {
-                    min_area_mm2.is_none_or(|min_a| *a >= min_a)
-                        && max_area_mm2.is_none_or(|max_a| *a <= max_a)
-                });
-                let ok = if is_avoid { !raw_ok } else { raw_ok };
-                (
-                    if ok {
-                        RequirementEvaluationStatus::Satisfied
-                    } else {
-                        RequirementEvaluationStatus::Unsatisfied
-                    },
-                    format!("min={min_area_mm2:?} max={max_area_mm2:?} mm²"),
-                    format!("実測最大 {} mm²", areas.iter().max().unwrap_or(&0)),
-                    "room_area".to_string(),
-                    OpenItemOwner::Client,
-                )
+                let areas: Vec<i64> = doc
+                    .building
+                    .floors
+                    .iter()
+                    .flat_map(|f| f.rooms.iter())
+                    .filter(|r| r.kind == *room_kind && !r.is_void)
+                    .map(|r| (abs_double_area(&r.polygon) / 2) as i64)
+                    .collect();
+                if areas.is_empty() {
+                    (
+                        if is_avoid {
+                            RequirementEvaluationStatus::Satisfied
+                        } else {
+                            RequirementEvaluationStatus::Unsatisfied
+                        },
+                        format!("{room_kind:?} 面積条件"),
+                        "対象室なし".to_string(),
+                        "room_area".to_string(),
+                        OpenItemOwner::Client,
+                    )
+                } else {
+                    let raw_ok = areas.iter().any(|a| {
+                        min_area_mm2.is_none_or(|min_a| *a >= min_a)
+                            && max_area_mm2.is_none_or(|max_a| *a <= max_a)
+                    });
+                    let ok = if is_avoid { !raw_ok } else { raw_ok };
+                    (
+                        if ok {
+                            RequirementEvaluationStatus::Satisfied
+                        } else {
+                            RequirementEvaluationStatus::Unsatisfied
+                        },
+                        format!("min={min_area_mm2:?} max={max_area_mm2:?} mm²"),
+                        format!("実測最大 {} mm²", areas.iter().max().unwrap_or(&0)),
+                        "room_area".to_string(),
+                        OpenItemOwner::Client,
+                    )
+                }
             }
         }
         RequirementPredicate::Reachability {
@@ -442,10 +635,13 @@ pub fn evaluate_floorplan_against_intake(doc: &ProjectDocument) -> FloorplanEval
         };
     };
 
+    let room_assignments = resolve_target_room_assignments(doc, intake);
     let all_items: Vec<RequirementEvaluationItem> = intake
         .requirements
         .iter()
-        .map(|req| evaluate_single_requirement(doc, intake.requirements_version, req))
+        .map(|req| {
+            evaluate_single_requirement(doc, intake.requirements_version, req, &room_assignments)
+        })
         .collect();
 
     // 必須集計は ID 単位で一度だけ
@@ -704,39 +900,165 @@ mod tests {
     }
 
     #[test]
-    fn evaluation_reachability_detects_laundry_same_floor_and_guest_separation() {
+    fn evaluation_reachability_detects_laundry_same_floor_and_missing_origin_as_unsatisfied() {
         let mut doc = sample_two_story_house();
         doc.intake = Some(ProjectIntake {
             requirements_version: 1,
-            requirements: vec![RequirementItem {
-                id: "REQ-LAUNDRY-SAME".to_string(),
-                source_answer_ids: vec![],
-                category: EvaluationCategory::PlanStorageCirculationB,
-                purpose: "洗濯室から同階で寝室へ".to_string(),
-                means: None,
-                target_room_ids: vec![],
-                phase_scope: RequirementTimeScope::Current,
-                priority: RequirementPriority::Must,
-                polarity: RequirementPolarity::Affirm,
-                predicate: RequirementPredicate::Reachability {
-                    origin_room_id: "r-wash".to_string(),
-                    origin_kind: RoomKind::Washroom,
-                    via_kinds: vec![],
-                    destination_room_id: "r-bed".to_string(),
-                    destination_kind: RoomKind::Bedroom,
-                    forbidden_kinds: vec![],
-                    disallow_stairs: true,
-                    same_floor_only: true,
+            requirements: vec![
+                RequirementItem {
+                    id: "REQ-LAUNDRY-SAME".to_string(),
+                    source_answer_ids: vec![],
+                    category: EvaluationCategory::PlanStorageCirculationB,
+                    purpose: "洗濯室から同階で寝室へ".to_string(),
+                    means: None,
+                    target_room_ids: vec![],
+                    phase_scope: RequirementTimeScope::Current,
+                    priority: RequirementPriority::Must,
+                    polarity: RequirementPolarity::Affirm,
+                    predicate: RequirementPredicate::Reachability {
+                        origin_room_id: "r-wash".to_string(),
+                        origin_kind: RoomKind::Washroom,
+                        via_kinds: vec![],
+                        destination_room_id: "r-bed".to_string(),
+                        destination_kind: RoomKind::Bedroom,
+                        forbidden_kinds: vec![],
+                        disallow_stairs: true,
+                        same_floor_only: true,
+                    },
+                    confirmed_by: None,
+                    rationale: String::new(),
+                    not_applicable: false,
                 },
-                confirmed_by: None,
-                rationale: String::new(),
-                not_applicable: false,
-            }],
+                RequirementItem {
+                    id: "REQ-MISSING-ORIGIN".to_string(),
+                    source_answer_ids: vec![],
+                    category: EvaluationCategory::PlanStorageCirculationB,
+                    purpose: "存在しない起点室からの到達".to_string(),
+                    means: None,
+                    target_room_ids: vec![],
+                    phase_scope: RequirementTimeScope::Current,
+                    priority: RequirementPriority::Must,
+                    polarity: RequirementPolarity::Affirm,
+                    predicate: RequirementPredicate::Reachability {
+                        origin_room_id: "r-toilet".to_string(),
+                        origin_kind: RoomKind::Toilet,
+                        via_kinds: vec![],
+                        destination_room_id: "r-ldk".to_string(),
+                        destination_kind: RoomKind::Living,
+                        forbidden_kinds: vec![],
+                        disallow_stairs: false,
+                        same_floor_only: false,
+                    },
+                    confirmed_by: None,
+                    rationale: String::new(),
+                    not_applicable: false,
+                },
+            ],
             ..Default::default()
         });
 
-        // sample_two_story_house は 1F に Washroom、2F に Bedroom なので同階限定は未達
         let report = evaluate_floorplan_against_intake(&doc);
+        // 両方とも Unsatisfied（起点室削除でも Undetermined で回避できない）
+        assert_eq!(report.must_unsatisfied, 2);
+        assert_eq!(report.must_undetermined, 0);
+    }
+
+    #[test]
+    fn evaluation_distinguishes_same_kind_rooms_by_target_room_id_and_respects_avoid_empty() {
+        let mut doc = sample_two_story_house();
+        // 2Fの寝室を1室だけ残す（もう1室ある場合は別）
+        doc.building.floors[1]
+            .rooms
+            .retain(|r| r.kind != RoomKind::Bedroom);
+        let bed1_poly = vec![
+            hap_model::Point2::new(0, 0),
+            hap_model::Point2::new(3_640, 0),
+            hap_model::Point2::new(3_640, 3_640),
+            hap_model::Point2::new(0, 3_640),
+        ]; // 13.25 m2
+        doc.building.floors[1].rooms.push(hap_model::Room {
+            id: RoomId::new_v4(),
+            name: "子供室".to_string(),
+            kind: RoomKind::Bedroom,
+            polygon: bed1_poly,
+            ceiling_height_override: None,
+            is_void: false,
+            finish_ref_id: None,
+            notes: String::new(),
+        });
+
+        doc.intake = Some(ProjectIntake {
+            requirements_version: 1,
+            requirements: vec![
+                RequirementItem {
+                    id: "REQ-CHILD-1".to_string(),
+                    source_answer_ids: vec![],
+                    category: EvaluationCategory::PlanRationalityA,
+                    purpose: "子供室1 2F 7.45m2以上".to_string(),
+                    means: None,
+                    target_room_ids: vec!["child-1".to_string()],
+                    phase_scope: RequirementTimeScope::Current,
+                    priority: RequirementPriority::Must,
+                    polarity: RequirementPolarity::Affirm,
+                    predicate: RequirementPredicate::RoomAreaRangeMm2 {
+                        target_room_id: "child-1".to_string(),
+                        room_kind: RoomKind::Bedroom,
+                        min_area_mm2: Some(7_452_900),
+                        max_area_mm2: None,
+                    },
+                    confirmed_by: None,
+                    rationale: String::new(),
+                    not_applicable: false,
+                },
+                RequirementItem {
+                    id: "REQ-CHILD-2".to_string(),
+                    source_answer_ids: vec![],
+                    category: EvaluationCategory::PlanRationalityA,
+                    purpose: "子供室2 2F 9.93m2以上".to_string(),
+                    means: None,
+                    target_room_ids: vec!["child-2".to_string()],
+                    phase_scope: RequirementTimeScope::Current,
+                    priority: RequirementPriority::Must,
+                    polarity: RequirementPolarity::Affirm,
+                    predicate: RequirementPredicate::RoomAreaRangeMm2 {
+                        target_room_id: "child-2".to_string(),
+                        room_kind: RoomKind::Bedroom,
+                        min_area_mm2: Some(9_937_200),
+                        max_area_mm2: None,
+                    },
+                    confirmed_by: None,
+                    rationale: String::new(),
+                    not_applicable: false,
+                },
+                RequirementItem {
+                    id: "REQ-AVOID-EMPTY".to_string(),
+                    source_answer_ids: vec![],
+                    category: EvaluationCategory::Concept,
+                    purpose: "バルコニーなし".to_string(),
+                    means: None,
+                    target_room_ids: vec![],
+                    phase_scope: RequirementTimeScope::Current,
+                    priority: RequirementPriority::Must,
+                    polarity: RequirementPolarity::Avoid,
+                    predicate: RequirementPredicate::RoomAreaRangeMm2 {
+                        target_room_id: String::new(),
+                        room_kind: RoomKind::Balcony,
+                        min_area_mm2: Some(1_000_000),
+                        max_area_mm2: None,
+                    },
+                    confirmed_by: None,
+                    rationale: String::new(),
+                    not_applicable: false,
+                },
+            ],
+            ..Default::default()
+        });
+
+        let report = evaluate_floorplan_against_intake(&doc);
+        // 寝室が1室しかないため REQ-CHILD-2 は達成、REQ-CHILD-1 は未達（二重割当しない）
+        // REQ-AVOID-EMPTY は対象室0室かつ is_avoid=true のため達成
+        assert_eq!(report.must_total, 3);
+        assert_eq!(report.must_satisfied, 2);
         assert_eq!(report.must_unsatisfied, 1);
     }
 }

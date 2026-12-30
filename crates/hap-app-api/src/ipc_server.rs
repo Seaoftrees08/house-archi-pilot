@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::fs::{self, File};
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -228,7 +228,7 @@ pub fn load_and_validate_pending_proposal_file(
     Ok((payload, outcome))
 }
 
-/// `ipc-session.json` を原子的書き込みする。
+/// `ipc-session.json` を原子的書き込みする（Unix は `0600`、Windows はバックオフ付き置換）。
 pub fn write_ipc_session_file(
     dir: &Path,
     info: &IpcSessionInfo,
@@ -239,11 +239,18 @@ pub fn write_ipc_session_file(
     let bytes = serde_json::to_vec_pretty(info)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     {
-        let mut f = File::create(&tmp)?;
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&tmp)?;
         f.write_all(&bytes)?;
         f.sync_all()?;
     }
-    if let Err(err) = fs::rename(&tmp, &target) {
+    if let Err(err) = hap_storage::atomic_replace_file(&tmp, &target) {
         let _ = fs::remove_file(&tmp);
         return Err(err);
     }
@@ -256,12 +263,17 @@ pub fn remove_ipc_session_file(dir: &Path) {
     let _ = fs::remove_file(target);
 }
 
+/// 受理済み外部提案を `AppController` 側へ引き渡すコールバック型。
+pub type ProposalAcceptedCallback =
+    std::sync::Arc<dyn Fn(ExternalProposalPayload, IpcValidationOutcome) + Send + Sync>;
+
 /// 実 Loopback HTTP/1.1 IPC サーバーが参照する共有状態。
 pub struct IpcServerState {
     pub document: ProjectDocument,
     pub validation_config: ValidationConfig,
     pub has_pending_proposal: bool,
     pub last_accepted_proposal: Option<ExternalProposalPayload>,
+    pub on_proposal_accepted: Option<ProposalAcceptedCallback>,
 }
 
 /// 起動中の Loopback IPC サーバーハンドル（Drop / shutdown で停止・discovery 削除）。
@@ -318,91 +330,114 @@ async fn handle_ipc_connection(
     state: std::sync::Arc<std::sync::Mutex<IpcServerState>>,
 ) {
     use tokio::io::AsyncReadExt;
-    let mut buf = Vec::with_capacity(4096);
-    let mut chunk = [0u8; 4096];
-    let header_end;
-    loop {
-        match stream.read(&mut chunk).await {
-            Ok(0) => return,
-            Ok(n) => {
-                buf.extend_from_slice(&chunk[..n]);
-                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                    header_end = pos + 4;
-                    break;
+    let read_res = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let mut buf = Vec::with_capacity(4096);
+        let mut chunk = [0u8; 4096];
+        let header_end;
+        loop {
+            match stream.read(&mut chunk).await {
+                Ok(0) => return None,
+                Ok(n) => {
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = pos + 4;
+                        break;
+                    }
+                    if buf.len() > 64 * 1024 {
+                        return Some(Err((431u16, "headers_too_large")));
+                    }
                 }
-                if buf.len() > 64 * 1024 {
-                    write_http_json(
-                        &mut stream,
-                        431,
-                        "Request Header Fields Too Large",
-                        &serde_json::json!({ "error": "headers_too_large" }),
-                    )
-                    .await;
-                    return;
-                }
+                Err(_) => return None,
             }
-            Err(_) => return,
         }
-    }
 
-    let header_text = String::from_utf8_lossy(&buf[..header_end]);
-    let mut lines = header_text.split("\r\n");
-    let Some(req_line) = lines.next() else {
-        return;
-    };
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next().unwrap_or_default();
-    let path = parts.next().unwrap_or_default();
+        let header_text = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+        let mut lines = header_text.split("\r\n");
+        let req_line = lines.next()?.to_string();
+        let mut parts = req_line.split_whitespace();
+        let method = parts.next().unwrap_or_default().to_string();
+        let path = parts.next().unwrap_or_default().to_string();
 
-    let mut headers = HashMap::new();
-    let mut content_length: usize = 0;
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            let key = k.trim().to_string();
+        let mut headers = HashMap::new();
+        let mut content_length: usize = 0;
+        for line in lines {
+            if line.is_empty() {
+                continue;
+            }
+            let Some((k, v)) = line.split_once(':') else {
+                return Some(Err((400, "malformed_header")));
+            };
+            let key = k.trim().to_ascii_lowercase();
             let val = v.trim().to_string();
-            if key.eq_ignore_ascii_case("content-length") {
-                content_length = val.parse::<usize>().unwrap_or(0);
+            if key == "transfer-encoding" {
+                return Some(Err((400, "transfer_encoding_not_supported")));
+            }
+            if matches!(
+                key.as_str(),
+                "host" | "authorization" | "content-length" | "origin"
+            ) && headers.contains_key(&key)
+            {
+                return Some(Err((400, "duplicate_security_header")));
+            }
+            if key == "content-length" {
+                content_length = match val.parse::<usize>() {
+                    Ok(v) => v,
+                    Err(_) => return Some(Err((400, "invalid_content_length"))),
+                };
             }
             headers.insert(key, val);
         }
-    }
 
-    if let Err((code, reason)) =
-        validate_ipc_http_headers(expected_port, &expected_token, &headers, content_length)
-    {
-        write_http_json(
-            &mut stream,
-            code,
-            reason,
-            &serde_json::json!({ "error": reason }),
-        )
-        .await;
-        return;
-    }
-
-    let mut body = buf[header_end..].to_vec();
-    while body.len() < content_length {
-        match stream.read(&mut chunk).await {
-            Ok(0) => break,
-            Ok(n) => {
-                body.extend_from_slice(&chunk[..n]);
-                if body.len() > MAX_IPC_BODY_BYTES {
-                    write_http_json(
-                        &mut stream,
-                        413,
-                        "Payload Too Large",
-                        &serde_json::json!({ "error": "payload_too_large" }),
-                    )
-                    .await;
-                    return;
-                }
-            }
-            Err(_) => return,
+        if let Err((code, reason)) =
+            validate_ipc_http_headers(expected_port, &expected_token, &headers, content_length)
+        {
+            return Some(Err((code, reason)));
         }
-    }
-    body.truncate(content_length);
 
-    match (method, path) {
+        let mut body = buf[header_end..].to_vec();
+        while body.len() < content_length {
+            match stream.read(&mut chunk).await {
+                Ok(0) => break,
+                Ok(n) => {
+                    body.extend_from_slice(&chunk[..n]);
+                    if body.len() > MAX_IPC_BODY_BYTES {
+                        return Some(Err((413, "payload_too_large")));
+                    }
+                }
+                Err(_) => return None,
+            }
+        }
+        body.truncate(content_length);
+        Some(Ok((method, path, body)))
+    })
+    .await;
+
+    let (method, path, body) = match read_res {
+        Ok(Some(Ok(req))) => req,
+        Ok(Some(Err((code, reason)))) => {
+            write_http_json(
+                &mut stream,
+                code,
+                reason,
+                &serde_json::json!({ "error": reason }),
+            )
+            .await;
+            return;
+        }
+        Ok(None) => return,
+        Err(_) => {
+            write_http_json(
+                &mut stream,
+                408,
+                "Request Timeout",
+                &serde_json::json!({ "error": "request_timeout" }),
+            )
+            .await;
+            return;
+        }
+    };
+
+    match (method.as_str(), path.as_str()) {
         ("GET", "/v1/health") => {
             let body = {
                 let snap = state.lock().expect("ipc state lock");
@@ -426,6 +461,12 @@ async fn handle_ipc_connection(
             let body = {
                 let snap = state.lock().expect("ipc state lock");
                 let sanitized = hap_ai::build_sanitized_intake_context(&snap.document, false);
+                let mut doc_sanitized = snap.document.clone();
+                if let Some(intake) = doc_sanitized.intake.as_mut() {
+                    intake.answers.clear();
+                    intake.requirements = sanitized.requirements.clone();
+                    intake.assumptions = sanitized.assumptions.clone();
+                }
                 serde_json::json!({
                     "project_id": snap.document.id.to_string(),
                     "revision": snap.document.revision,
@@ -434,6 +475,7 @@ async fn handle_ipc_connection(
                     "locks": snap.document.locks,
                     "design_brief": snap.document.design_brief,
                     "sanitized_intake": sanitized,
+                    "document": doc_sanitized,
                 })
             };
             write_http_json(&mut stream, 200, "OK", &body).await;
@@ -452,7 +494,7 @@ async fn handle_ipc_connection(
                     return;
                 }
             };
-            let outcome = {
+            let (outcome, callback) = {
                 let mut snap = state.lock().expect("ipc state lock");
                 let out = revalidate_external_proposal(
                     &snap.document,
@@ -460,12 +502,18 @@ async fn handle_ipc_connection(
                     snap.has_pending_proposal,
                     &payload,
                 );
-                if out.status_code == 200 {
+                let cb = if out.status_code == 200 {
                     snap.has_pending_proposal = true;
-                    snap.last_accepted_proposal = Some(payload);
-                }
-                out
+                    snap.last_accepted_proposal = Some(payload.clone());
+                    snap.on_proposal_accepted.clone()
+                } else {
+                    None
+                };
+                (out, cb)
             };
+            if let Some(cb) = callback {
+                cb(payload, outcome.clone());
+            }
             write_http_json(
                 &mut stream,
                 outcome.status_code,
@@ -680,6 +728,7 @@ mod tests {
             validation_config: ValidationConfig::default(),
             has_pending_proposal: false,
             last_accepted_proposal: None,
+            on_proposal_accepted: None,
         }));
 
         let handle = start_loopback_ipc_server(state, Some(dir.clone()), None)
@@ -713,6 +762,42 @@ mod tests {
         .await;
         assert!(ok_res.starts_with("HTTP/1.1 200 "));
         assert!(ok_res.contains(&doc.id.to_string()));
+
+        // 400 duplicate Host header
+        let dup_host = send_raw_get(
+            handle.port,
+            "/v1/health",
+            &format!(
+                "host: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\n",
+                handle.port, handle.token
+            ),
+        )
+        .await;
+        assert!(dup_host.starts_with("HTTP/1.1 400 "));
+
+        // 400 transfer-encoding chunked
+        let chunked = send_raw_get(
+            handle.port,
+            "/v1/health",
+            &format!(
+                "Transfer-Encoding: chunked\r\nAuthorization: Bearer {}\r\n",
+                handle.token
+            ),
+        )
+        .await;
+        assert!(chunked.starts_with("HTTP/1.1 400 "));
+
+        // 400 invalid content-length
+        let bad_cl = send_raw_get(
+            handle.port,
+            "/v1/health",
+            &format!(
+                "Content-Length: abc\r\nAuthorization: Bearer {}\r\n",
+                handle.token
+            ),
+        )
+        .await;
+        assert!(bad_cl.starts_with("HTTP/1.1 400 "));
 
         handle.shutdown();
         assert!(!session_path.exists());

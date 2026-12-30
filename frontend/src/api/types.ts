@@ -485,6 +485,10 @@ export type UiCommand =
       site?: Site | null;
       design_brief?: DesignBrief | null;
       circulation_preferences?: CirculationPreferences | null;
+    }
+  | {
+      command: "import_pending_proposal_file";
+      path: string;
     };
 
 export interface RoomViewDto {

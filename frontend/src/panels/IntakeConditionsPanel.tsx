@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type {
   IntakeAnswer,
   IntakeAnswerStatus,
@@ -66,6 +66,15 @@ export function IntakeConditionsPanel({
   const [stepIdx, setStepIdx] = useState(0);
   const [showDetails, setShowDetails] = useState(false);
   const [showConfirmSummary, setShowConfirmSummary] = useState(false);
+
+  // #8: Resume/Discard/別プロジェクト読込時の viewModel 変化をフォームへ同期
+  useEffect(() => {
+    setDraft(emptyIntake(viewModel.intake_draft ?? viewModel.intake));
+  }, [
+    viewModel.properties.project_name,
+    viewModel.intake_draft,
+    viewModel.intake,
+  ]);
 
   const currentQ = BASIC_QUESTIONS[stepIdx];
   const existingAnswer = draft.answers.find((a) => a.question_id === currentQ.id);
@@ -258,7 +267,9 @@ export function IntakeConditionsPanel({
               <label>
                 <input
                   type="checkbox"
-                  checked={draft.answers.some((a) => a.question_id === item.id)}
+                  checked={draft.answers.some(
+                    (a) => a.question_id === item.id && a.status === "answered",
+                  )}
                   onChange={(e) =>
                     upsertAnswer(item.id, {
                       status: e.target.checked ? "answered" : "not_applicable",

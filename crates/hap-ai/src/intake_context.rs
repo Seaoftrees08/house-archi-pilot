@@ -68,6 +68,14 @@ fn contains_sensitive_budget_or_pii_marker(text: &str) -> bool {
     pii_or_budget_keywords.iter().any(|kw| lower.contains(kw))
 }
 
+fn sanitize_sensitive_text(text: &str) -> String {
+    if contains_sensitive_budget_or_pii_marker(text) {
+        "[機密・予算原文のため除外]".to_string()
+    } else {
+        text.to_string()
+    }
+}
+
 fn extract_max_total_floor_area_mm2(doc: &ProjectDocument) -> Option<i64> {
     let intake = doc.intake.as_ref()?;
     intake
@@ -115,15 +123,41 @@ pub fn build_sanitized_intake_context(
         if let Some(ft) = ans.free_text.as_deref() {
             let trimmed = ft.trim();
             if !trimmed.is_empty() && !contains_sensitive_budget_or_pii_marker(trimmed) {
-                client_data_notes.push(format!("[{}] {}", ans.question_id, trimmed));
+                let entry = format!("[{}] {}", ans.question_id, trimmed);
+                if !client_data_notes.contains(&entry) {
+                    client_data_notes.push(entry);
+                }
             }
-        } else if let IntakeValue::Text { value } = &ans.value {
+        }
+        if let IntakeValue::Text { value } = &ans.value {
             let trimmed = value.trim();
             if !trimmed.is_empty() && !contains_sensitive_budget_or_pii_marker(trimmed) {
-                client_data_notes.push(format!("[{}] {}", ans.question_id, trimmed));
+                let entry = format!("[{}] {}", ans.question_id, trimmed);
+                if !client_data_notes.contains(&entry) {
+                    client_data_notes.push(entry);
+                }
             }
         }
     }
+
+    let sanitized_requirements: Vec<RequirementItem> = intake
+        .requirements
+        .iter()
+        .cloned()
+        .map(|mut req| {
+            req.purpose = sanitize_sensitive_text(&req.purpose);
+            req.means = req.means.as_deref().map(sanitize_sensitive_text);
+            req.rationale = sanitize_sensitive_text(&req.rationale);
+            req
+        })
+        .collect();
+
+    let sanitized_assumptions: Vec<String> = intake
+        .assumptions
+        .iter()
+        .filter(|a| !contains_sensitive_budget_or_pii_marker(a))
+        .cloned()
+        .collect();
 
     let cost_summary = include_cost_summary.then(|| SanitizedCostSummary {
         max_total_floor_area_mm2: extract_max_total_floor_area_mm2(doc),
@@ -138,8 +172,8 @@ pub fn build_sanitized_intake_context(
     SanitizedIntakeContext {
         requirements_version: intake.requirements_version,
         site_mode: intake.site_mode,
-        requirements: intake.requirements.clone(),
-        assumptions: intake.assumptions.clone(),
+        requirements: sanitized_requirements,
+        assumptions: sanitized_assumptions,
         cost_summary,
         client_data_notes,
     }
@@ -296,5 +330,46 @@ mod tests {
 
         let with_cost = build_sanitized_intake_context(&doc, true);
         assert!(with_cost.cost_summary.is_some());
+    }
+
+    #[test]
+    fn sanitized_context_masks_requirements_text_and_filters_assumptions() {
+        let mut doc = empty_project("Test", ModuleGrid::Shaku910 {});
+        doc.intake = Some(ProjectIntake {
+            requirements_version: 1,
+            site_mode: IntakeSiteMode::Real,
+            requirements: vec![RequirementItem {
+                id: "REQ-1".to_string(),
+                source_answer_ids: vec![],
+                category: hap_model::EvaluationCategory::Concept,
+                purpose: "総予算3800万円以内で明るいLDK".to_string(),
+                means: Some("住所: 東京都港区1-1-1".to_string()),
+                target_room_ids: vec![],
+                phase_scope: hap_model::RequirementTimeScope::Current,
+                priority: hap_model::RequirementPriority::Must,
+                polarity: hap_model::RequirementPolarity::Affirm,
+                predicate: hap_model::RequirementPredicate::SubjectiveOrUnverifiable {
+                    description: "test".to_string(),
+                },
+                confirmed_by: None,
+                rationale: "氏名: 佐藤花子".to_string(),
+                not_applicable: false,
+            }],
+            assumptions: vec![
+                "仮敷地・標準仕様".to_string(),
+                "建物予算は2500万円想定".to_string(),
+            ],
+            ..Default::default()
+        });
+        let ctx = build_sanitized_intake_context(&doc, false);
+        let serialized = serde_json::to_string(&ctx).unwrap();
+        assert!(!serialized.contains("3800"));
+        assert!(!serialized.contains("2500"));
+        assert!(!serialized.contains("港区"));
+        assert!(!serialized.contains("佐藤"));
+        assert!(serialized.contains("仮敷地・標準仕様"));
+        let prompt = format_sanitized_intake_prompt_block(&ctx);
+        assert!(!prompt.contains("3800"));
+        assert!(!prompt.contains("2500"));
     }
 }

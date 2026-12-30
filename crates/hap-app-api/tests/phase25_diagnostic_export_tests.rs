@@ -112,6 +112,8 @@ fn t_25_05_diagnostic_report_exports_traces_and_redacts_secrets() {
             source_blueprint: None,
             source_budget: None,
             source_zoning: None,
+            preview_only: false,
+            requirements_version: 0,
         },
         replaced: false,
         cancelled: false,

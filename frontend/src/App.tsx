@@ -766,6 +766,7 @@ export function App({ client: providedClient }: AppProps) {
                 }
                 onAddFloor={() => void handleAddFloor()}
                 onApplyHumanPatch={(b) => void handleApplyHumanPatch(b)}
+                onDispatchCommand={(cmd) => void sendCommand(cmd)}
               />
             </div>
             <div

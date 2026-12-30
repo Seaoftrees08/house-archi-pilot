@@ -2,10 +2,10 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
-use hap_ai::{DraftTerminalOutcome, DraftToolEngine, draft_tool_names};
+use hap_ai::{DraftTerminalOutcome, DraftToolEngine, draft_tool_definitions};
 use hap_engine::PatchBatch;
 use hap_model::ProjectDocument;
-use hap_storage::load_project;
+use hap_storage::{atomic_replace_file, load_project};
 use hap_validator::ValidationConfig;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -21,8 +21,96 @@ enum ServerMode {
     External {
         project_path: Option<PathBuf>,
         output_draft: Option<PathBuf>,
+        ipc_session_path: Option<PathBuf>,
         attach_gui: bool,
     },
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IpcSessionInfo {
+    #[allow(dead_code)]
+    pid: u32,
+    port: u16,
+    token: String,
+    #[allow(dead_code)]
+    protocol_version: u32,
+    project_id: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    project_path: Option<String>,
+}
+
+/// GUI の Loopback IPC へ接続する最小クライアント。
+#[derive(Debug, Clone)]
+struct IpcClient {
+    port: u16,
+    token: String,
+}
+
+impl IpcClient {
+    fn base_url(&self, path: &str) -> String {
+        format!("http://127.0.0.1:{}{path}", self.port)
+    }
+
+    fn get_json(&self, path: &str) -> Result<serde_json::Value, String> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| format!("runtime error: {e}"))?;
+        rt.block_on(async {
+            let client = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(5))
+                .build()
+                .map_err(|e| format!("http client error: {e}"))?;
+            let resp = client
+                .get(self.base_url(path))
+                .header("Authorization", format!("Bearer {}", self.token))
+                .header("Host", format!("127.0.0.1:{}", self.port))
+                .send()
+                .await
+                .map_err(|e| format!("ipc GET {path} failed: {e}"))?;
+            let status = resp.status().as_u16();
+            let val: serde_json::Value = resp
+                .json()
+                .await
+                .map_err(|e| format!("ipc GET {path} json error: {e}"))?;
+            if status != 200 {
+                return Err(format!("ipc GET {path} returned {status}: {val}"));
+            }
+            Ok(val)
+        })
+    }
+
+    fn post_proposal(
+        &self,
+        payload: &PendingProposalFile,
+    ) -> Result<(u16, serde_json::Value), String> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| format!("runtime error: {e}"))?;
+        rt.block_on(async {
+            let client = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(10))
+                .build()
+                .map_err(|e| format!("http client error: {e}"))?;
+            let resp = client
+                .post(self.base_url("/v1/proposals"))
+                .header("Authorization", format!("Bearer {}", self.token))
+                .header("Host", format!("127.0.0.1:{}", self.port))
+                .json(payload)
+                .send()
+                .await
+                .map_err(|e| format!("ipc POST /v1/proposals failed: {e}"))?;
+            let status = resp.status().as_u16();
+            let val: serde_json::Value = resp
+                .json()
+                .await
+                .unwrap_or_else(|_| serde_json::json!({ "status": status }));
+            Ok((status, val))
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -75,7 +163,7 @@ fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
         f.write_all(&bytes)?;
         f.sync_all()?;
     }
-    if let Err(err) = fs::rename(&tmp, path) {
+    if let Err(err) = atomic_replace_file(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(err);
     }
@@ -102,6 +190,67 @@ fn append_activity_event(path: Option<&Path>, tool_name: &str, ok: bool, summary
     }
 }
 
+fn default_ipc_session_path() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("LOCALAPPDATA").map(|p| {
+            PathBuf::from(p)
+                .join("house-archi-pilot")
+                .join("ipc-session.json")
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME").map(|p| {
+            PathBuf::from(p)
+                .join(".local")
+                .join("share")
+                .join("house-archi-pilot")
+                .join("ipc-session.json")
+        })
+    }
+}
+
+fn try_connect_ipc(
+    explicit_path: Option<&Path>,
+    attach_gui: bool,
+    expected_project_id: Option<&str>,
+) -> Option<IpcClient> {
+    let session_path = explicit_path
+        .map(PathBuf::from)
+        .or_else(default_ipc_session_path)?;
+    if !session_path.exists() {
+        return None;
+    }
+    let bytes = fs::read(&session_path).ok()?;
+    let info: IpcSessionInfo = serde_json::from_slice(&bytes).ok()?;
+    if !attach_gui
+        && let Some(expected_id) = expected_project_id
+        && info.project_id != expected_id
+    {
+        return None;
+    }
+    let client = IpcClient {
+        port: info.port,
+        token: info.token,
+    };
+    let health = client.get_json("/v1/health").ok()?;
+    if health.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+        Some(client)
+    } else {
+        None
+    }
+}
+
+fn fetch_ipc_context_document(client: &IpcClient) -> Result<ProjectDocument, String> {
+    let ctx = client.get_json("/v1/context")?;
+    let doc_val = ctx
+        .get("document")
+        .ok_or("ipc /v1/context missing document field")?;
+    serde_json::from_value::<ProjectDocument>(doc_val.clone())
+        .map_err(|e| format!("invalid document in /v1/context: {e}"))
+}
+
 fn parse_args(args: &[String]) -> Result<ServerMode, String> {
     let mut mode: Option<String> = None;
     let mut input: Option<PathBuf> = None;
@@ -109,6 +258,7 @@ fn parse_args(args: &[String]) -> Result<ServerMode, String> {
     let mut events: Option<PathBuf> = None;
     let mut project: Option<PathBuf> = None;
     let mut output_draft: Option<PathBuf> = None;
+    let mut ipc_session: Option<PathBuf> = None;
     let mut attach_gui = false;
 
     let mut i = 1;
@@ -138,6 +288,10 @@ fn parse_args(args: &[String]) -> Result<ServerMode, String> {
                 i += 1;
                 output_draft = args.get(i).map(PathBuf::from);
             }
+            "--ipc-session" => {
+                i += 1;
+                ipc_session = args.get(i).map(PathBuf::from);
+            }
             "--attach-gui" => {
                 attach_gui = true;
             }
@@ -160,6 +314,7 @@ fn parse_args(args: &[String]) -> Result<ServerMode, String> {
         Ok(ServerMode::External {
             project_path: project,
             output_draft,
+            ipc_session_path: ipc_session,
             attach_gui,
         })
     }
@@ -169,6 +324,7 @@ fn handle_json_rpc_request(
     req: &JsonRpcRequest,
     engine: &mut DraftToolEngine,
     mode: &ServerMode,
+    ipc_client: &mut Option<IpcClient>,
 ) -> Option<serde_json::Value> {
     let id = req.id.clone()?;
     let result = match req.method.as_str() {
@@ -179,13 +335,13 @@ fn handle_json_rpc_request(
         }),
         "ping" => serde_json::json!({}),
         "tools/list" => {
-            let tools: Vec<serde_json::Value> = draft_tool_names()
-                .iter()
-                .map(|name| {
+            let tools: Vec<serde_json::Value> = draft_tool_definitions()
+                .into_iter()
+                .map(|def| {
                     serde_json::json!({
-                        "name": name,
-                        "description": format!("house-archi-pilot DraftToolEngine tool: {name}"),
-                        "inputSchema": { "type": "object" }
+                        "name": def.name,
+                        "description": def.description,
+                        "inputSchema": def.parameters
                     })
                 })
                 .collect();
@@ -204,23 +360,40 @@ fn handle_json_rpc_request(
                 .unwrap_or_else(|| serde_json::json!({}));
 
             // Mode 2 長時間常駐での再同期リセット
-            if matches!(mode, ServerMode::External { .. })
+            if let ServerMode::External {
+                project_path,
+                ipc_session_path,
+                attach_gui,
+                ..
+            } = mode
                 && engine.workspace.frozen_outcome.is_some()
                 && (tool_name == "get_project_context" || tool_name == "reset_draft")
             {
-                if let ServerMode::External {
-                    project_path: Some(pp),
-                    ..
-                } = mode
+                let expected_id = project_path
+                    .as_ref()
+                    .and_then(|p| load_project(p).ok().map(|l| l.document.id.to_string()));
+                if let Some(client) = try_connect_ipc(
+                    ipc_session_path.as_deref(),
+                    *attach_gui,
+                    expected_id.as_deref(),
+                ) {
+                    if let Ok(latest_doc) = fetch_ipc_context_document(&client) {
+                        engine.reset_and_resync(latest_doc);
+                        *ipc_client = Some(client);
+                    } else {
+                        engine.reset_draft_only();
+                    }
+                } else if let Some(pp) = project_path
                     && let Ok(loaded) = load_project(pp)
                 {
+                    *ipc_client = None;
                     engine.reset_and_resync(loaded.document);
                 } else {
                     engine.reset_draft_only();
                 }
             }
 
-            let res = engine.execute_tool(tool_name, args);
+            let mut res = engine.execute_tool(tool_name, args);
 
             match mode {
                 ServerMode::Ephemeral {
@@ -256,24 +429,52 @@ fn handle_json_rpc_request(
                         ..
                     }) = &engine.workspace.frozen_outcome
                     {
-                        // ファイルフォールバック時は元 .hap-savefile を絶対に上書きしない
-                        let target = output_draft.clone().or_else(|| {
-                            project_path.as_ref().map(|p| {
-                                let stem =
-                                    p.file_stem().and_then(|s| s.to_str()).unwrap_or("project");
-                                p.with_file_name(format!("{stem}.pending-proposal.json"))
-                            })
-                        });
-                        if let Some(target_path) = target {
-                            let file_payload = PendingProposalFile {
-                                project_id: engine.workspace.base_doc.id.to_string(),
-                                base_revision: engine.workspace.base_doc.revision,
-                                requirements_version: engine.requirements_version(),
-                                preview_only: *preview_only,
-                                rationale: rationale.clone(),
-                                batch: candidate.patch_batch.clone(),
-                            };
-                            let _ = atomic_write_json(&target_path, &file_payload);
+                        let payload = PendingProposalFile {
+                            project_id: engine.workspace.base_doc.id.to_string(),
+                            base_revision: engine.workspace.base_doc.revision,
+                            requirements_version: engine.requirements_version(),
+                            preview_only: *preview_only,
+                            rationale: rationale.clone(),
+                            batch: candidate.patch_batch.clone(),
+                        };
+
+                        if let Some(client) = ipc_client.as_ref() {
+                            match client.post_proposal(&payload) {
+                                Ok((200, val)) => {
+                                    res.data = val;
+                                    res.message =
+                                        "GUI IPC 経由で承認待ちへ提出しました".to_string();
+                                }
+                                Ok((status, val)) => {
+                                    // 409 / 422 等は凍結解除して修正・再同期へ戻す
+                                    engine.workspace.frozen_outcome = None;
+                                    res.ok = false;
+                                    res.terminal = false;
+                                    res.should_stop_loop = false;
+                                    res.data = val;
+                                    res.message =
+                                        format!("GUI IPC 検証で拒否されました (HTTP {status})");
+                                }
+                                Err(e) => {
+                                    engine.workspace.frozen_outcome = None;
+                                    res.ok = false;
+                                    res.terminal = false;
+                                    res.should_stop_loop = false;
+                                    res.message = format!("GUI IPC 送信失敗: {e}");
+                                }
+                            }
+                        } else {
+                            // ファイルフォールバック時は元 .hap-savefile を絶対に上書きしない
+                            let target = output_draft.clone().or_else(|| {
+                                project_path.as_ref().map(|p| {
+                                    let stem =
+                                        p.file_stem().and_then(|s| s.to_str()).unwrap_or("project");
+                                    p.with_file_name(format!("{stem}.pending-proposal.json"))
+                                })
+                            });
+                            if let Some(target_path) = target {
+                                let _ = atomic_write_json(&target_path, &payload);
+                            }
                         }
                     }
                 }
@@ -303,44 +504,57 @@ fn handle_json_rpc_request(
     }))
 }
 
-fn load_initial_engine(mode: &ServerMode) -> Result<DraftToolEngine, String> {
+fn load_initial_engine(mode: &ServerMode) -> Result<(DraftToolEngine, Option<IpcClient>), String> {
     match mode {
         ServerMode::Ephemeral { input_path, .. } => {
             let bytes = fs::read(input_path).map_err(|e| format!("read input failed: {e}"))?;
             let inp: EphemeralInput =
                 serde_json::from_slice(&bytes).map_err(|e| format!("invalid input json: {e}"))?;
-            Ok(DraftToolEngine::new(
-                inp.document,
-                inp.validation_config,
-                inp.max_tool_steps,
+            Ok((
+                DraftToolEngine::new(inp.document, inp.validation_config, inp.max_tool_steps),
+                None,
             ))
         }
         ServerMode::External {
             project_path,
+            ipc_session_path,
             attach_gui,
             ..
         } => {
-            if *attach_gui && let Some(pp) = project_path {
-                let loaded = load_project(pp).map_err(|e| format!("load project failed: {e}"))?;
-                return Ok(DraftToolEngine::with_default_steps(
-                    loaded.document,
-                    ValidationConfig::default(),
+            let loaded_file = match project_path {
+                Some(pp) => {
+                    Some(load_project(pp).map_err(|e| format!("load project failed: {e}"))?)
+                }
+                None => None,
+            };
+            let expected_id = loaded_file.as_ref().map(|l| l.document.id.to_string());
+            if let Some(client) = try_connect_ipc(
+                ipc_session_path.as_deref(),
+                *attach_gui,
+                expected_id.as_deref(),
+            ) && let Ok(doc) = fetch_ipc_context_document(&client)
+            {
+                return Ok((
+                    DraftToolEngine::with_default_steps(doc, ValidationConfig::default()),
+                    Some(client),
                 ));
             }
-            if let Some(pp) = project_path {
-                let loaded = load_project(pp).map_err(|e| format!("load project failed: {e}"))?;
-                Ok(DraftToolEngine::with_default_steps(
-                    loaded.document,
-                    ValidationConfig::default(),
+            if let Some(loaded) = loaded_file {
+                Ok((
+                    DraftToolEngine::with_default_steps(
+                        loaded.document,
+                        ValidationConfig::default(),
+                    ),
+                    None,
                 ))
             } else {
                 let doc = hap_model::fixtures::empty_project(
                     "External MCP Session",
                     hap_model::ModuleGrid::Shaku910 {},
                 );
-                Ok(DraftToolEngine::with_default_steps(
-                    doc,
-                    ValidationConfig::default(),
+                Ok((
+                    DraftToolEngine::with_default_steps(doc, ValidationConfig::default()),
+                    None,
                 ))
             }
         }
@@ -356,7 +570,7 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let mut engine = match load_initial_engine(&mode) {
+    let (mut engine, mut ipc_client) = match load_initial_engine(&mode) {
         Ok(e) => e,
         Err(e) => {
             eprintln!("hap-mcp: {e}");
@@ -384,7 +598,7 @@ fn main() {
             let _ = stdout.flush();
             continue;
         };
-        if let Some(resp) = handle_json_rpc_request(&req, &mut engine, &mode) {
+        if let Some(resp) = handle_json_rpc_request(&req, &mut engine, &mode, &mut ipc_client) {
             let _ = writeln!(stdout, "{resp}");
             let _ = stdout.flush();
         }
@@ -401,9 +615,11 @@ mod tests {
     fn stdio_json_rpc_initialize_tools_list_and_call_roundtrip() {
         let doc = empty_project("MCP Test", ModuleGrid::Shaku910 {});
         let mut engine = DraftToolEngine::with_default_steps(doc, ValidationConfig::default());
+        let mut ipc_client = None;
         let mode = ServerMode::External {
             project_path: None,
             output_draft: None,
+            ipc_session_path: None,
             attach_gui: false,
         };
 
@@ -413,7 +629,7 @@ mod tests {
             method: "initialize".to_string(),
             params: serde_json::json!({}),
         };
-        let resp = handle_json_rpc_request(&init, &mut engine, &mode).unwrap();
+        let resp = handle_json_rpc_request(&init, &mut engine, &mode, &mut ipc_client).unwrap();
         assert_eq!(resp["result"]["serverInfo"]["name"], "hap-mcp");
 
         let list = JsonRpcRequest {
@@ -422,8 +638,14 @@ mod tests {
             method: "tools/list".to_string(),
             params: serde_json::json!({}),
         };
-        let list_resp = handle_json_rpc_request(&list, &mut engine, &mode).unwrap();
-        assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 15);
+        let list_resp =
+            handle_json_rpc_request(&list, &mut engine, &mode, &mut ipc_client).unwrap();
+        let tools = list_resp["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 15);
+        for t in tools {
+            assert_eq!(t["inputSchema"]["type"], "object");
+            assert!(t["inputSchema"]["properties"].is_object());
+        }
 
         let call = JsonRpcRequest {
             jsonrpc: Some("2.0".to_string()),
@@ -434,7 +656,8 @@ mod tests {
                 "arguments": {}
             }),
         };
-        let call_resp = handle_json_rpc_request(&call, &mut engine, &mode).unwrap();
+        let call_resp =
+            handle_json_rpc_request(&call, &mut engine, &mode, &mut ipc_client).unwrap();
         assert_eq!(call_resp["result"]["isError"], false);
     }
 
@@ -453,9 +676,10 @@ mod tests {
         let mode = ServerMode::External {
             project_path: Some(src.clone()),
             output_draft: None,
+            ipc_session_path: None,
             attach_gui: false,
         };
-        let _engine = load_initial_engine(&mode).unwrap();
+        let (_engine, _client) = load_initial_engine(&mode).unwrap();
         let after_hash = Sha256::digest(fs::read(&src).unwrap());
         assert_eq!(before_hash, after_hash);
         let _ = fs::remove_dir_all(&dir);

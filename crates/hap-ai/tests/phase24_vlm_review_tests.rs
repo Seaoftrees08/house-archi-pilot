@@ -351,6 +351,8 @@ fn build_sample_pending_proposal(engine: &PatchEngine) -> PendingProposal {
         source_blueprint: Some(bp),
         source_budget: None,
         source_zoning: None,
+        preview_only: false,
+        requirements_version: 0,
     }
 }
 

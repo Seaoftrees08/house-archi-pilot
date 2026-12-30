@@ -584,6 +584,8 @@ async fn t21_review_preconditions_cancel_and_replace() {
             source_blueprint: None,
             source_budget: None,
             source_zoning: None,
+            preview_only: false,
+            requirements_version: 0,
         },
         replaced: true,
         cancelled: false,

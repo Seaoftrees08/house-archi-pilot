@@ -226,6 +226,241 @@ pub fn draft_tool_names() -> &'static [&'static str] {
     ]
 }
 
+/// 15 ツールの JSON Schema 定義（BYOK Function Calling と `hap-mcp` `tools/list` の単一正本）。
+pub fn draft_tool_definitions() -> Vec<crate::providers::ToolDefinition> {
+    use crate::providers::ToolDefinition;
+    use serde_json::json;
+
+    let rect_schema = json!({
+        "type": "object",
+        "properties": {
+            "x": { "type": "integer", "minimum": 0 },
+            "y": { "type": "integer", "minimum": 0 },
+            "w": { "type": "integer", "minimum": 1 },
+            "h": { "type": "integer", "minimum": 1 }
+        },
+        "required": ["x", "y", "w", "h"]
+    });
+
+    vec![
+        ToolDefinition {
+            name: "get_project_context",
+            description: "プロジェクトの敷地条件・階要約・ロック要素・設計方針・サニタイズ済み承認条件を取得します。",
+            parameters: json!({
+                "type": "object",
+                "properties": {}
+            }),
+        },
+        ToolDefinition {
+            name: "calculate_area_budget",
+            description: "各階の推奨グリッドと部屋別面積バジェットを決定論算出します。",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "target_floors": { "type": "integer", "minimum": 1, "maximum": 3 },
+                    "target_total_tsubo": { "type": "number" },
+                    "subdivision": { "type": "integer", "enum": [1, 2] },
+                    "desired_rooms": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string" },
+                                "kind": { "type": "string" },
+                                "floor_index": { "type": "integer" },
+                                "desired_tatami": { "type": "number" }
+                            },
+                            "required": ["name", "kind", "floor_index", "desired_tatami"]
+                        }
+                    }
+                },
+                "required": ["target_floors", "desired_rooms"]
+            }),
+        },
+        ToolDefinition {
+            name: "plan_architectural_zoning",
+            description: "ゾーニング計画（接道玄関・採光・水回り・階段位置・ボリューム）を検証します。",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "entrance_side": { "type": "string", "enum": ["north", "south", "east", "west"] },
+                    "daylight_rooms_side": { "type": "string", "enum": ["north", "south", "east", "west"] },
+                    "stair_region": { "type": "string" },
+                    "wet_zone_region": { "type": "string" },
+                    "floor_volumes": { "type": "array", "items": { "type": "object" } },
+                    "acoustic_buffer_strategy": { "type": "string" },
+                    "rationale": { "type": "string" }
+                },
+                "required": ["entrance_side", "daylight_rooms_side", "wet_zone_region", "floor_volumes", "acoustic_buffer_strategy", "rationale"]
+            }),
+        },
+        ToolDefinition {
+            name: "apply_draft_blueprint",
+            description: "グリッド宣言 Blueprint をコンパイル・dry_run・検証し下書きへ保存します。",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "scope": { "type": "object" },
+                    "subdivision": { "type": "integer", "enum": [1, 2] },
+                    "grid_cols": { "type": "integer", "minimum": 1 },
+                    "grid_rows": { "type": "integer", "minimum": 1 },
+                    "floors": { "type": "array", "items": { "type": "object" } },
+                    "stairs": { "type": "array", "items": { "type": "object" } },
+                    "roof_kind": { "type": "string" },
+                    "idempotency_key": { "type": "string" },
+                    "rationale": { "type": "string" }
+                },
+                "required": ["scope", "grid_cols", "grid_rows", "floors", "idempotency_key", "rationale"]
+            }),
+        },
+        ToolDefinition {
+            name: "inspect_draft",
+            description: "現在の下書きモード・ASCIIグリッド・品質スコア・未達必須IDを確認します。",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "floor_index": { "type": "integer" }
+                }
+            }),
+        },
+        ToolDefinition {
+            name: "reassign_draft_cells",
+            description: "BlueprintGrid下書きの指定矩形セルをfrom_room_keyからto_room_keyへ安全に付け替えて再検証します。",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "floor_index": { "type": "integer" },
+                    "from_room_key": { "type": "string" },
+                    "to_room_key": { "type": "string" },
+                    "rect": rect_schema
+                },
+                "required": ["floor_index", "from_room_key", "to_room_key", "rect"]
+            }),
+        },
+        ToolDefinition {
+            name: "resize_draft_room",
+            description: "BlueprintGrid下書きの指定部屋の矩形リスト・名称・種別のみを差し替えて再検証します。",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "floor_index": { "type": "integer" },
+                    "room_key": { "type": "string" },
+                    "rects": { "type": "array", "items": rect_schema },
+                    "name": { "type": "string" },
+                    "kind": { "type": "string" }
+                },
+                "required": ["floor_index", "room_key", "rects"]
+            }),
+        },
+        ToolDefinition {
+            name: "adjust_draft_opening",
+            description: "BlueprintGrid下書きのドア・窓を追加・更新・削除し再検証します。",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "floor_index": { "type": "integer" },
+                    "kind": { "type": "string", "enum": ["door", "window"] },
+                    "action": { "type": "string", "enum": ["add", "update", "remove"] },
+                    "door": { "type": "object" },
+                    "window": { "type": "object" },
+                    "window_index": { "type": "integer", "minimum": 0 }
+                },
+                "required": ["floor_index", "kind", "action"]
+            }),
+        },
+        ToolDefinition {
+            name: "adjust_draft_stair",
+            description: "BlueprintGrid下書きの対象階区間の階段を更新（複数階段を保持）し再検証します。",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "stair": {
+                        "type": "object",
+                        "properties": {
+                            "rect": rect_schema,
+                            "kind": { "type": "string" },
+                            "from_floor_index": { "type": "integer" },
+                            "to_floor_index": { "type": "integer" },
+                            "entry_side_1f": { "type": "string" },
+                            "exit_side_2f": { "type": "string" }
+                        },
+                        "required": ["rect", "kind", "from_floor_index", "to_floor_index", "entry_side_1f", "exit_side_2f"]
+                    }
+                },
+                "required": ["stair"]
+            }),
+        },
+        ToolDefinition {
+            name: "apply_draft_patch",
+            description: "IncrementalPatch専用：既存図面へのmm単位PatchOpを累積適用・検証します。",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "description": { "type": "string" },
+                    "operations": { "type": "array", "items": { "type": "object" } }
+                },
+                "required": ["description", "operations"]
+            }),
+        },
+        ToolDefinition {
+            name: "reset_draft",
+            description: "下書き状態・モード・ステップ数を初期化します。",
+            parameters: json!({
+                "type": "object",
+                "properties": {}
+            }),
+        },
+        ToolDefinition {
+            name: "ask_user_questions",
+            description: "ヒアリング質問カードを確定結果として記録しターンを終了します。",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "message": { "type": "string" },
+                    "questions": { "type": "array", "items": { "type": "object" } }
+                },
+                "required": ["message", "questions"]
+            }),
+        },
+        ToolDefinition {
+            name: "propose_design_brief",
+            description: "承認制の設計方針（DesignBrief）更新案を提出しターンを終了します。",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "brief": { "type": "object" },
+                    "rationale": { "type": "string" }
+                },
+                "required": ["brief", "rationale"]
+            }),
+        },
+        ToolDefinition {
+            name: "propose_circulation_preferences",
+            description: "承認制の動線方針・生活動線目標更新案を提出しターンを終了します。",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "preferences": { "type": "object" },
+                    "rationale": { "type": "string" }
+                },
+                "required": ["preferences", "rationale"]
+            }),
+        },
+        ToolDefinition {
+            name: "submit_draft_for_approval",
+            description: "現在の有効下書き（または明示指定時の最良有効案）を承認待ちとして提出し凍結します。",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "rationale": { "type": "string" },
+                    "use_best_valid_draft": { "type": "boolean" }
+                },
+                "required": ["rationale"]
+            }),
+        },
+    ]
+}
+
 fn is_better_candidate(new_c: &SavedDraftCandidate, old_c: &SavedDraftCandidate) -> bool {
     if new_c.score.total != old_c.score.total {
         return new_c.score.total > old_c.score.total;
@@ -770,9 +1005,15 @@ impl DraftToolEngine {
                         )
                     }
                 };
-                // 009 01 §5: 事前拒否でも現在下書きとして保持できるようにする
-                self.workspace.mode = DraftMode::BlueprintGrid;
-                self.workspace.current_blueprint = Some(bp);
+                // #10: ValidationFailed のみ編集可能な下書きとして保持。InvalidInput やロック違反等の事前拒否では
+                // 既存の mode / current_blueprint を一切上書き・破損させない。
+                if matches!(
+                    err,
+                    crate::blueprint::BlueprintCompileError::ValidationFailed { .. }
+                ) {
+                    self.workspace.mode = DraftMode::BlueprintGrid;
+                    self.workspace.current_blueprint = Some(bp);
+                }
                 let stop = self.record_failure_and_check_stop(cat, rule_ids.clone());
                 if stop {
                     let outcome = self.build_rescue_outcome(
@@ -1130,7 +1371,31 @@ impl DraftToolEngine {
             );
         }
 
-        // Fail-Closed: 指定 rect の全セルが from_room_key に属しているか厳格確認
+        let cell_mm = self_cell_mm(bp.subdivision);
+        let floor_index = parsed.floor_index;
+        let stairs_snapshot = bp.stairs.clone();
+        let locked_room_polys: Vec<Vec<hap_model::Point2>> = self
+            .workspace
+            .base_doc
+            .building
+            .floors
+            .iter()
+            .find(|f| f.floor_index == floor_index)
+            .map(|f| {
+                f.rooms
+                    .iter()
+                    .filter(|r| {
+                        self.workspace.base_doc.locks.is_effectively_locked(
+                            &self.workspace.base_doc,
+                            &hap_model::LockTarget::Room(r.id),
+                        )
+                    })
+                    .map(|r| r.polygon.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        // Fail-Closed: 指定 rect の全セルが from_room_key に属し、他室・階段・ロック領域と重複しないことを厳格確認
         let mut move_cells = Vec::new();
         for dx in 0..parsed.rect.w {
             for dy in 0..parsed.rect.h {
@@ -1155,6 +1420,59 @@ impl DraftToolEngine {
                             "Fail-Closed: cell ({x},{y}) does not belong to '{}'",
                             parsed.from_room_key
                         ),
+                        serde_json::json!({}),
+                        vec![],
+                        false,
+                        false,
+                    );
+                }
+                // 他室重複チェック
+                if let Some(other) = floor
+                    .rooms
+                    .iter()
+                    .enumerate()
+                    .find(|(idx, r)| *idx != from_idx && room_contains_cell(&r.rects, x, y))
+                    .map(|(_, r)| r.key.as_str())
+                {
+                    return self.make_result(
+                        "reassign_draft_cells",
+                        false,
+                        format!("Fail-Closed: cell ({x},{y}) overlaps with room '{other}'"),
+                        serde_json::json!({}),
+                        vec![],
+                        false,
+                        false,
+                    );
+                }
+                // 階段専有セル重複チェック
+                if stairs_snapshot.iter().any(|st| {
+                    (st.from_floor_index == floor_index || st.to_floor_index == floor_index)
+                        && cell_in_rect(x, y, &st.rect)
+                }) {
+                    return self.make_result(
+                        "reassign_draft_cells",
+                        false,
+                        format!("Fail-Closed: cell ({x},{y}) overlaps with stair footprint"),
+                        serde_json::json!({}),
+                        vec![],
+                        false,
+                        false,
+                    );
+                }
+                // ロック済み居室ポリゴン重複チェック（セル中心点で判定）
+                let cx = (x as i64 * cell_mm) + cell_mm / 2;
+                let cy = (y as i64 * cell_mm) + cell_mm / 2;
+                if locked_room_polys.iter().any(|poly| {
+                    let min_x = poly.iter().map(|p| p.x.0).min().unwrap_or(0);
+                    let max_x = poly.iter().map(|p| p.x.0).max().unwrap_or(0);
+                    let min_y = poly.iter().map(|p| p.y.0).min().unwrap_or(0);
+                    let max_y = poly.iter().map(|p| p.y.0).max().unwrap_or(0);
+                    cx > min_x && cx < max_x && cy > min_y && cy < max_y
+                }) {
+                    return self.make_result(
+                        "reassign_draft_cells",
+                        false,
+                        format!("Fail-Closed: cell ({x},{y}) overlaps with locked room"),
                         serde_json::json!({}),
                         vec![],
                         false,
@@ -1330,19 +1648,31 @@ impl DraftToolEngine {
                         false,
                     );
                 };
-                let before = floor.doors.len();
-                floor.doors.retain(|x| !(x.from == d.from && x.to == d.to));
-                if floor.doors.len() == before {
+                let matches: Vec<usize> = floor
+                    .doors
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, x)| {
+                        (x.from == d.from && x.to == d.to) || (x.from == d.to && x.to == d.from)
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
+                if matches.len() != 1 {
                     return self.make_result(
                         "adjust_draft_opening",
                         false,
-                        "target door not found".to_string(),
+                        if matches.is_empty() {
+                            "target door not found".to_string()
+                        } else {
+                            "target door ambiguous (multiple matches)".to_string()
+                        },
                         serde_json::json!({}),
                         vec![],
                         false,
                         false,
                     );
                 }
+                floor.doors.remove(matches[0]);
             }
             ("door", "update") => {
                 let Some(d) = parsed.door else {
@@ -1356,22 +1686,31 @@ impl DraftToolEngine {
                         false,
                     );
                 };
-                let Some(target) = floor
+                let matches: Vec<usize> = floor
                     .doors
-                    .iter_mut()
-                    .find(|x| x.from == d.from && x.to == d.to)
-                else {
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, x)| {
+                        (x.from == d.from && x.to == d.to) || (x.from == d.to && x.to == d.from)
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
+                if matches.len() != 1 {
                     return self.make_result(
                         "adjust_draft_opening",
                         false,
-                        "target door not found".to_string(),
+                        if matches.is_empty() {
+                            "target door not found".to_string()
+                        } else {
+                            "target door ambiguous (multiple matches)".to_string()
+                        },
                         serde_json::json!({}),
                         vec![],
                         false,
                         false,
                     );
-                };
-                *target = d;
+                }
+                floor.doors[matches[0]] = d;
             }
             ("window", "add") => {
                 let Some(w) = parsed.window else {
@@ -1386,6 +1725,42 @@ impl DraftToolEngine {
                     );
                 };
                 floor.windows.push(w);
+            }
+            ("window", "update") => {
+                let Some(w) = parsed.window else {
+                    return self.make_result(
+                        "adjust_draft_opening",
+                        false,
+                        "window payload required".to_string(),
+                        serde_json::json!({}),
+                        vec![],
+                        false,
+                        false,
+                    );
+                };
+                let matches: Vec<usize> = floor
+                    .windows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, x)| x.room == w.room && x.side == w.side)
+                    .map(|(i, _)| i)
+                    .collect();
+                let update_idx = match (parsed.window_index, matches.len()) {
+                    (Some(idx), _) if matches.contains(&idx) => idx,
+                    (None, 1) => matches[0],
+                    _ => {
+                        return self.make_result(
+                            "adjust_draft_opening",
+                            false,
+                            "target window missing or ambiguous".to_string(),
+                            serde_json::json!({}),
+                            vec![],
+                            false,
+                            false,
+                        );
+                    }
+                };
+                floor.windows[update_idx] = w;
             }
             ("window", "remove") => {
                 let Some(w) = parsed.window else {
@@ -1460,7 +1835,17 @@ impl DraftToolEngine {
             }
         };
         let mut bp = self.workspace.current_blueprint.clone().unwrap();
-        bp.stairs = vec![parsed.stair];
+        // #13: 複数階段を保持しつつ対象階区間を置換（一致なし＆単一階段なら置換、それ以外は追加）
+        if let Some(pos) = bp.stairs.iter().position(|s| {
+            s.from_floor_index == parsed.stair.from_floor_index
+                && s.to_floor_index == parsed.stair.to_floor_index
+        }) {
+            bp.stairs[pos] = parsed.stair;
+        } else if bp.stairs.len() == 1 {
+            bp.stairs[0] = parsed.stair;
+        } else {
+            bp.stairs.push(parsed.stair);
+        }
         self.evaluate_and_record_blueprint("adjust_draft_stair", bp)
     }
 
@@ -1483,14 +1868,24 @@ impl DraftToolEngine {
         let parsed: ApplyDraftPatchArgs = match serde_json::from_value(args) {
             Ok(v) => v,
             Err(e) => {
+                let stop = self.record_failure_and_check_stop(
+                    FailureCategory::InputRejected,
+                    vec!["INPUT-SCHEMA".to_string()],
+                );
+                if stop {
+                    let outcome = self.build_rescue_outcome(
+                        "入力スキーマ不正が2回連続で発生したため停止".to_string(),
+                    );
+                    self.workspace.frozen_outcome = Some(outcome);
+                }
                 return self.make_result(
                     "apply_draft_patch",
                     false,
                     format!("invalid args: {e}"),
-                    serde_json::json!({}),
-                    vec![],
-                    false,
-                    false,
+                    serde_json::json!({ "rule_id": "INPUT-SCHEMA" }),
+                    vec![format!("[INPUT-SCHEMA] {e}")],
+                    stop,
+                    stop,
                 );
             }
         };
@@ -1499,31 +1894,61 @@ impl DraftToolEngine {
         cfg.profile = ValidationProfile::IncrementalPatch;
         engine.set_validation_config(cfg);
 
+        // #14: 既存の IncrementalPatch 下書きがある場合は前回変更に追記して累積検証
+        let mut cumulative_ops = self
+            .workspace
+            .current_patch_batch
+            .as_ref()
+            .filter(|_| self.workspace.mode == DraftMode::IncrementalPatch)
+            .map(|b| b.operations.clone())
+            .unwrap_or_default();
+        cumulative_ops.extend(parsed.operations);
+
         let batch = PatchBatch {
             idempotency_key: format!("draft-patch-{}", Uuid::new_v4()),
             source: ChangeSource::AiProposal,
             description: parsed.description,
-            operations: parsed.operations,
+            operations: cumulative_ops,
         };
         let report = match engine.apply_with_profile(&batch, ValidationProfile::IncrementalPatch) {
             Ok(r) => r.report,
             Err(hap_engine::EngineError::ValidationFailed(rep)) => rep,
             Err(err) => {
+                let code = match err {
+                    hap_engine::EngineError::LockedElementViolation { .. } => "LOCK-001",
+                    _ => "ENGINE-ERR",
+                };
+                let stop = self.record_failure_and_check_stop(
+                    FailureCategory::HardValidation,
+                    vec![code.to_string()],
+                );
+                if stop {
+                    let outcome = self.build_rescue_outcome(
+                        "同一エンジン/ロック違反が2回連続で発生したため停止".to_string(),
+                    );
+                    self.workspace.frozen_outcome = Some(outcome);
+                }
                 return self.make_result(
                     "apply_draft_patch",
                     false,
                     format!("patch rejected: {err}"),
-                    serde_json::json!({}),
-                    vec![err.to_string()],
-                    false,
-                    false,
+                    serde_json::json!({ "rule_id": code }),
+                    vec![format!("[{code}] {err}")],
+                    stop,
+                    stop,
                 );
             }
         };
         let staged_doc = engine.document().clone();
         let score = score_floorplan_quality(&staged_doc, &report);
         let warn_count = report.warning_count();
-        let hard_count = report.error_count();
+        let hard_ids: Vec<String> = report
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .map(|d| d.rule_id.clone())
+            .collect();
+        let hard_count = hard_ids.len();
         let must_unsat = if hard_count == 0 {
             check_machine_must_requirements(&staged_doc, &self.workspace.base_doc)
         } else {
@@ -1531,7 +1956,10 @@ impl DraftToolEngine {
         };
 
         self.workspace.mode = DraftMode::IncrementalPatch;
-        self.workspace.current_patch_batch = Some(batch.clone());
+        // Hard 違反がない場合のみ累積下書きを前進（失敗時に前回有効パッチを壊さない）
+        if hard_count == 0 || self.workspace.current_patch_batch.is_none() {
+            self.workspace.current_patch_batch = Some(batch.clone());
+        }
         self.workspace.last_validation = Some(report.clone());
         self.workspace.last_score = Some(score.clone());
         self.workspace.last_must_unsatisfied_ids = must_unsat.clone();
@@ -1566,6 +1994,21 @@ impl DraftToolEngine {
                 self.workspace.best_must_satisfied_draft = Some(cand);
             }
         }
+
+        let stop = if !hard_ids.is_empty() {
+            self.record_failure_and_check_stop(FailureCategory::HardValidation, hard_ids)
+        } else if !must_unsat.is_empty() {
+            self.record_failure_and_check_stop(FailureCategory::MustRequirement, must_unsat.clone())
+        } else {
+            self.workspace.consecutive_failure = None;
+            false
+        };
+        if stop {
+            let outcome =
+                self.build_rescue_outcome("同一違反ID集合が2回連続で発生したため停止".to_string());
+            self.workspace.frozen_outcome = Some(outcome);
+        }
+
         let _ = validate_document;
         self.make_result(
             "apply_draft_patch",
@@ -1586,8 +2029,8 @@ impl DraftToolEngine {
                 .iter()
                 .map(|d| format!("[{}] {}", d.rule_id, d.message))
                 .collect(),
-            false,
-            false,
+            stop,
+            stop,
         )
     }
 
@@ -1947,5 +2390,237 @@ mod tests {
             }
             other => panic!("expected preview_only rescued submission, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn draft_tool_definitions_match_all_15_names_with_schemas() {
+        let defs = draft_tool_definitions();
+        assert_eq!(defs.len(), 15);
+        for d in &defs {
+            assert!(draft_tool_names().contains(&d.name));
+            assert_eq!(d.parameters["type"], "object");
+            assert!(d.parameters["properties"].is_object());
+        }
+    }
+
+    #[test]
+    fn uncompiled_invalid_blueprint_does_not_overwrite_existing_draft() {
+        let base = empty_project("Test", ModuleGrid::Shaku910 {});
+        let mut engine = DraftToolEngine::new(base, ValidationConfig::default(), 10);
+        // 有効でない scope/subdivision=9 の入力で InvalidInput を起こす
+        let bad = serde_json::json!({
+            "scope": { "mode": "full_building" },
+            "subdivision": 9,
+            "grid_cols": 8,
+            "grid_rows": 6,
+            "floors": [],
+            "idempotency_key": "k-bad",
+            "rationale": "bad"
+        });
+        let res = engine.execute_tool("apply_draft_blueprint", bad);
+        assert!(!res.ok);
+        assert_eq!(engine.workspace.mode, DraftMode::Uninitialized);
+        assert!(engine.workspace.current_blueprint.is_none());
+    }
+
+    #[test]
+    fn apply_draft_patch_stops_on_two_consecutive_invalid_schemas_and_accumulates() {
+        let base = empty_project("Test", ModuleGrid::Shaku910 {});
+        let mut engine = DraftToolEngine::new(base, ValidationConfig::default(), 10);
+
+        let r1 = engine.execute_tool("apply_draft_patch", serde_json::json!({ "bad": 1 }));
+        assert!(!r1.ok);
+        assert!(!r1.should_stop_loop);
+
+        let r2 = engine.execute_tool("apply_draft_patch", serde_json::json!({ "bad": 1 }));
+        assert!(!r2.ok);
+        assert!(r2.should_stop_loop);
+        assert!(engine.workspace.frozen_outcome.is_some());
+
+        // reset 後に 2 回連続有効パッチが累積されることを確認
+        engine.reset_draft_only();
+        let p1 = engine.execute_tool(
+            "apply_draft_patch",
+            serde_json::json!({
+                "description": "step1",
+                "operations": [{ "op": "update_design_brief", "brief": null }]
+            }),
+        );
+        assert!(p1.ok);
+        let p2 = engine.execute_tool(
+            "apply_draft_patch",
+            serde_json::json!({
+                "description": "step2",
+                "operations": [{ "op": "update_design_brief", "brief": null }]
+            }),
+        );
+        assert!(p2.ok);
+        assert_eq!(
+            engine
+                .workspace
+                .current_patch_batch
+                .as_ref()
+                .unwrap()
+                .operations
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn adjust_draft_stair_preserves_multiple_stairs_and_opening_supports_undirected_and_window_update()
+     {
+        use crate::blueprint::{
+            BlueprintDoor, BlueprintFloor, BlueprintRoom, BlueprintScope, BlueprintStair,
+            BlueprintWindow, DoorPreference, WindowStyle,
+        };
+        use hap_model::CardinalSide;
+        let base = empty_project("3F Test", ModuleGrid::Shaku910 {});
+        let mut engine = DraftToolEngine::new(base, ValidationConfig::default(), 10);
+        let bp = CompileFloorplanBlueprintArgs {
+            scope: BlueprintScope::FullBuilding,
+            subdivision: 1,
+            grid_cols: 8,
+            grid_rows: 6,
+            floors: vec![BlueprintFloor {
+                floor_index: 1,
+                name: "1F".to_string(),
+                rooms: vec![
+                    BlueprintRoom {
+                        key: "A".to_string(),
+                        name: "玄関".to_string(),
+                        kind: RoomKind::Entrance,
+                        rects: vec![GridRect {
+                            x: 0,
+                            y: 0,
+                            w: 4,
+                            h: 6,
+                        }],
+                        ceiling_height_override: None,
+                    },
+                    BlueprintRoom {
+                        key: "B".to_string(),
+                        name: "LDK".to_string(),
+                        kind: RoomKind::Living,
+                        rects: vec![GridRect {
+                            x: 4,
+                            y: 0,
+                            w: 4,
+                            h: 6,
+                        }],
+                        ceiling_height_override: None,
+                    },
+                ],
+                doors: vec![BlueprintDoor {
+                    from: "A".to_string(),
+                    to: "B".to_string(),
+                    prefer: DoorPreference::Hinged,
+                }],
+                windows: vec![BlueprintWindow {
+                    room: "B".to_string(),
+                    side: CardinalSide::South,
+                    style: WindowStyle::StandardWindow,
+                }],
+            }],
+            stairs: vec![
+                BlueprintStair {
+                    rect: GridRect {
+                        x: 0,
+                        y: 0,
+                        w: 2,
+                        h: 2,
+                    },
+                    kind: hap_model::StairKind::UShaped,
+                    from_floor_index: 1,
+                    to_floor_index: 2,
+                    entry_side_1f: CardinalSide::South,
+                    exit_side_2f: CardinalSide::South,
+                    turn_direction: Default::default(),
+                    corner_style: Default::default(),
+                },
+                BlueprintStair {
+                    rect: GridRect {
+                        x: 2,
+                        y: 0,
+                        w: 2,
+                        h: 2,
+                    },
+                    kind: hap_model::StairKind::UShaped,
+                    from_floor_index: 2,
+                    to_floor_index: 3,
+                    entry_side_1f: CardinalSide::South,
+                    exit_side_2f: CardinalSide::South,
+                    turn_direction: Default::default(),
+                    corner_style: Default::default(),
+                },
+            ],
+            roof_kind: None,
+            idempotency_key: "k3f".to_string(),
+            rationale: "3f".to_string(),
+        };
+        engine.workspace.mode = DraftMode::BlueprintGrid;
+        engine.workspace.current_blueprint = Some(bp);
+
+        // #13: 2-3F階段の更新で1-2F階段が消えないこと（階段のみの更新確認）
+        engine.workspace.consecutive_failure = None;
+        let stair_res = engine.execute_tool(
+            "adjust_draft_stair",
+            serde_json::json!({
+                "stair": {
+                    "rect": { "x": 2, "y": 1, "w": 2, "h": 2 },
+                    "kind": "u_shaped",
+                    "from_floor_index": 2,
+                    "to_floor_index": 3,
+                    "entry_side_1f": "south",
+                    "exit_side_2f": "north"
+                }
+            }),
+        );
+        // 1Fのみのためコンパイル自体は InvalidInput で拒否され、既存下書き2階段は破損せず保持される（#10 & #13）
+        assert!(!stair_res.ok);
+        assert_eq!(
+            engine
+                .workspace
+                .current_blueprint
+                .as_ref()
+                .unwrap()
+                .stairs
+                .len(),
+            2
+        );
+
+        // #12: ドア無向一致 (B, A) update（テスト対象は 1F 扉）
+        engine.workspace.consecutive_failure = None;
+        engine
+            .workspace
+            .current_blueprint
+            .as_mut()
+            .unwrap()
+            .stairs
+            .clear();
+        let door_res = engine.execute_tool(
+            "adjust_draft_opening",
+            serde_json::json!({
+                "floor_index": 1,
+                "kind": "door",
+                "action": "update",
+                "door": { "from": "B", "to": "A", "prefer": "sliding" }
+            }),
+        );
+        assert!(door_res.ok, "door update failed: {}", door_res.message);
+        // #12: window update
+        let win_res = engine.execute_tool(
+            "adjust_draft_opening",
+            serde_json::json!({
+                "floor_index": 1,
+                "kind": "window",
+                "action": "update",
+                "window": { "room": "B", "side": "south", "style": "sweep_window" }
+            }),
+        );
+        assert!(win_res.ok, "window update failed: {}", win_res.message);
+        let cur = engine.workspace.current_blueprint.as_ref().unwrap();
+        assert_eq!(cur.floors[0].doors[0].prefer, DoorPreference::Sliding);
+        assert_eq!(cur.floors[0].windows[0].style, WindowStyle::SweepWindow);
     }
 }
