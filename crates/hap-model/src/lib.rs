@@ -2,6 +2,7 @@ pub mod document;
 pub mod error;
 pub mod fixtures;
 pub mod id;
+pub mod intake;
 pub mod invariants;
 pub mod lock;
 pub mod site;
@@ -27,6 +28,13 @@ pub use error::CoreError;
 pub use id::{
     ColumnId, FixtureId, FloorId, MaterialRefId, OpeningId, PluginId, ProjectId, RoomId, StairId,
     WallId,
+};
+pub use intake::{
+    ALL_EVALUATION_CATEGORIES, AreaUnit, AreaValue, CirculationRequestValue, EvaluationCategory,
+    FurnitureDimMm, HandoverOpenItem, IntakeAnswer, IntakeAnswerStatus, IntakeGenerationSnapshot,
+    IntakeSiteMode, IntakeSource, IntakeValue, OpenItemOwner, ProjectIntake, RequirementItem,
+    RequirementPolarity, RequirementPredicate, RequirementPriority, RequirementTimeScope,
+    RoomRequestValue,
 };
 pub use lock::{
     LockSet, LockTarget, ResolvedLocks, point_on_polygon_boundary, wall_touches_room_boundary,

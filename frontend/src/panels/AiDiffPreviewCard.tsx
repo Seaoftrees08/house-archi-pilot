@@ -301,11 +301,31 @@ export function AiDiffPreviewCard({
         </details>
       )}
 
+      {pending.preview_only && (
+        <div className="diff-preview-only-banner" role="alert">
+          閲覧専用（必須条件未達のため適用不可）：再修正または条件の再承認へ進んでください。
+        </div>
+      )}
+
+      {pending.evaluation_report && (
+        <div className="diff-evaluation-summary" data-testid="diff-evaluation-summary">
+          <strong>{pending.evaluation_report.summary_line}</strong>
+          <ul>
+            {pending.evaluation_report.categories.map((cat) => (
+              <li key={cat.category}>
+                {cat.label_ja}: 達成{cat.satisfied_count} / 未達{cat.unsatisfied_count} / 未判定
+                {cat.undetermined_count}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       <div className="diff-actions">
         <button
           type="button"
           className="btn-primary"
-          disabled={busy || reviewBusy}
+          disabled={busy || reviewBusy || Boolean(pending.preview_only)}
           onClick={() =>
             onApprove(
               pending.run_id,
@@ -314,7 +334,7 @@ export function AiDiffPreviewCard({
             )
           }
         >
-          {busy ? "適用中..." : "承認して適用"}
+          {busy ? "適用中..." : pending.preview_only ? "閲覧専用（適用不可）" : "承認して適用"}
         </button>
         {onRequestReview && (
           <button

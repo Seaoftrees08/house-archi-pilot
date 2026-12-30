@@ -24,6 +24,7 @@ interface LeftSidebarProps {
   onSelectFloor: (floorId: string) => void;
   onAddFloor: () => void;
   onApplyHumanPatch: (batch: PatchBatch) => void;
+  onDispatchCommand?: (command: import("../api/types").UiCommand) => void;
 }
 
 const ROOM_PRESETS: { label: string; name: string; kind: RoomKind; is_void: boolean }[] = [
@@ -77,6 +78,7 @@ export function LeftSidebar({
   onSelectFloor,
   onAddFloor,
   onApplyHumanPatch,
+  onDispatchCommand,
 }: LeftSidebarProps) {
   const leftSidebarTab = useUiStore((s) => s.leftSidebarTab);
   const setLeftSidebarTab = useUiStore((s) => s.setLeftSidebarTab);
@@ -174,6 +176,7 @@ export function LeftSidebar({
           <DesignBriefPanel
             viewModel={viewModel}
             onApplyHumanPatch={onApplyHumanPatch}
+            onDispatchCommand={onDispatchCommand}
           />
         ) : leftSidebarTab === "outline" ? (
           <div className="outline-tree">

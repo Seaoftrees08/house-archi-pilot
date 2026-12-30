@@ -481,6 +481,9 @@ pub struct ProjectDocument {
     /// 直近適用済み Blueprint スナップショット（Slice B-2）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_compiled_blueprint: Option<StoredBlueprintSnapshot>,
+    /// 承認済み家づくり条件（Phase 1.6、旧データでは `None`＝`requirements_version = 0`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intake: Option<crate::ProjectIntake>,
 }
 
 /// プロジェクトメタデータ。

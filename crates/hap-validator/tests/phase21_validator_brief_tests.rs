@@ -124,7 +124,7 @@ fn t21_02_structure_cost_and_storage_first_tighten_thresholds() {
         "expected no storage ratio warning without StorageFirst brief"
     );
 
-    // 2. StructureCost 1位: 廊下上限が 15% へ厳格化され PLAN-002 Error
+    // 2. StructureCost 1位: 廊下警告上限が 15% へ厳格化され PLAN-002 Warning（008 §5.2: 硬上限32%は不変）
     let mut struct_doc = base_doc.clone();
     struct_doc.design_brief = Some(brief_with_first(DesignPrincipleAxis::StructureCost));
     let struct_rep = validate_document(&struct_doc, &cfg);
@@ -132,8 +132,8 @@ fn t21_02_structure_cost_and_storage_first_tighten_thresholds() {
         struct_rep
             .diagnostics
             .iter()
-            .any(|d| d.rule_id == "PLAN-002" && d.severity == Severity::Error),
-        "expected PLAN-002 Error with StructureCost #1, got {:?}",
+            .any(|d| d.rule_id == "PLAN-002" && d.severity == Severity::Warning),
+        "expected PLAN-002 Warning with StructureCost #1 (18% > 15% warn, <= 32% hard), got {:?}",
         struct_rep.diagnostics
     );
 

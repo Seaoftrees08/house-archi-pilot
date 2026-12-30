@@ -70,6 +70,7 @@ pub fn empty_project(name: &str, grid: ModuleGrid) -> ProjectDocument {
         design_brief: None,
         circulation_preferences: Default::default(),
         last_compiled_blueprint: None,
+        intake: None,
     }
 }
 
@@ -491,6 +492,7 @@ pub fn sample_two_story_house() -> ProjectDocument {
         design_brief: None,
         circulation_preferences: Default::default(),
         last_compiled_blueprint: None,
+        intake: None,
     }
 }
 

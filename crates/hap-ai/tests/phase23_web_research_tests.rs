@@ -80,6 +80,7 @@ fn make_base_input(
         context_str: "{}".to_string(),
         secrets: vec!["sk-top-secret-42".to_string()],
         max_retries: 1,
+        max_tool_steps: hap_ai::DEFAULT_MAX_TOOL_STEPS,
         conversation_history: Vec::new(),
         thinking_effort: ThinkingEffort::Medium,
         reviewer: None,

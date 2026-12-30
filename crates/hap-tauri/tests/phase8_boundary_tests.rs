@@ -99,6 +99,16 @@ fn workspace_crate_dependency_dag_and_tauri_boundary_are_enforced() {
             "hap-plugin-api",
         ]),
     );
+    allowed.insert(
+        "hap-mcp",
+        BTreeSet::from([
+            "hap-model",
+            "hap-validator",
+            "hap-engine",
+            "hap-storage",
+            "hap-ai",
+        ]),
+    );
     allowed.insert("hap-tauri", BTreeSet::from(["hap-app-api"]));
 
     let allowed_keys: BTreeSet<String> = allowed.keys().map(|k| k.to_string()).collect();

@@ -1,3 +1,12 @@
+pub mod ipc_server;
+pub use ipc_server::{
+    ExternalProposalPayload, IPC_PROTOCOL_VERSION, IpcServerState, IpcSessionInfo,
+    IpcValidationOutcome, LoopbackIpcHandle, MAX_IPC_BODY_BYTES, constant_time_eq,
+    generate_bearer_token, load_and_validate_pending_proposal_file, remove_ipc_session_file,
+    revalidate_external_proposal, start_loopback_ipc_server, validate_ipc_http_headers,
+    write_ipc_session_file,
+};
+
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -5,18 +14,21 @@ use std::sync::Arc;
 pub use hap_ai::{
     AiActivityEvent, AiProviderError, AiRunTrace, AiSettings, AiSettingsError, AiWorkflowError,
     AiWorkflowState, ChatTurn, CredentialError, CredentialStore, DEFAULT_BRAVE_KEY_ID,
-    DEFAULT_MAX_RETRIES, DEFAULT_PROVIDER_TIMEOUT_SECS, DEFAULT_REVIEWER_MAX_ROUNDS,
-    DEFAULT_TAVILY_KEY_ID, DEFAULT_WEB_SEARCH_MAX_CALLS_PER_TURN, DetachedAiInput,
-    DetachedAiOutcome, DetachedReviewInput, DetachedReviewOutcome, EncryptedVaultCredentialStore,
-    FloorplanReviewReport, InMemoryCredentialStore, InMemoryVaultBackend, LegacyCredentialMigrator,
-    LlmProvider, MAX_REVIEWER_MAX_ROUNDS, MAX_WEB_SEARCH_CALLS_PER_TURN, MIN_REVIEWER_MAX_ROUNDS,
-    MIN_WEB_SEARCH_CALLS_PER_TURN, ManagedCredentialStore, MasterKeyBackend,
-    OsKeyringCredentialStore, OsKeyringMasterKeyBackend, PendingProposal, ProviderFactory,
-    ProviderKind, ProviderProfile, RequirementCheckItem, ReviewIssue, ReviewIssueSeverity,
-    ReviewVerdict, ReviewerConfig, SecretRef, ThinkingEffort, UnavailableVaultCredentialStore,
+    DEFAULT_MAX_RETRIES, DEFAULT_MAX_TOOL_STEPS, DEFAULT_PROVIDER_TIMEOUT_SECS,
+    DEFAULT_REVIEWER_MAX_ROUNDS, DEFAULT_TAVILY_KEY_ID, DEFAULT_WEB_SEARCH_MAX_CALLS_PER_TURN,
+    DetachedAiInput, DetachedAiOutcome, DetachedReviewInput, DetachedReviewOutcome,
+    EncryptedVaultCredentialStore, FloorplanReviewReport, InMemoryCredentialStore,
+    InMemoryVaultBackend, LegacyCredentialMigrator, LlmProvider, MAX_MAX_TOOL_STEPS,
+    MAX_REVIEWER_MAX_ROUNDS, MAX_WEB_SEARCH_CALLS_PER_TURN, MIN_MAX_TOOL_STEPS,
+    MIN_REVIEWER_MAX_ROUNDS, MIN_WEB_SEARCH_CALLS_PER_TURN, ManagedCredentialStore,
+    MasterKeyBackend, OsKeyringCredentialStore, OsKeyringMasterKeyBackend,
+    OutboundAiContextPreview, PendingProposal, ProviderFactory, ProviderKind, ProviderProfile,
+    RequirementCheckItem, ReviewIssue, ReviewIssueSeverity, ReviewVerdict, ReviewerConfig,
+    SanitizedIntakeContext, SecretRef, ThinkingEffort, UnavailableVaultCredentialStore,
     VaultKdfMode, VaultStatusMode, WebSearchProviderKind, WebSearchSettings,
-    evaluate_must_have_checks, fetch_provider_models, load_ai_settings, sanitize_secrets,
-    save_ai_settings, validate_cli_command, validate_local_endpoint,
+    build_outbound_ai_context_preview, build_sanitized_intake_context, evaluate_must_have_checks,
+    fetch_provider_models, load_ai_settings, sanitize_secrets, save_ai_settings,
+    validate_cli_command, validate_local_endpoint,
 };
 use hap_ai::{
     AiOrchestrator, HttpWebResearchBackend, WebResearchConfig, execute_detached_ai,
@@ -26,26 +38,34 @@ use hap_engine::{ChangeSource, EngineError, PatchBatch, PatchEngine, PatchOp};
 use hap_estimator::{EstimateSummary, EstimatorError, estimate_project};
 use hap_model::fixtures::starter_project;
 pub use hap_model::{
-    ALL_DESIGN_PRINCIPLE_AXES, AiActivityItem, AiActivityKind, AiActivityStatus,
-    AiChatMessageRecord, AiSessionRecord, CardinalSide, CirculationGoalPriority,
-    CirculationPreferences, CirculationTemplateId, Column, ColumnId, ColumnKind,
-    ConstructionMethod, DesignBrief, DesignPrincipleAxis, Fixture, FixtureId, FixtureSpec, Floor,
-    FloorId, FurnitureGuideKind, KitchenLayout, LifestyleCirculationGoal, LockTarget,
-    MaterialRefId, Mm, ModuleGrid, Opening, OpeningId, OpeningKind, OpeningSemanticRole, PluginId,
-    Point2, ProjectDocument, RoadEdge, Roof, RoofKind, Room, RoomId, RoomKind, Site,
+    ALL_DESIGN_PRINCIPLE_AXES, ALL_EVALUATION_CATEGORIES, AiActivityItem, AiActivityKind,
+    AiActivityStatus, AiChatMessageRecord, AiSessionRecord, AreaUnit, AreaValue, CardinalSide,
+    CirculationGoalPriority, CirculationPreferences, CirculationRequestValue,
+    CirculationTemplateId, Column, ColumnId, ColumnKind, ConstructionMethod, DesignBrief,
+    DesignPrincipleAxis, EvaluationCategory, Fixture, FixtureId, FixtureSpec, Floor, FloorId,
+    FurnitureDimMm, FurnitureGuideKind, HandoverOpenItem, IntakeAnswer, IntakeAnswerStatus,
+    IntakeGenerationSnapshot, IntakeSiteMode, IntakeSource, IntakeValue, KitchenLayout,
+    LifestyleCirculationGoal, LockTarget, MaterialRefId, Mm, ModuleGrid, OpenItemOwner, Opening,
+    OpeningId, OpeningKind, OpeningSemanticRole, PluginId, Point2, ProjectDocument, ProjectIntake,
+    RequirementItem, RequirementPolarity, RequirementPredicate, RequirementPriority,
+    RequirementTimeScope, RoadEdge, Roof, RoofKind, Room, RoomId, RoomKind, RoomRequestValue, Site,
     SiteRegulations, Stair, StairCornerStyle, StairId, StairKind, StairTurnDirection,
     StoredBlueprintSnapshot, SwingDirection, SwingSide, ToiletStyle, VanityStyle, Wall, WallId,
     WallRole, WebCitation, clamp_web_citations,
 };
 use hap_plugin_api::{PluginError, PluginExtensionPatch, PluginHost};
 use hap_storage::{
-    AssetPayload, StorageError, load_project, save_project, write_live_scene_snapshot,
+    AssetPayload, StorageError, delete_intake_draft, load_intake_draft, load_project,
+    save_intake_draft, save_project, write_live_scene_snapshot,
 };
 pub use hap_validator::{
-    BuildingCirculationAnalysis, CirculationEdgeKind, CirculationOverlayEdge, FloorTsuboEntry,
+    BuildingCirculationAnalysis, CirculationEdgeKind, CirculationOverlayEdge,
+    EvaluationCategoryRow, EvaluationDiffEntry, FloorTsuboEntry, FloorplanEvaluationReport,
     LifestyleGoalResult, LifestyleGoalStatus, PlanQualityDeduction, PlanQualityScore,
-    SiteRatioSummary, ValidationConfig, ValidationProfile, ValidationReport,
-    analyze_building_circulation, compute_site_ratio_summary, geometry, plain_explanation_for_rule,
+    RequirementEvaluationItem, RequirementEvaluationStatus, SiteRatioSummary, ValidationConfig,
+    ValidationProfile, ValidationReport, analyze_building_circulation,
+    build_handover_memo_markdown, compute_site_ratio_summary, diff_evaluation_reports,
+    evaluate_floorplan_against_intake, geometry, plain_explanation_for_rule,
     score_floorplan_quality, validate_document,
 };
 use serde::{Deserialize, Serialize};
@@ -205,6 +225,24 @@ pub enum UiCommand {
     },
     TriggerHeavyCalculation {
         kind: CalculationKind,
+    },
+    SaveIntakeDraft {
+        draft: ProjectIntake,
+    },
+    ResumeIntakeDraft,
+    DiscardIntakeDraft,
+    ApproveIntakeRequirements {
+        expected_base_revision: u64,
+        intake: Box<ProjectIntake>,
+        #[serde(default)]
+        site: Option<Site>,
+        #[serde(default)]
+        design_brief: Option<DesignBrief>,
+        #[serde(default)]
+        circulation_preferences: Option<CirculationPreferences>,
+    },
+    ImportPendingProposalFile {
+        path: PathBuf,
     },
 }
 
@@ -600,6 +638,12 @@ pub struct PendingAiDiffViewModel {
     pub designer_profile_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<DiffSummaryDto>,
+    #[serde(default)]
+    pub preview_only: bool,
+    #[serde(default)]
+    pub requirements_version: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluation_report: Option<FloorplanEvaluationReport>,
 }
 
 /// 個別 AI チャットセッションの ViewModel サマリ（Read-Only）。
@@ -643,6 +687,18 @@ pub struct ViewModel {
     pub design_brief: Option<DesignBrief>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality_score: Option<PlanQualityScore>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intake: Option<ProjectIntake>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intake_draft: Option<ProjectIntake>,
+    #[serde(default)]
+    pub intake_draft_revision_diverged: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outbound_ai_preview: Option<OutboundAiContextPreview>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluation_report: Option<FloorplanEvaluationReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handover_memo_markdown: Option<String>,
 }
 
 /// Core からの通知イベント。
@@ -976,6 +1032,9 @@ pub struct AppController {
     active_floor_id: Option<FloorId>,
     selection: SelectionTarget,
     recent_ai_runs: VecDeque<AiDiagnosticRunRecord>,
+    intake_draft_dir: Option<PathBuf>,
+    intake_draft: Option<ProjectIntake>,
+    intake_draft_revision_diverged: bool,
 }
 
 impl AppController {
@@ -1035,6 +1094,10 @@ impl AppController {
         let initial_floor_id = doc.building.floors.first().map(|f| f.id);
         let (sessions, session_order, active_session_id) =
             build_session_pool_from_doc(&doc, &credential_store, DEFAULT_MAX_RETRIES);
+        let intake_draft_dir = ai_settings_path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf);
         let engine = PatchEngine::new(doc);
         let mut controller = Self {
             engine,
@@ -1058,6 +1121,9 @@ impl AppController {
             active_floor_id: initial_floor_id,
             selection: SelectionTarget::None,
             recent_ai_runs: VecDeque::new(),
+            intake_draft_dir,
+            intake_draft: None,
+            intake_draft_revision_diverged: false,
         };
         controller.recompute_derived();
         controller
@@ -1068,6 +1134,103 @@ impl AppController {
             .get(&self.active_session_id)
             .or_else(|| self.sessions.values().next())
             .expect("at least one AI session must exist")
+    }
+
+    fn invalidate_pending_proposals_if_stale(&mut self) {
+        let current_rev = self.engine.document().revision;
+        for sess in self.sessions.values_mut() {
+            let stale_run_id = match sess.ai.state() {
+                AiWorkflowState::WaitingForApproval(p) if p.base_revision != current_rev => {
+                    Some(p.run_id.clone())
+                }
+                _ => None,
+            };
+            if let Some(rid) = stale_run_id {
+                let _ = sess.ai.reject_proposal(&rid);
+            }
+        }
+    }
+
+    /// 提案 `p.batch` を複製 `PatchEngine` に適用した**提案後の仮ドキュメント**を構築する。
+    fn simulate_proposal_doc(&self, p: &PendingProposal) -> Option<ProjectDocument> {
+        let mut probe = PatchEngine::new(self.engine.document().clone());
+        let mut batch = p.batch.clone();
+        batch.source = ChangeSource::Human;
+        probe.apply(&batch).ok()?;
+        Some(probe.document().clone())
+    }
+
+    /// 現在の検証設定を参照する（IPC サーバー同期用）。
+    pub fn validation_config(&self) -> &ValidationConfig {
+        self.engine.validation_config()
+    }
+
+    /// いずれかのセッションに承認待ち提案が存在するかを返す。
+    pub fn has_pending_proposal(&self) -> bool {
+        self.sessions
+            .values()
+            .any(|s| matches!(s.ai.state(), AiWorkflowState::WaitingForApproval(_)))
+    }
+
+    /// 現在開いている保存ファイルのパス（未保存の新規プロジェクトは `None`）。
+    pub fn current_file_path(&self) -> Option<&str> {
+        self.current_file_path.as_deref()
+    }
+
+    /// 外部 IPC / `.pending-proposal.json` からの提案を再検証し、`WAITING_FOR_APPROVAL` へ登録する。
+    pub fn ingest_external_proposal(
+        &mut self,
+        payload: ExternalProposalPayload,
+    ) -> (IpcValidationOutcome, Vec<DomainEvent>) {
+        let has_pending = self.has_pending_proposal();
+        let outcome = revalidate_external_proposal(
+            self.engine.document(),
+            self.engine.validation_config(),
+            has_pending,
+            &payload,
+        );
+        if outcome.status_code != 200 {
+            return (outcome, Vec::new());
+        }
+        let mut batch = payload.batch;
+        batch.source = ChangeSource::AiProposal;
+        let report = {
+            let mut probe = PatchEngine::new(self.engine.document().clone());
+            probe.set_validation_config(self.engine.validation_config().clone());
+            match probe.apply_with_profile(&batch, ValidationProfile::BlueprintFull) {
+                Ok(res) => res.report,
+                Err(_) => {
+                    validate_document(self.engine.document(), self.engine.validation_config())
+                }
+            }
+        };
+        let run_id = format!("ext-mcp-{}", uuid::Uuid::new_v4());
+        let pending = PendingProposal {
+            run_id,
+            base_revision: payload.base_revision,
+            batch,
+            rationale: payload.rationale,
+            report,
+            designer_profile_id: Some("external-mcp".to_string()),
+            baseline_score_total: None,
+            source_blueprint: None,
+            source_budget: None,
+            source_zoning: None,
+            preview_only: payload.preview_only,
+            requirements_version: payload.requirements_version,
+        };
+        let active_sid = self.active_session_id.clone();
+        if let Some(sess) = self.sessions.get_mut(&active_sid) {
+            sess.ai.set_external_pending_proposal(pending);
+        }
+        let events = vec![
+            DomainEvent::AiStateChanged {
+                session_id: Some(active_sid),
+                state_name: "waiting_for_approval".to_string(),
+            },
+            DomainEvent::AiSessionsUpdated,
+        ];
+        (outcome, events)
     }
 
     fn find_session_id_by_run_id(&self, run_id: &str) -> Option<String> {
@@ -1483,6 +1646,7 @@ impl AppController {
             }
             UiCommand::Undo => {
                 self.engine.undo()?;
+                self.invalidate_pending_proposals_if_stale();
                 self.normalize_active_floor_and_selection();
                 self.recompute_derived();
                 events.push(DomainEvent::DocumentUpdated {
@@ -1492,6 +1656,7 @@ impl AppController {
             }
             UiCommand::Redo => {
                 self.engine.redo()?;
+                self.invalidate_pending_proposals_if_stale();
                 self.normalize_active_floor_and_selection();
                 self.recompute_derived();
                 events.push(DomainEvent::DocumentUpdated {
@@ -1637,6 +1802,115 @@ impl AppController {
             UiCommand::TriggerHeavyCalculation { kind } => {
                 // Milestone 3 向け非同期ジョブ予約枠
                 events.push(DomainEvent::HeavyCalculationQueued { kind });
+            }
+            UiCommand::SaveIntakeDraft { draft } => {
+                draft
+                    .validate_invariants()
+                    .map_err(|e| AppError::Engine(EngineError::Invariant(e)))?;
+                if let Some(dir) = self.intake_draft_dir.as_deref() {
+                    let doc = self.engine.document();
+                    save_intake_draft(dir, doc.id, doc.revision, &now_timestamp_string(), &draft)?;
+                }
+                self.intake_draft = Some(draft);
+                self.intake_draft_revision_diverged = false;
+            }
+            UiCommand::ResumeIntakeDraft => {
+                if let Some(dir) = self.intake_draft_dir.as_deref() {
+                    let doc = self.engine.document();
+                    if let Some(status) = load_intake_draft(dir, doc.id, doc.revision)? {
+                        self.intake_draft = Some(status.file.draft);
+                        self.intake_draft_revision_diverged = status.revision_diverged;
+                    }
+                }
+            }
+            UiCommand::DiscardIntakeDraft => {
+                if let Some(dir) = self.intake_draft_dir.as_deref() {
+                    let doc = self.engine.document();
+                    delete_intake_draft(dir, doc.id)?;
+                }
+                self.intake_draft = None;
+                self.intake_draft_revision_diverged = false;
+            }
+            UiCommand::ApproveIntakeRequirements {
+                expected_base_revision,
+                intake,
+                site,
+                design_brief,
+                circulation_preferences,
+            } => {
+                let current_rev = self.engine.document().revision;
+                if current_rev != expected_base_revision {
+                    return Err(AppError::Ai(AiWorkflowError::RevisionConflict {
+                        base_revision: expected_base_revision,
+                        current_revision: current_rev,
+                    }));
+                }
+                intake
+                    .validate_invariants()
+                    .map_err(|e| AppError::Engine(EngineError::Invariant(e)))?;
+                let conflicts =
+                    hap_ai::detect_requirement_conflicts(self.engine.document(), &intake);
+                if !conflicts.is_empty() {
+                    return Err(AppError::ReviewPrecondition(format!(
+                        "条件矛盾が解消されていません: {}",
+                        conflicts.join(" / ")
+                    )));
+                }
+                let mut ops = Vec::new();
+                if let Some(s) = site {
+                    ops.push(PatchOp::UpdateSite { site: s });
+                }
+                if let Some(b) = design_brief {
+                    ops.push(PatchOp::UpdateDesignBrief { brief: Some(b) });
+                }
+                if let Some(p) = circulation_preferences {
+                    ops.push(PatchOp::UpdateCirculationPreferences { preferences: p });
+                }
+                ops.push(PatchOp::UpdateIntake {
+                    intake: Some(*intake),
+                });
+                let batch = PatchBatch {
+                    idempotency_key: format!("approve-intake-{}", uuid::Uuid::new_v4()),
+                    source: ChangeSource::Human,
+                    description: "家づくりの条件を一括承認".to_string(),
+                    operations: ops,
+                };
+                let res = self.engine.apply(&batch)?;
+                if let Some(dir) = self.intake_draft_dir.as_deref() {
+                    let _ = delete_intake_draft(dir, self.engine.document().id);
+                }
+                self.intake_draft = None;
+                self.intake_draft_revision_diverged = false;
+                self.invalidate_pending_proposals_if_stale();
+                self.last_report = res.report;
+                self.last_estimate = estimate_project(self.engine.document()).ok();
+                self.recompute_quality_score();
+                events.push(DomainEvent::DocumentUpdated {
+                    revision: res.revision,
+                });
+                events.push(DomainEvent::AiSessionsUpdated);
+                self.sync_live_scene_if_configured(&mut events)?;
+            }
+            UiCommand::ImportPendingProposalFile { path } => {
+                let has_pending = self
+                    .sessions
+                    .values()
+                    .any(|s| matches!(s.ai.state(), AiWorkflowState::WaitingForApproval(_)));
+                let (payload, outcome) = load_and_validate_pending_proposal_file(
+                    &path,
+                    self.engine.document(),
+                    self.engine.validation_config(),
+                    has_pending,
+                )
+                .map_err(AppError::ReviewPrecondition)?;
+                if outcome.status_code != 200 {
+                    return Err(AppError::ReviewPrecondition(format!(
+                        "外部提案を拒否しました (HTTP {}): {} {:?}",
+                        outcome.status_code, outcome.reason, outcome.violation_ids
+                    )));
+                }
+                let (_, mut evs) = self.ingest_external_proposal(payload);
+                events.append(&mut evs);
             }
             UiCommand::SubmitAiPrompt { .. } => {
                 return Err(AppError::RequiresAsyncDispatch(
@@ -1841,6 +2115,10 @@ impl AppController {
         } else {
             None
         };
+        input.max_tool_steps = self
+            .ai_settings
+            .max_tool_steps
+            .clamp(MIN_MAX_TOOL_STEPS, MAX_MAX_TOOL_STEPS);
         input.reviewer = auto_reviewer;
         input.web_research = web_research_cfg;
         input.designer_profile_id = sess
@@ -2522,15 +2800,27 @@ impl AppController {
 
         let active = self.active_session();
         let pending_ai_diff = match active.ai.state() {
-            AiWorkflowState::WaitingForApproval(p) => Some(PendingAiDiffViewModel {
-                run_id: p.run_id.clone(),
-                base_revision: p.base_revision,
-                idempotency_key: p.batch.idempotency_key.clone(),
-                rationale: p.rationale.clone(),
-                operations: p.batch.operations.clone(),
-                designer_profile_id: p.designer_profile_id.clone(),
-                summary: self.build_diff_summary(p),
-            }),
+            AiWorkflowState::WaitingForApproval(p) => {
+                // #2: 提案適用前の現在 doc ではなく、p.batch を dry_run 適用した staged_doc を評価
+                let eval_rep = if doc.intake.is_some() {
+                    let staged = self.simulate_proposal_doc(p);
+                    staged.as_ref().map(evaluate_floorplan_against_intake)
+                } else {
+                    None
+                };
+                Some(PendingAiDiffViewModel {
+                    run_id: p.run_id.clone(),
+                    base_revision: p.base_revision,
+                    idempotency_key: p.batch.idempotency_key.clone(),
+                    rationale: p.rationale.clone(),
+                    operations: p.batch.operations.clone(),
+                    designer_profile_id: p.designer_profile_id.clone(),
+                    summary: self.build_diff_summary(p),
+                    preview_only: p.preview_only,
+                    requirements_version: p.requirements_version,
+                    evaluation_report: eval_rep,
+                })
+            }
             _ => None,
         };
 
@@ -2540,15 +2830,26 @@ impl AppController {
             .filter_map(|sid| self.sessions.get(sid))
             .map(|sess| {
                 let s_pending = match sess.ai.state() {
-                    AiWorkflowState::WaitingForApproval(p) => Some(PendingAiDiffViewModel {
-                        run_id: p.run_id.clone(),
-                        base_revision: p.base_revision,
-                        idempotency_key: p.batch.idempotency_key.clone(),
-                        rationale: p.rationale.clone(),
-                        operations: p.batch.operations.clone(),
-                        designer_profile_id: p.designer_profile_id.clone(),
-                        summary: self.build_diff_summary(p),
-                    }),
+                    AiWorkflowState::WaitingForApproval(p) => {
+                        let eval_rep = if doc.intake.is_some() {
+                            let staged = self.simulate_proposal_doc(p);
+                            staged.as_ref().map(evaluate_floorplan_against_intake)
+                        } else {
+                            None
+                        };
+                        Some(PendingAiDiffViewModel {
+                            run_id: p.run_id.clone(),
+                            base_revision: p.base_revision,
+                            idempotency_key: p.batch.idempotency_key.clone(),
+                            rationale: p.rationale.clone(),
+                            operations: p.batch.operations.clone(),
+                            designer_profile_id: p.designer_profile_id.clone(),
+                            summary: self.build_diff_summary(p),
+                            preview_only: p.preview_only,
+                            requirements_version: p.requirements_version,
+                            evaluation_report: eval_rep,
+                        })
+                    }
                     _ => None,
                 };
                 AiSessionSummaryDto {
@@ -2624,6 +2925,18 @@ impl AppController {
             vault_status: self.vault_status(),
             design_brief: doc.design_brief.clone(),
             quality_score: self.last_quality_score.clone(),
+            intake: doc.intake.clone(),
+            intake_draft: self.intake_draft.clone(),
+            intake_draft_revision_diverged: self.intake_draft_revision_diverged,
+            outbound_ai_preview: Some(build_outbound_ai_context_preview(doc, false)),
+            evaluation_report: doc
+                .intake
+                .as_ref()
+                .map(|_| evaluate_floorplan_against_intake(doc)),
+            handover_memo_markdown: doc.intake.as_ref().map(|_| {
+                let ev = evaluate_floorplan_against_intake(doc);
+                build_handover_memo_markdown(doc, &ev, "現在承認中の図面", &[])
+            }),
         }
     }
 
@@ -3435,4 +3748,129 @@ fn resolve_opening_endpoints(floor: &Floor, opening: &Opening) -> (Point2, Point
         wall.start.y.0 + (uy * off1).round() as i64,
     );
     (p0, p1)
+}
+
+#[cfg(test)]
+mod phase1_6b_tests {
+    use super::*;
+    use hap_model::fixtures::sample_two_story_house;
+
+    #[test]
+    fn approve_intake_requirements_updates_site_and_version_atomically_with_undo_redo() {
+        let doc = sample_two_story_house();
+        let initial_rev = doc.revision;
+        let mut ctrl = AppController::with_default_store(doc.clone(), None);
+
+        let mut provisional_site = doc.site.clone();
+        provisional_site.north_azimuth_deg = 15.0;
+
+        let intake = ProjectIntake {
+            requirements_version: 0,
+            site_mode: IntakeSiteMode::Provisional,
+            answers: vec![IntakeAnswer {
+                answer_id: "ans-b6-1".to_string(),
+                question_id: "B6".to_string(),
+                instance_id: None,
+                status: IntakeAnswerStatus::Answered,
+                priority: Some(RequirementPriority::Must),
+                polarity: Some(RequirementPolarity::Affirm),
+                value: IntakeValue::Text {
+                    value: "1FにLDK".to_string(),
+                },
+                free_text: None,
+                source: IntakeSource::Client,
+                confirmed: true,
+            }],
+            assumptions: vec!["仮敷地・北振れ15度".to_string()],
+            ..Default::default()
+        };
+
+        // 版不一致は拒否
+        let conflict = ctrl.dispatch_sync(UiCommand::ApproveIntakeRequirements {
+            expected_base_revision: initial_rev + 99,
+            intake: Box::new(intake.clone()),
+            site: Some(provisional_site.clone()),
+            design_brief: None,
+            circulation_preferences: None,
+        });
+        assert!(matches!(
+            conflict,
+            Err(AppError::Ai(AiWorkflowError::RevisionConflict { .. }))
+        ));
+
+        // 正常承認: 単一 PatchBatch で revision が1回進み requirements_version == revision
+        ctrl.dispatch_sync(UiCommand::ApproveIntakeRequirements {
+            expected_base_revision: initial_rev,
+            intake: Box::new(intake),
+            site: Some(provisional_site),
+            design_brief: None,
+            circulation_preferences: None,
+        })
+        .unwrap();
+
+        let after_rev = ctrl.engine.document().revision;
+        assert_eq!(after_rev, initial_rev + 1);
+        let saved_intake = ctrl.engine.document().intake.as_ref().unwrap();
+        assert_eq!(saved_intake.requirements_version, after_rev);
+        assert_eq!(saved_intake.site_mode, IntakeSiteMode::Provisional);
+        assert!((ctrl.engine.document().site.north_azimuth_deg - 15.0).abs() < 1e-6);
+
+        // Undo で site と intake が一括で戻る
+        ctrl.dispatch_sync(UiCommand::Undo).unwrap();
+        assert!(ctrl.engine.document().intake.is_none());
+        assert!((ctrl.engine.document().site.north_azimuth_deg - 0.0).abs() < 1e-6);
+
+        // Redo で一括再適用
+        ctrl.dispatch_sync(UiCommand::Redo).unwrap();
+        assert_eq!(
+            ctrl.engine
+                .document()
+                .intake
+                .as_ref()
+                .unwrap()
+                .requirements_version,
+            after_rev
+        );
+        assert!((ctrl.engine.document().site.north_azimuth_deg - 15.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn approve_intake_requirements_rejects_conflict_and_locked_room_avoid() {
+        let mut doc = sample_two_story_house();
+        let locked_room_id = doc.building.floors[0].rooms[0].id;
+        doc.locks
+            .set_locked(&LockTarget::Room(locked_room_id), true);
+        let rev = doc.revision;
+        let mut ctrl = AppController::with_default_store(doc, None);
+
+        let intake = ProjectIntake {
+            requirements: vec![RequirementItem {
+                id: "REQ-LOCK-CONFLICT".to_string(),
+                source_answer_ids: vec![],
+                category: EvaluationCategory::Concept,
+                purpose: "ロック済み居室を避ける".to_string(),
+                means: None,
+                target_room_ids: vec![locked_room_id.to_string()],
+                phase_scope: RequirementTimeScope::Current,
+                priority: RequirementPriority::Must,
+                polarity: RequirementPolarity::Avoid,
+                predicate: RequirementPredicate::SubjectiveOrUnverifiable {
+                    description: "avoid".to_string(),
+                },
+                confirmed_by: None,
+                rationale: String::new(),
+                not_applicable: false,
+            }],
+            ..Default::default()
+        };
+
+        let res = ctrl.dispatch_sync(UiCommand::ApproveIntakeRequirements {
+            expected_base_revision: rev,
+            intake: Box::new(intake),
+            site: None,
+            design_brief: None,
+            circulation_preferences: None,
+        });
+        assert!(matches!(res, Err(AppError::ReviewPrecondition(_))));
+    }
 }

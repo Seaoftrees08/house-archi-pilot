@@ -1325,6 +1325,50 @@ export function AiSettingsModal({
             </section>
 
             <section className="modal-section">
+              <h2>ツール実行・外部 MCP 連携（008）</h2>
+              <div className="modal-form">
+                <label>
+                  最大生成・編集ステップ数（3〜20、既定 10）
+                  <input
+                    type="number"
+                    min={3}
+                    max={20}
+                    value={aiSettings.max_tool_steps ?? 10}
+                    onChange={(e) => {
+                      const next = Math.min(
+                        20,
+                        Math.max(3, Math.round(Number(e.target.value) || 10)),
+                      );
+                      void onUpdateSettings({
+                        ...aiSettings,
+                        max_tool_steps: next,
+                      });
+                    }}
+                  />
+                </label>
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(aiSettings.external_mcp_enabled)}
+                    onChange={(e) => {
+                      void onUpdateSettings({
+                        ...aiSettings,
+                        external_mcp_enabled: e.target.checked,
+                      });
+                    }}
+                  />
+                  外部 MCP 連携を受け入れる（ローカル限定・既定 OFF）
+                </label>
+                {aiSettings.external_mcp_enabled && (
+                  <div className="mcp-connect-hint">
+                    <small>接続コマンド例:</small>
+                    <pre>{`hap-mcp --attach-gui\nhap-mcp --project "<path.hap-savefile>"`}</pre>
+                  </div>
+                )}
+              </div>
+            </section>
+
+            <section className="modal-section">
               <h2>詳細設定・暗号化ストア管理</h2>
               <div className="modal-form">
                 <label>

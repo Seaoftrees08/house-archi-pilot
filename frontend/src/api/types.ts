@@ -373,6 +373,10 @@ export type PatchOp =
   | {
       op: "update_circulation_preferences";
       preferences: CirculationPreferences;
+    }
+  | {
+      op: "update_intake";
+      intake: ProjectIntake | null;
     };
 
 export interface PatchBatch {
@@ -447,6 +451,8 @@ export interface AiSettings {
   reviewer_profile_id?: string | null;
   reviewer_max_rounds?: number;
   web_search?: WebSearchSettings;
+  max_tool_steps?: number;
+  external_mcp_enabled?: boolean;
 }
 
 export type UiCommand =
@@ -468,7 +474,22 @@ export type UiCommand =
       expected_base_revision: number;
     }
   | { command: "reject_ai_proposal"; run_id: string; reason?: string | null }
-  | { command: "trigger_heavy_calculation"; kind: CalculationKind };
+  | { command: "trigger_heavy_calculation"; kind: CalculationKind }
+  | { command: "save_intake_draft"; draft: ProjectIntake }
+  | { command: "resume_intake_draft" }
+  | { command: "discard_intake_draft" }
+  | {
+      command: "approve_intake_requirements";
+      expected_base_revision: number;
+      intake: ProjectIntake;
+      site?: Site | null;
+      design_brief?: DesignBrief | null;
+      circulation_preferences?: CirculationPreferences | null;
+    }
+  | {
+      command: "import_pending_proposal_file";
+      path: string;
+    };
 
 export interface RoomViewDto {
   id: string;
@@ -847,6 +868,52 @@ export interface PendingAiDiffViewModel {
   operations: PatchOp[];
   designer_profile_id?: string | null;
   summary?: DiffSummaryDto | null;
+  preview_only?: boolean;
+  requirements_version?: number;
+  evaluation_report?: FloorplanEvaluationReport | null;
+}
+
+export type RequirementEvaluationStatus =
+  | "satisfied"
+  | "unsatisfied"
+  | "undetermined"
+  | "not_applicable";
+
+export interface RequirementEvaluationItem {
+  requirement_id: string;
+  category: string;
+  priority: RequirementPriority;
+  polarity: RequirementPolarity;
+  status: RequirementEvaluationStatus;
+  requirements_version: number;
+  document_revision: number;
+  target_ids: string[];
+  expected: string;
+  observed: string;
+  method: string;
+  confirmation_owner: "client" | "builder" | "architect";
+}
+
+export interface EvaluationCategoryRow {
+  category: string;
+  label_ja: string;
+  items: RequirementEvaluationItem[];
+  satisfied_count: number;
+  unsatisfied_count: number;
+  undetermined_count: number;
+  not_applicable_count: number;
+}
+
+export interface FloorplanEvaluationReport {
+  requirements_version: number;
+  document_revision: number;
+  must_total: number;
+  must_satisfied: number;
+  must_unsatisfied: number;
+  must_undetermined: number;
+  must_not_applicable: number;
+  categories: EvaluationCategoryRow[];
+  summary_line: string;
 }
 
 export interface TokenUsage {
@@ -963,6 +1030,108 @@ export interface ViewModel {
   vault_status: VaultStatusMode;
   design_brief?: DesignBrief | null;
   quality_score?: PlanQualityScore | null;
+  intake?: ProjectIntake | null;
+  intake_draft?: ProjectIntake | null;
+  intake_draft_revision_diverged?: boolean;
+  outbound_ai_preview?: OutboundAiContextPreview | null;
+  evaluation_report?: FloorplanEvaluationReport | null;
+  handover_memo_markdown?: string | null;
+}
+
+export type IntakeSiteMode = "real" | "provisional";
+export type IntakeAnswerStatus =
+  | "unanswered"
+  | "undecided"
+  | "request_proposal"
+  | "not_applicable"
+  | "answered";
+export type RequirementPriority = "must" | "prefer";
+export type RequirementPolarity = "affirm" | "avoid";
+export type IntakeSource = "client" | "existing_drawing" | "ai_assumption";
+export type AreaUnit = "mm2" | "m2" | "jo" | "tsubo";
+
+export interface AreaValue {
+  original_value: number;
+  original_unit: AreaUnit;
+  conversion_basis: string;
+  area_mm2: number;
+}
+
+export interface RoomRequestValue {
+  target_room_id: string;
+  room_kind: RoomKind;
+  name: string;
+  floor_index?: number | null;
+  min_area?: AreaValue | null;
+  preferred_area?: AreaValue | null;
+  sharable?: boolean;
+  furniture_dims_mm?: Array<{
+    name: string;
+    width_mm: number;
+    depth_mm: number;
+    height_mm?: number | null;
+  }>;
+}
+
+export type IntakeValue =
+  | { kind: "none" }
+  | { kind: "text"; value: string }
+  | { kind: "length_mm"; value_mm: number }
+  | { kind: "count"; value: number }
+  | { kind: "bool"; value: boolean }
+  | { kind: "area"; value: AreaValue }
+  | { kind: "room_request"; value: RoomRequestValue }
+  | { kind: "string_list"; values: string[] };
+
+export interface IntakeAnswer {
+  answer_id: string;
+  question_id: string;
+  instance_id?: string | null;
+  status: IntakeAnswerStatus;
+  priority?: RequirementPriority | null;
+  polarity?: RequirementPolarity | null;
+  value: IntakeValue;
+  free_text?: string | null;
+  source: IntakeSource;
+  confirmed: boolean;
+}
+
+export interface ProjectIntake {
+  requirements_version: number;
+  site_mode: IntakeSiteMode;
+  answers: IntakeAnswer[];
+  requirements: Array<{
+    id: string;
+    source_answer_ids?: string[];
+    category: string;
+    purpose: string;
+    means?: string | null;
+    target_room_ids?: string[];
+    phase_scope?: "current" | "future" | "both";
+    priority: RequirementPriority;
+    polarity: RequirementPolarity;
+    predicate: Record<string, unknown>;
+    confirmed_by?: string | null;
+    rationale: string;
+    not_applicable?: boolean;
+  }>;
+  assumptions: string[];
+  open_items: Array<{
+    id: string;
+    owner: "client" | "builder" | "architect";
+    topic: string;
+    detail: string;
+    source_requirement_ids?: string[];
+  }>;
+  needs_reconfirm_ids?: string[];
+}
+
+export interface OutboundAiContextPreview {
+  requirements_version: number;
+  site_mode: IntakeSiteMode;
+  included_requirement_ids: string[];
+  included_cost_summary: boolean;
+  excluded_fields: string[];
 }
 
 export type DomainEvent =

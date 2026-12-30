@@ -959,19 +959,27 @@ fn eval_l1_abnormal_8_fixtures() {
         Err(BlueprintCompileError::ValidationFailed { rule_ids, .. }) if rule_ids.contains(&"PLAN-001".to_string())
     ));
 
-    // A2: 2F 廊下 32% (PLAN-002)
+    // A2: 2F 廊下 36.8% (> 32% 硬上限, PLAN-002 Error)
     let mut a2_f2 = base_2f_floor();
     a2_f2.rooms = vec![
         room(
             "H2",
             "巨大廊下",
             RoomKind::Hallway,
-            vec![GridRect {
-                x: 0,
-                y: 0,
-                w: 6,
-                h: 4,
-            }],
+            vec![
+                GridRect {
+                    x: 0,
+                    y: 0,
+                    w: 6,
+                    h: 4,
+                },
+                GridRect {
+                    x: 4,
+                    y: 4,
+                    w: 2,
+                    h: 2,
+                },
+            ],
         ),
         room(
             "B1",
@@ -1006,23 +1014,11 @@ fn eval_l1_abnormal_8_fixtures() {
                 h: 2,
             }],
         ),
-        room(
-            "ST2",
-            "納戸",
-            RoomKind::Storage,
-            vec![GridRect {
-                x: 4,
-                y: 4,
-                w: 2,
-                h: 2,
-            }],
-        ),
     ];
     a2_f2.doors = vec![
         door("H2", "B1", DoorPreference::Hinged),
         door("H2", "B2", DoorPreference::Hinged),
-        door("H2", "ST2", DoorPreference::Hinged),
-        door("ST2", "CL", DoorPreference::Hinged),
+        door("H2", "CL", DoorPreference::Hinged),
     ];
     let a2 = CompileFloorplanBlueprintArgs {
         scope: BlueprintScope::FullBuilding,

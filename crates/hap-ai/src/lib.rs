@@ -2,10 +2,15 @@ pub mod blueprint;
 pub mod blueprint_compiler;
 pub mod budget;
 pub mod credentials;
+pub mod draft_engine;
+pub mod eval_fixtures;
 pub mod floorplan_preview;
+pub mod intake_context;
+pub mod preflight;
 pub mod providers;
 pub mod reviewer;
 pub mod settings;
+pub mod telemetry;
 pub mod vault;
 pub mod web_research;
 pub mod zoning;
@@ -44,10 +49,27 @@ pub use budget::{
 pub use credentials::{
     CredentialError, ManagedCredentialStore, OsKeyringCredentialStore, VaultStatusMode,
 };
+pub use draft_engine::{
+    DraftMode, DraftTerminalOutcome, DraftToolEngine, DraftToolResult, DraftWorkspace,
+    FailureCategory, SavedDraftCandidate, check_machine_must_requirements, draft_tool_definitions,
+    draft_tool_names,
+};
+pub use eval_fixtures::{EvalCaseFixture, default_eval_fixtures};
 pub use floorplan_preview::{
     FloorLegendEntry, FloorplanPreviewBundle, MAX_PREVIEW_FLOORS, PREVIEW_IMAGE_HEIGHT,
     PREVIEW_IMAGE_WIDTH, RenderedFloorPreview, assign_floor_room_codes,
     build_floorplan_legend_text, decode_rgb_png, render_floorplan_preview_bundle,
+};
+pub use intake_context::{
+    OutboundAiContextPreview, SanitizedCostSummary, SanitizedIntakeContext,
+    build_outbound_ai_context_preview, build_sanitized_intake_context,
+    format_sanitized_intake_prompt_block,
+};
+pub use preflight::{
+    AreaAdjustmentOption, FloorAreaCheckResult, FloorEnvelopeInput, PreflightAreaCheckInput,
+    PreflightAreaCheckReport, PreflightGateReport, PreflightGateStatus, PreflightRoomRequirement,
+    detect_requirement_conflicts, evaluate_preflight_gate, partition_budget_rooms_from_intake,
+    preflight_area_check,
 };
 pub use providers::{
     AgyCliProvider, AnthropicProvider, CliSubprocessProvider, GeminiProvider,
@@ -62,11 +84,16 @@ pub use reviewer::{
     execute_detached_review_with_activities, reviewer_system_instruction,
 };
 pub use settings::{
-    AiSettings, AiSettingsError, DEFAULT_BRAVE_KEY_ID, DEFAULT_PROVIDER_TIMEOUT_SECS,
-    DEFAULT_REVIEWER_MAX_ROUNDS, DEFAULT_TAVILY_KEY_ID, DEFAULT_WEB_SEARCH_MAX_CALLS_PER_TURN,
-    MAX_REVIEWER_MAX_ROUNDS, MAX_WEB_SEARCH_CALLS_PER_TURN, MIN_REVIEWER_MAX_ROUNDS,
+    AiSettings, AiSettingsError, DEFAULT_BRAVE_KEY_ID, DEFAULT_MAX_TOOL_STEPS,
+    DEFAULT_PROVIDER_TIMEOUT_SECS, DEFAULT_REVIEWER_MAX_ROUNDS, DEFAULT_TAVILY_KEY_ID,
+    DEFAULT_WEB_SEARCH_MAX_CALLS_PER_TURN, MAX_MAX_TOOL_STEPS, MAX_REVIEWER_MAX_ROUNDS,
+    MAX_WEB_SEARCH_CALLS_PER_TURN, MIN_MAX_TOOL_STEPS, MIN_REVIEWER_MAX_ROUNDS,
     MIN_WEB_SEARCH_CALLS_PER_TURN, ProviderKind, ProviderProfile, WebSearchProviderKind,
     WebSearchSettings, load_ai_settings, save_ai_settings, validate_cli_command,
+};
+pub use telemetry::{
+    AttemptStage, EvaluationMetricsSummary, GenerationMode, GenerationRunTelemetry,
+    RunTerminationReason, aggregate_metrics,
 };
 pub use vault::{
     EncryptedVaultCredentialStore, InMemoryVaultBackend, LegacyCredentialMigrator,
@@ -393,6 +420,8 @@ pub enum AiToolMode {
     ReviewerReadOnly,
     /// Slice D ネイティブ Web 検索フォールバック専用（カスタム関数ツールなし）。
     WebSearchOnly,
+    /// 008 DraftToolEngine 15 ツール自律ループ専用。
+    DraftToolLoop,
 }
 
 /// 汎用ツール呼び出しレコード。
@@ -491,6 +520,14 @@ pub trait LlmProvider: Send + Sync {
     }
     fn supports_image_attachments(&self) -> bool {
         false
+    }
+    async fn execute_with_ephemeral_mcp(
+        &self,
+        _input: &DetachedAiInput,
+        _cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
+        _activity_tx: Option<tokio::sync::mpsc::UnboundedSender<AiActivityEvent>>,
+    ) -> Option<Result<DetachedAiOutcome, AiProviderError>> {
+        None
     }
     async fn generate(&self, request: LlmRequest) -> Result<LlmResponse, AiProviderError>;
 }
@@ -598,6 +635,12 @@ pub struct PendingProposal {
     /// Stage 2 ゾーニング結果（手動レビューでの再コンパイル用）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_zoning: Option<ZoningPlan>,
+    /// 閲覧専用救済案（必須条件未達のため適用・承認不可）。
+    #[serde(default)]
+    pub preview_only: bool,
+    /// 提案作成時の承認済み条件版（`ProjectIntake.requirements_version`）。
+    #[serde(default)]
+    pub requirements_version: u64,
 }
 
 /// アプリ内 AI ワークフロー状態機械。
@@ -661,6 +704,15 @@ pub enum AiWorkflowError {
 
     #[error("proposal idempotency_key '{0}' was already applied")]
     AlreadyApplied(String),
+
+    #[error("preview-only proposal cannot be applied (unsatisfied must requirements)")]
+    PreviewOnlyCannotBeApplied,
+
+    #[error("requirements_version conflict: proposal={expected}, current={actual}")]
+    RequirementsVersionConflict { expected: u64, actual: u64 },
+
+    #[error("proposal violates must requirements: {0:?}")]
+    MustRequirementsUnsatisfied(Vec<String>),
 
     #[error("max_retries ({0}) exceeds allowed hard cap ({DEFAULT_MAX_RETRIES})")]
     InvalidRetryCap(u8),
@@ -786,6 +838,7 @@ impl AiOrchestrator {
             context_str,
             secrets,
             max_retries: self.max_retries,
+            max_tool_steps: DEFAULT_MAX_TOOL_STEPS,
             conversation_history: trimmed_history,
             thinking_effort,
             reviewer: None,
@@ -874,6 +927,11 @@ impl AiOrchestrator {
         }
     }
 
+    /// 外部 IPC / `.pending-proposal.json` からの再検証済み提案を承認待ちキューへ登録する。
+    pub fn set_external_pending_proposal(&mut self, proposal: PendingProposal) {
+        self.state = AiWorkflowState::WaitingForApproval(proposal);
+    }
+
     /// ロック外で実行された AI 結果を検証し、状態機械と直近トレースを更新する。
     pub fn finish_detached_run(
         &mut self,
@@ -951,6 +1009,34 @@ impl AiOrchestrator {
             });
         }
 
+        // 009 01 §5.1 / §5.2: 閲覧専用案・条件版不一致・必須条件違反は Rust Core 側で適用を強制拒否
+        if pending.preview_only {
+            return Err(AiWorkflowError::PreviewOnlyCannotBeApplied);
+        }
+        let current_req_ver = engine
+            .document()
+            .intake
+            .as_ref()
+            .map_or(0, |i| i.requirements_version);
+        if pending.requirements_version != current_req_ver {
+            return Err(AiWorkflowError::RequirementsVersionConflict {
+                expected: pending.requirements_version,
+                actual: current_req_ver,
+            });
+        }
+        if engine.document().intake.is_some() {
+            let mut probe = engine.clone();
+            if probe.validation_config().profile == ValidationProfile::HumanDraft {
+                probe.apply_with_profile(&pending.batch, ValidationProfile::IncrementalPatch)?;
+            } else {
+                probe.apply(&pending.batch)?;
+            }
+            let unsat = check_machine_must_requirements(probe.document(), engine.document());
+            if !unsat.is_empty() {
+                return Err(AiWorkflowError::MustRequirementsUnsatisfied(unsat));
+            }
+        }
+
         let res = if engine.validation_config().profile == ValidationProfile::HumanDraft {
             engine.apply_with_profile(&pending.batch, ValidationProfile::IncrementalPatch)?
         } else {
@@ -1007,6 +1093,8 @@ pub struct DetachedAiInput {
     pub context_str: String,
     pub secrets: Vec<String>,
     pub max_retries: u8,
+    /// 008 DraftToolEngine の編集系ツール最大ステップ数（3..=20）。
+    pub max_tool_steps: u8,
     pub conversation_history: Vec<ChatTurn>,
     pub thinking_effort: ThinkingEffort,
     /// 自動壁打ちレビュー設定（`reviewer_enabled = true` かつ有効プロファイル設定時に同梱）。
@@ -1089,6 +1177,10 @@ impl ActivityRecorder {
     pub(crate) fn next_id(&mut self, prefix: &str) -> String {
         self.seq += 1;
         format!("{prefix}-{}", self.seq)
+    }
+
+    pub(crate) fn tx_clone(&self) -> Option<tokio::sync::mpsc::UnboundedSender<AiActivityEvent>> {
+        self.tx.clone()
     }
 
     pub(crate) fn emit(&mut self, mut item: AiActivityItem) {
@@ -1678,6 +1770,15 @@ pub(crate) fn build_sanitized_context(
             serde_json::to_value(trimmed_brief).unwrap_or(serde_json::Value::Null),
         );
     }
+    if doc.intake.is_some()
+        && let Some(obj) = context_json.as_object_mut()
+    {
+        let sanitized_intake = build_sanitized_intake_context(doc, false);
+        obj.insert(
+            "sanitized_intake".to_string(),
+            serde_json::to_value(sanitized_intake).unwrap_or(serde_json::Value::Null),
+        );
+    }
     let context_str = sanitize_secrets(
         &serde_json::to_string(&context_json).unwrap_or_default(),
         secrets,
@@ -1756,6 +1857,88 @@ async fn execute_ai_attempts(
 
     let patch_profile = effective_patch_profile(&input.engine_snapshot);
 
+    // 009 01 §4: 生成開始前の Preflight Gate 評価（条件矛盾・ロック衝突は生成を止める）
+    if let Some(intake) = input.engine_snapshot.document().intake.as_ref() {
+        let gate = evaluate_preflight_gate(input.engine_snapshot.document(), intake, None);
+        if gate.status == PreflightGateStatus::NeedsAdjustment {
+            return DetachedAiOutcome {
+                run_id: input.run_id.clone(),
+                base_revision: input.base_revision,
+                next_state: AiWorkflowState::Escalated {
+                    run_id: input.run_id.clone(),
+                    reason: "生成前チェックで条件矛盾・調整必須事項が見つかりました".to_string(),
+                    diagnostics: gate.conflicts,
+                },
+                trace: AiRunTrace {
+                    run_id: input.run_id.clone(),
+                    provider_id: provider.provider_id().to_string(),
+                    model_name: input.model_name.clone(),
+                    prompt_version: PROMPT_VERSION.to_string(),
+                    tool_calls,
+                    retry_count: 0,
+                    validation_reports,
+                    token_usage: total_usage,
+                    stop_reason: "preflight_needs_adjustment".to_string(),
+                    latency_ms: start.elapsed().as_millis() as u64,
+                },
+                cancelled: false,
+                assistant_message: Some(
+                    "家づくりの条件に矛盾があるため生成を停止しました。条件を確認・調整してください。"
+                        .to_string(),
+                ),
+                questions: Vec::new(),
+                activities: recorder.finish(),
+                citations: Vec::new(),
+            };
+        }
+    }
+
+    // Mode 1（内蔵 CLI）エフェメラル MCP セッション経路（非対応 / hap-mcp 不在時は None で 007 経路へフォールバック）
+    if let Some(mcp_res) = provider
+        .execute_with_ephemeral_mcp(input, cancel_rx.clone(), recorder.tx_clone())
+        .await
+    {
+        match mcp_res {
+            Ok(outcome) => return outcome,
+            Err(err) => {
+                let msg = sanitize_secrets(&err.to_string(), &input.secrets);
+                let act_id = recorder.next_id("mcp-fallback");
+                recorder.emit(AiActivityItem {
+                    id: act_id,
+                    kind: AiActivityKind::Retry,
+                    status: AiActivityStatus::Failed,
+                    summary: "MCP セッションから既存テキスト経路へフォールバック".to_string(),
+                    detail: Some(msg),
+                    duration_ms: None,
+                    badge: Some("Fallback".to_string()),
+                });
+            }
+        }
+    }
+
+    const DRAFT_SPECIFIC_TOOLS: &[&str] = &[
+        "get_project_context",
+        "apply_draft_blueprint",
+        "reassign_draft_cells",
+        "resize_draft_room",
+        "adjust_draft_opening",
+        "adjust_draft_stair",
+        "apply_draft_patch",
+        "inspect_draft",
+        "reset_draft",
+        "submit_draft_for_approval",
+    ];
+    let effective_max_steps = input
+        .max_tool_steps
+        .clamp(MIN_MAX_TOOL_STEPS, MAX_MAX_TOOL_STEPS);
+    let mut draft_engine = DraftToolEngine::new(
+        input.engine_snapshot.document().clone(),
+        input.engine_snapshot.validation_config().clone(),
+        effective_max_steps,
+    );
+    let mut active_draft_mode = false;
+    let mut draft_tool_history: Vec<String> = Vec::new();
+
     let web_cfg = input.web_research.as_ref().filter(|w| w.enabled);
     let has_layer2_search = web_cfg.is_some_and(|w| w.backend.has_search_provider());
     let native_search_allowed = web_cfg.is_some_and(|w| w.enable_provider_native_search)
@@ -1779,12 +1962,48 @@ async fn execute_ai_attempts(
                 recorder.finish(),
             );
         }
-        if llm_calls_used >= MAX_TOTAL_LLM_CALLS {
+        let effective_call_budget = if active_draft_mode {
+            MAX_TOTAL_LLM_CALLS.max(usize::from(effective_max_steps).saturating_add(6))
+        } else {
+            MAX_TOTAL_LLM_CALLS
+        };
+        if llm_calls_used >= effective_call_budget {
+            if active_draft_mode {
+                let rescue_cand = draft_engine
+                    .workspace
+                    .best_must_satisfied_draft
+                    .clone()
+                    .or_else(|| draft_engine.workspace.best_valid_draft.clone());
+                if let Some(cand) = rescue_cand {
+                    let preview_only = !cand.unsatisfied_must_ids.is_empty();
+                    let outcome = DraftTerminalOutcome::Submitted {
+                        candidate: Box::new(cand),
+                        rationale: "ツール呼び出し上限到達のため最良有効案を救済提出しました"
+                            .to_string(),
+                        rescued: true,
+                        preview_only,
+                    };
+                    return draft_outcome_to_detached_outcome(
+                        input,
+                        provider.provider_id(),
+                        start,
+                        outcome,
+                        tool_calls,
+                        retries_used,
+                        validation_reports,
+                        total_usage,
+                        recorder.finish(),
+                        collected_citations,
+                        None,
+                        None,
+                    );
+                }
+            }
             return make_escalated(
                 input,
                 provider,
                 start,
-                format!("LLM call budget exhausted (max {MAX_TOTAL_LLM_CALLS})"),
+                format!("LLM call budget exhausted (max {effective_call_budget})"),
                 vec!["MAX_TOTAL_LLM_CALLS reached".to_string()],
                 "call_budget_exhausted",
                 tool_calls,
@@ -1795,11 +2014,18 @@ async fn execute_ai_attempts(
             );
         }
 
+        let current_tool_mode = if active_draft_mode {
+            AiToolMode::DraftToolLoop
+        } else {
+            AiToolMode::DesignRouter
+        };
         let web_budget_remaining = max_web_calls.saturating_sub(web_calls_used);
-        let allow_web_search_tool = web_cfg.is_some()
+        let allow_web_search_tool = !active_draft_mode
+            && web_cfg.is_some()
             && web_budget_remaining > 0
             && (has_layer2_search || native_search_allowed);
-        let allow_web_fetch_tool = web_cfg.is_some() && web_budget_remaining > 0;
+        let allow_web_fetch_tool =
+            !active_draft_mode && web_cfg.is_some() && web_budget_remaining > 0;
         let web_budget_exhausted = web_cfg.is_some() && web_budget_remaining == 0;
 
         let effective_context = enrich_context_json_with_web(
@@ -1819,7 +2045,7 @@ async fn execute_ai_attempts(
             attempt,
             conversation_history: input.conversation_history.clone(),
             thinking_effort: input.thinking_effort,
-            tool_mode: AiToolMode::DesignRouter,
+            tool_mode: current_tool_mode,
             allow_web_search_tool,
             allow_web_fetch_tool,
             enable_native_web_search: false,
@@ -1896,7 +2122,7 @@ async fn execute_ai_attempts(
         total_usage.output_tokens += resp.token_usage.output_tokens;
         collected_citations.extend(resp.citations.clone());
 
-        let resp = normalize_response_envelope(resp, AiToolMode::DesignRouter);
+        let resp = normalize_response_envelope(resp, current_tool_mode);
         if let Some((parse_err, excerpt)) = extract_invalid_envelope_info(&resp, &input.secrets) {
             if attempt < input.max_retries {
                 attempt += 1;
@@ -2268,6 +2494,132 @@ async fn execute_ai_attempts(
             }
         }
 
+        // 008 DraftToolEngine 15 ツール自律ループ分岐
+        if active_draft_mode
+            || resp
+                .tool_calls
+                .iter()
+                .any(|c| DRAFT_SPECIFIC_TOOLS.contains(&c.name.as_str()))
+        {
+            active_draft_mode = true;
+            if resp.tool_calls.is_empty() {
+                if let Some(msg) = resp.assistant_message {
+                    clamp_web_citations(&mut collected_citations);
+                    return DetachedAiOutcome {
+                        run_id: input.run_id.clone(),
+                        base_revision: input.base_revision,
+                        next_state: AiWorkflowState::Idle,
+                        trace: AiRunTrace {
+                            run_id: input.run_id.clone(),
+                            provider_id: provider.provider_id().to_string(),
+                            model_name: input.model_name.clone(),
+                            prompt_version: PROMPT_VERSION.to_string(),
+                            tool_calls,
+                            retry_count: retries_used,
+                            validation_reports,
+                            token_usage: total_usage,
+                            stop_reason: "assistant_message".to_string(),
+                            latency_ms: start.elapsed().as_millis() as u64,
+                        },
+                        cancelled: false,
+                        assistant_message: Some(sanitize_secrets(&msg, &input.secrets)),
+                        questions: Vec::new(),
+                        activities: recorder.finish(),
+                        citations: collected_citations,
+                    };
+                }
+                feedback = Some(
+                    "DraftToolLoop active: call a draft tool or submit_draft_for_approval."
+                        .to_string(),
+                );
+                continue;
+            }
+
+            for tc in &resp.tool_calls {
+                let args_val: serde_json::Value =
+                    serde_json::from_str(strip_markdown_json_fence(&tc.arguments_json))
+                        .unwrap_or_else(|_| serde_json::json!({}));
+                let act_id = recorder.next_id("draft_tool");
+                let t0 = Instant::now();
+                recorder.emit(AiActivityItem {
+                    id: act_id.clone(),
+                    kind: AiActivityKind::ToolCall,
+                    status: AiActivityStatus::Running,
+                    summary: format!("下書きツール実行: {}", tc.name),
+                    detail: None,
+                    duration_ms: None,
+                    badge: Some(format!(
+                        "{}/{}",
+                        draft_engine.workspace.steps_used, draft_engine.workspace.max_tool_steps
+                    )),
+                });
+                let res = draft_engine.execute_tool(&tc.name, args_val);
+                tool_calls.push(tc.name.clone());
+                let safe_msg = sanitize_secrets(&res.message, &input.secrets);
+                recorder.emit(AiActivityItem {
+                    id: act_id,
+                    kind: AiActivityKind::ToolCall,
+                    status: if res.ok {
+                        AiActivityStatus::Completed
+                    } else {
+                        AiActivityStatus::Failed
+                    },
+                    summary: format!("{}: {safe_msg}", tc.name),
+                    detail: if res.diagnostics.is_empty() {
+                        None
+                    } else {
+                        Some(sanitize_secrets(
+                            &res.diagnostics.join("\n"),
+                            &input.secrets,
+                        ))
+                    },
+                    duration_ms: Some(t0.elapsed().as_millis() as u64),
+                    badge: Some(format!("{}/{}", res.steps_used, res.max_tool_steps)),
+                });
+                if let Some(rep) = draft_engine.workspace.last_validation.clone() {
+                    validation_reports.push(rep);
+                }
+                let summary_json = sanitize_secrets(
+                    &serde_json::to_string(&res).unwrap_or_default(),
+                    &input.secrets,
+                );
+                let clipped: String = summary_json.chars().take(1_600).collect();
+                draft_tool_history.push(format!("tool={} result={clipped}", tc.name));
+                if draft_tool_history.len() > 6 {
+                    let drop_n = draft_tool_history.len() - 6;
+                    draft_tool_history.drain(0..drop_n);
+                }
+
+                if res.should_stop_loop || draft_engine.workspace.frozen_outcome.is_some() {
+                    let outcome =
+                        draft_engine
+                            .workspace
+                            .frozen_outcome
+                            .take()
+                            .unwrap_or_else(|| DraftTerminalOutcome::Escalated {
+                                reason: safe_msg,
+                                diagnostics: res.diagnostics.clone(),
+                            });
+                    return draft_outcome_to_detached_outcome(
+                        input,
+                        provider.provider_id(),
+                        start,
+                        outcome,
+                        tool_calls,
+                        retries_used,
+                        validation_reports,
+                        total_usage,
+                        recorder.finish(),
+                        collected_citations,
+                        draft_engine.workspace.area_budget.clone(),
+                        draft_engine.workspace.zoning_plan.clone(),
+                    );
+                }
+            }
+            feedback = Some(draft_tool_history.join("\n"));
+            continue;
+        }
+
         // DesignBrief 承認制更新提案分岐（propose_design_brief 選択時）
         if let Some(brief_call) = resp
             .tool_calls
@@ -2411,6 +2763,13 @@ async fn execute_ai_attempts(
                     source_blueprint: None,
                     source_budget: None,
                     source_zoning: None,
+                    preview_only: false,
+                    requirements_version: input
+                        .engine_snapshot
+                        .document()
+                        .intake
+                        .as_ref()
+                        .map_or(0, |i| i.requirements_version),
                 }),
                 trace: AiRunTrace {
                     run_id: input.run_id.clone(),
@@ -2552,6 +2911,13 @@ async fn execute_ai_attempts(
                     source_blueprint: None,
                     source_budget: None,
                     source_zoning: None,
+                    preview_only: false,
+                    requirements_version: input
+                        .engine_snapshot
+                        .document()
+                        .intake
+                        .as_ref()
+                        .map_or(0, |i| i.requirements_version),
                 }),
                 trace: AiRunTrace {
                     run_id: input.run_id.clone(),
@@ -2970,6 +3336,13 @@ async fn execute_ai_attempts(
                         source_blueprint: None,
                         source_budget: None,
                         source_zoning: None,
+                        preview_only: false,
+                        requirements_version: input
+                            .engine_snapshot
+                            .document()
+                            .intake
+                            .as_ref()
+                            .map_or(0, |i| i.requirements_version),
                     }),
                     trace: AiRunTrace {
                         run_id: input.run_id.clone(),
@@ -3051,6 +3424,13 @@ async fn execute_ai_attempts(
                                     source_blueprint: None,
                                     source_budget: None,
                                     source_zoning: None,
+                                    preview_only: false,
+                                    requirements_version: input
+                                        .engine_snapshot
+                                        .document()
+                                        .intake
+                                        .as_ref()
+                                        .map_or(0, |i| i.requirements_version),
                                 }),
                                 trace: AiRunTrace {
                                     run_id: input.run_id.clone(),
@@ -3139,6 +3519,13 @@ async fn execute_ai_attempts(
                                                 source_blueprint: None,
                                                 source_budget: None,
                                                 source_zoning: None,
+                                                preview_only: false,
+                                                requirements_version: input
+                                                    .engine_snapshot
+                                                    .document()
+                                                    .intake
+                                                    .as_ref()
+                                                    .map_or(0, |i| i.requirements_version),
                                             },
                                         ),
                                         trace: AiRunTrace {
@@ -3590,7 +3977,8 @@ pub(crate) fn op_priority_bucket(op: &PatchOp) -> u8 {
         | PatchOp::UpdateRoof { .. }
         | PatchOp::SetLock { .. }
         | PatchOp::UpdateDesignBrief { .. }
-        | PatchOp::UpdateCirculationPreferences { .. } => 0,
+        | PatchOp::UpdateCirculationPreferences { .. }
+        | PatchOp::UpdateIntake { .. } => 0,
         PatchOp::AddFloor { .. } | PatchOp::UpdateFloor { .. } | PatchOp::RemoveFloor { .. } => 1,
         PatchOp::AddRoom { room, .. } if !room.is_void => 2,
         PatchOp::UpdateRoom { room, .. } if !room.is_void => 2,
@@ -4451,6 +4839,13 @@ async fn execute_three_stage_pipeline(
                     source_blueprint: Some(bp_args.clone()),
                     source_budget: Some(budget.clone()),
                     source_zoning: Some(zoning.clone()),
+                    preview_only: false,
+                    requirements_version: input
+                        .engine_snapshot
+                        .document()
+                        .intake
+                        .as_ref()
+                        .map_or(0, |i| i.requirements_version),
                 };
                 if let Some(reviewer_cfg) = &input.reviewer {
                     let rev_out = reviewer::run_auto_review_rounds(
@@ -4805,6 +5200,13 @@ async fn execute_incremental_patch_fallback(
                     source_blueprint: None,
                     source_budget: None,
                     source_zoning: None,
+                    preview_only: false,
+                    requirements_version: input
+                        .engine_snapshot
+                        .document()
+                        .intake
+                        .as_ref()
+                        .map_or(0, |i| i.requirements_version),
                 }),
                 trace: AiRunTrace {
                     run_id: input.run_id.clone(),
@@ -4840,6 +5242,256 @@ async fn execute_incremental_patch_fallback(
                 total_usage,
                 recorder.finish(),
             )
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draft_outcome_to_detached_outcome(
+    input: &DetachedAiInput,
+    provider_id: &str,
+    start: Instant,
+    outcome: DraftTerminalOutcome,
+    tool_calls: Vec<String>,
+    retry_count: u8,
+    mut validation_reports: Vec<ValidationReport>,
+    token_usage: TokenUsage,
+    activities: Vec<AiActivityItem>,
+    mut citations: Vec<WebCitation>,
+    source_budget: Option<AreaBudgetReport>,
+    source_zoning: Option<ZoningPlan>,
+) -> DetachedAiOutcome {
+    clamp_web_citations(&mut citations);
+    let latency_ms = start.elapsed().as_millis() as u64;
+    let make_trace = |stop_reason: &str, reports: Vec<ValidationReport>| AiRunTrace {
+        run_id: input.run_id.clone(),
+        provider_id: provider_id.to_string(),
+        model_name: input.model_name.clone(),
+        prompt_version: PROMPT_VERSION.to_string(),
+        tool_calls: tool_calls.clone(),
+        retry_count,
+        validation_reports: reports,
+        token_usage: token_usage.clone(),
+        stop_reason: stop_reason.to_string(),
+        latency_ms,
+    };
+
+    match outcome {
+        DraftTerminalOutcome::Submitted {
+            candidate,
+            rationale,
+            rescued,
+            preview_only,
+        } => {
+            let safe_rat = sanitize_secrets(&rationale, &input.secrets);
+            let mut report = candidate.report;
+            sanitize_validation_report(&mut report, &input.secrets);
+            validation_reports.push(report.clone());
+            let stop_reason = if preview_only {
+                "waiting_for_approval_preview_only"
+            } else if rescued {
+                "waiting_for_approval_rescued"
+            } else {
+                "waiting_for_approval"
+            };
+            let pending = PendingProposal {
+                run_id: input.run_id.clone(),
+                base_revision: input.base_revision,
+                batch: candidate.patch_batch,
+                rationale: safe_rat,
+                report,
+                designer_profile_id: input.designer_profile_id.clone(),
+                baseline_score_total: Some(candidate.score.total),
+                source_blueprint: candidate.blueprint,
+                source_budget,
+                source_zoning,
+                preview_only,
+                requirements_version: candidate.requirements_version,
+            };
+            DetachedAiOutcome {
+                run_id: input.run_id.clone(),
+                base_revision: input.base_revision,
+                next_state: AiWorkflowState::WaitingForApproval(pending),
+                trace: make_trace(stop_reason, validation_reports),
+                cancelled: false,
+                assistant_message: None,
+                questions: Vec::new(),
+                activities,
+                citations,
+            }
+        }
+        DraftTerminalOutcome::AskQuestions { questions, message } => DetachedAiOutcome {
+            run_id: input.run_id.clone(),
+            base_revision: input.base_revision,
+            next_state: AiWorkflowState::Idle,
+            trace: make_trace("ask_user_questions", validation_reports),
+            cancelled: false,
+            assistant_message: Some(sanitize_secrets(&message, &input.secrets)),
+            questions,
+            activities,
+            citations,
+        },
+        DraftTerminalOutcome::ProposeDesignBrief { brief, rationale } => {
+            let safe_rat = sanitize_secrets(&rationale, &input.secrets);
+            let batch = PatchBatch {
+                idempotency_key: Uuid::new_v4().to_string(),
+                source: ChangeSource::AiProposal,
+                description: if safe_rat.trim().is_empty() {
+                    "設計方針の更新提案".to_string()
+                } else {
+                    safe_rat.clone()
+                },
+                operations: vec![PatchOp::UpdateDesignBrief { brief: Some(brief) }],
+            };
+            match input.engine_snapshot.dry_run(&batch) {
+                Ok(mut dry_rep) => {
+                    sanitize_validation_report(&mut dry_rep, &input.secrets);
+                    validation_reports.push(dry_rep.clone());
+                    let pending = PendingProposal {
+                        run_id: input.run_id.clone(),
+                        base_revision: input.base_revision,
+                        batch,
+                        rationale: safe_rat,
+                        report: dry_rep,
+                        designer_profile_id: input.designer_profile_id.clone(),
+                        baseline_score_total: None,
+                        source_blueprint: None,
+                        source_budget: None,
+                        source_zoning: None,
+                        preview_only: false,
+                        requirements_version: input
+                            .engine_snapshot
+                            .document()
+                            .intake
+                            .as_ref()
+                            .map_or(0, |i| i.requirements_version),
+                    };
+                    DetachedAiOutcome {
+                        run_id: input.run_id.clone(),
+                        base_revision: input.base_revision,
+                        next_state: AiWorkflowState::WaitingForApproval(pending),
+                        trace: make_trace("waiting_for_approval", validation_reports),
+                        cancelled: false,
+                        assistant_message: None,
+                        questions: Vec::new(),
+                        activities,
+                        citations,
+                    }
+                }
+                Err(err) => {
+                    let msg = sanitize_secrets(&err.to_string(), &input.secrets);
+                    DetachedAiOutcome {
+                        run_id: input.run_id.clone(),
+                        base_revision: input.base_revision,
+                        next_state: AiWorkflowState::Escalated {
+                            run_id: input.run_id.clone(),
+                            reason: format!("design brief dry_run failed: {msg}"),
+                            diagnostics: vec![msg],
+                        },
+                        trace: make_trace("dry_run_failed", validation_reports),
+                        cancelled: false,
+                        assistant_message: None,
+                        questions: Vec::new(),
+                        activities,
+                        citations,
+                    }
+                }
+            }
+        }
+        DraftTerminalOutcome::ProposeCirculationPreferences {
+            preferences,
+            rationale,
+        } => {
+            let safe_rat = sanitize_secrets(&rationale, &input.secrets);
+            let batch = PatchBatch {
+                idempotency_key: Uuid::new_v4().to_string(),
+                source: ChangeSource::AiProposal,
+                description: if safe_rat.trim().is_empty() {
+                    "動線方針の更新提案".to_string()
+                } else {
+                    safe_rat.clone()
+                },
+                operations: vec![PatchOp::UpdateCirculationPreferences { preferences }],
+            };
+            match input.engine_snapshot.dry_run(&batch) {
+                Ok(mut dry_rep) => {
+                    sanitize_validation_report(&mut dry_rep, &input.secrets);
+                    validation_reports.push(dry_rep.clone());
+                    let pending = PendingProposal {
+                        run_id: input.run_id.clone(),
+                        base_revision: input.base_revision,
+                        batch,
+                        rationale: safe_rat,
+                        report: dry_rep,
+                        designer_profile_id: input.designer_profile_id.clone(),
+                        baseline_score_total: None,
+                        source_blueprint: None,
+                        source_budget: None,
+                        source_zoning: None,
+                        preview_only: false,
+                        requirements_version: input
+                            .engine_snapshot
+                            .document()
+                            .intake
+                            .as_ref()
+                            .map_or(0, |i| i.requirements_version),
+                    };
+                    DetachedAiOutcome {
+                        run_id: input.run_id.clone(),
+                        base_revision: input.base_revision,
+                        next_state: AiWorkflowState::WaitingForApproval(pending),
+                        trace: make_trace("waiting_for_approval", validation_reports),
+                        cancelled: false,
+                        assistant_message: None,
+                        questions: Vec::new(),
+                        activities,
+                        citations,
+                    }
+                }
+                Err(err) => {
+                    let msg = sanitize_secrets(&err.to_string(), &input.secrets);
+                    DetachedAiOutcome {
+                        run_id: input.run_id.clone(),
+                        base_revision: input.base_revision,
+                        next_state: AiWorkflowState::Escalated {
+                            run_id: input.run_id.clone(),
+                            reason: format!("circulation preferences dry_run failed: {msg}"),
+                            diagnostics: vec![msg],
+                        },
+                        trace: make_trace("dry_run_failed", validation_reports),
+                        cancelled: false,
+                        assistant_message: None,
+                        questions: Vec::new(),
+                        activities,
+                        citations,
+                    }
+                }
+            }
+        }
+        DraftTerminalOutcome::Escalated {
+            reason,
+            diagnostics,
+        } => {
+            let safe_reason = sanitize_secrets(&reason, &input.secrets);
+            let safe_diags: Vec<String> = diagnostics
+                .into_iter()
+                .map(|d| sanitize_secrets(&d, &input.secrets))
+                .collect();
+            DetachedAiOutcome {
+                run_id: input.run_id.clone(),
+                base_revision: input.base_revision,
+                next_state: AiWorkflowState::Escalated {
+                    run_id: input.run_id.clone(),
+                    reason: safe_reason,
+                    diagnostics: safe_diags,
+                },
+                trace: make_trace("draft_engine_escalated", validation_reports),
+                cancelled: false,
+                assistant_message: None,
+                questions: Vec::new(),
+                activities,
+                citations,
+            }
         }
     }
 }

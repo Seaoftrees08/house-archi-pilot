@@ -19,6 +19,9 @@ pub const MAX_REVIEWER_MAX_ROUNDS: u8 = 2;
 pub const DEFAULT_WEB_SEARCH_MAX_CALLS_PER_TURN: u8 = 3;
 pub const MIN_WEB_SEARCH_CALLS_PER_TURN: u8 = 1;
 pub const MAX_WEB_SEARCH_CALLS_PER_TURN: u8 = 3;
+pub const DEFAULT_MAX_TOOL_STEPS: u8 = 10;
+pub const MIN_MAX_TOOL_STEPS: u8 = 3;
+pub const MAX_MAX_TOOL_STEPS: u8 = 20;
 pub const DEFAULT_TAVILY_KEY_ID: &str = "web_search_tavily_key";
 pub const DEFAULT_BRAVE_KEY_ID: &str = "web_search_brave_key";
 pub const ALLOWED_CLI_COMMANDS: &[&str] =
@@ -30,6 +33,10 @@ fn default_reviewer_max_rounds() -> u8 {
 
 fn default_web_search_max_calls() -> u8 {
     DEFAULT_WEB_SEARCH_MAX_CALLS_PER_TURN
+}
+
+fn default_max_tool_steps() -> u8 {
+    DEFAULT_MAX_TOOL_STEPS
 }
 
 /// 第 2 層 BYOK Web 検索プロバイダ種別。
@@ -165,6 +172,12 @@ pub struct AiSettings {
     /// Web 検索・URL 参照設定（既定 OFF・明示オプトイン）。
     #[serde(default)]
     pub web_search: WebSearchSettings,
+    /// DraftToolEngine の最大生成・編集ステップ数（既定: 10、許容範囲: 3..=20）。
+    #[serde(default = "default_max_tool_steps")]
+    pub max_tool_steps: u8,
+    /// 外部 MCP 連携（Loopback IPC）を受け入れるか（既定: false＝明示オプトイン）。
+    #[serde(default)]
+    pub external_mcp_enabled: bool,
 }
 
 impl Default for AiSettings {
@@ -178,6 +191,8 @@ impl Default for AiSettings {
             reviewer_profile_id: None,
             reviewer_max_rounds: DEFAULT_REVIEWER_MAX_ROUNDS,
             web_search: WebSearchSettings::default(),
+            max_tool_steps: DEFAULT_MAX_TOOL_STEPS,
+            external_mcp_enabled: false,
         }
     }
 }

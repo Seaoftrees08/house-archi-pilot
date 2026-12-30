@@ -873,12 +873,20 @@ async fn t_19b_14_orchestrator_three_stage_pipeline_retries_and_succeeds() {
             key: "H2".to_string(),
             name: "巨大ホール".to_string(),
             kind: RoomKind::Hallway,
-            rects: vec![GridRect {
-                x: 0,
-                y: 0,
-                w: 6,
-                h: 4,
-            }], // 24 cells!
+            rects: vec![
+                GridRect {
+                    x: 0,
+                    y: 0,
+                    w: 6,
+                    h: 4,
+                },
+                GridRect {
+                    x: 4,
+                    y: 4,
+                    w: 2,
+                    h: 2,
+                },
+            ], // 28 cells (36.8% > 32% hard cap)!
             ceiling_height_override: None,
         },
         BlueprintRoom {
@@ -917,18 +925,6 @@ async fn t_19b_14_orchestrator_three_stage_pipeline_retries_and_succeeds() {
             }],
             ceiling_height_override: None,
         },
-        BlueprintRoom {
-            key: "ST3".to_string(),
-            name: "WIC".to_string(),
-            kind: RoomKind::Storage,
-            rects: vec![GridRect {
-                x: 4,
-                y: 4,
-                w: 2,
-                h: 2,
-            }],
-            ceiling_height_override: None,
-        },
     ];
     bad_bp.floors[1].doors = vec![
         BlueprintDoor {
@@ -943,11 +939,6 @@ async fn t_19b_14_orchestrator_three_stage_pipeline_retries_and_succeeds() {
         },
         BlueprintDoor {
             from: "H2".to_string(),
-            to: "ST3".to_string(),
-            prefer: DoorPreference::Hinged,
-        },
-        BlueprintDoor {
-            from: "ST3".to_string(),
             to: "ST2".to_string(),
             prefer: DoorPreference::Hinged,
         },

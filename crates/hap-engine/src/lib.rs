@@ -3,8 +3,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use hap_model::{
     CirculationPreferences, Column, ColumnId, ConstructionMethod, CoreError, DesignBrief, Fixture,
     FixtureId, Floor, FloorId, LockSet, LockTarget, Mm, ModuleGrid, Opening, OpeningId, PluginId,
-    Point2, ProjectDocument, Roof, Room, RoomId, RoomKind, Site, Stair, StairId, Wall, WallId,
-    point_on_polygon_boundary, wall_touches_room_boundary,
+    Point2, ProjectDocument, ProjectIntake, Roof, Room, RoomId, RoomKind, Site, Stair, StairId,
+    Wall, WallId, point_on_polygon_boundary, wall_touches_room_boundary,
 };
 use hap_validator::{
     FloorPlanMetrics, Severity, ValidationConfig, ValidationProfile, ValidationReport,
@@ -153,6 +153,9 @@ pub enum PatchOp {
     },
     UpdateCirculationPreferences {
         preferences: CirculationPreferences,
+    },
+    UpdateIntake {
+        intake: Option<ProjectIntake>,
     },
 }
 
@@ -332,7 +335,9 @@ impl PatchEngine {
         let is_meta_only = batch.operations.iter().all(|op| {
             matches!(
                 op,
-                PatchOp::UpdateDesignBrief { .. } | PatchOp::UpdateCirculationPreferences { .. }
+                PatchOp::UpdateDesignBrief { .. }
+                    | PatchOp::UpdateCirculationPreferences { .. }
+                    | PatchOp::UpdateIntake { .. }
             )
         });
         let mode = match batch.source {
@@ -386,7 +391,9 @@ impl PatchEngine {
         let is_meta_only = batch.operations.iter().all(|op| {
             matches!(
                 op,
-                PatchOp::UpdateDesignBrief { .. } | PatchOp::UpdateCirculationPreferences { .. }
+                PatchOp::UpdateDesignBrief { .. }
+                    | PatchOp::UpdateCirculationPreferences { .. }
+                    | PatchOp::UpdateIntake { .. }
             )
         });
         let mode = match batch.source {
@@ -400,6 +407,13 @@ impl PatchEngine {
         // Undo 後でもリビジョンが再利用・衝突しないよう単調増加カウンタで採番
         self.max_seen_revision += 1;
         staged.revision = self.max_seen_revision;
+        let updates_intake = batch
+            .operations
+            .iter()
+            .any(|op| matches!(op, PatchOp::UpdateIntake { .. }));
+        if updates_intake && let Some(intake) = staged.intake.as_mut() {
+            intake.requirements_version = staged.revision;
+        }
 
         let prev = std::mem::replace(&mut self.document, staged);
         if self.undo_stack.len() >= MAX_HISTORY_LEN {
@@ -879,7 +893,8 @@ impl PatchEngine {
                     }
                 }
                 PatchOp::UpdateDesignBrief { .. }
-                | PatchOp::UpdateCirculationPreferences { .. } => {
+                | PatchOp::UpdateCirculationPreferences { .. }
+                | PatchOp::UpdateIntake { .. } => {
                     // DesignBrief / CirculationPreferences は部材ロック（LockSet）対象外（AI変更は承認制のみで保護）。
                 }
             }
@@ -1188,6 +1203,9 @@ fn apply_single_op(doc: &mut ProjectDocument, op: &PatchOp) -> Result<(), Engine
         }
         PatchOp::UpdateCirculationPreferences { preferences } => {
             doc.circulation_preferences = preferences.clone();
+        }
+        PatchOp::UpdateIntake { intake } => {
+            doc.intake = intake.clone();
         }
     }
     Ok(())

@@ -1,3 +1,9 @@
+pub mod intake_draft;
+pub use intake_draft::{
+    IntakeDraftFile, IntakeDraftResumeStatus, delete_intake_draft, load_intake_draft,
+    save_intake_draft,
+};
+
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Write};
@@ -189,7 +195,7 @@ fn normalize_asset_path(raw: &str) -> Result<String, StorageError> {
     }
 }
 
-fn atomic_replace_file(tmp_path: &Path, target_path: &Path) -> Result<(), std::io::Error> {
+pub fn atomic_replace_file(tmp_path: &Path, target_path: &Path) -> Result<(), std::io::Error> {
     let backoff_ms = [10_u64, 20, 40, 80, 160];
     let mut last_err = None;
     for attempt in 0..=backoff_ms.len() {

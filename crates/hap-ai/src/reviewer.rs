@@ -1475,6 +1475,8 @@ pub(crate) async fn run_auto_review_rounds(
                 source_blueprint: Some(parsed_bp.clone()),
                 source_budget: best_proposal.source_budget.clone(),
                 source_zoning: best_proposal.source_zoning.clone(),
+                preview_only: best_proposal.preview_only,
+                requirements_version: best_proposal.requirements_version,
             };
             best_doc = rev_doc;
             best_rep = rev_rep;
@@ -1931,6 +1933,8 @@ pub async fn execute_detached_review_with_activities(
                     source_blueprint: Some(parsed_bp),
                     source_budget: orig.source_budget.clone(),
                     source_zoning: orig.source_zoning.clone(),
+                    preview_only: orig.preview_only,
+                    requirements_version: orig.requirements_version,
                 },
                 replaced: true,
                 cancelled: false,
@@ -2237,6 +2241,8 @@ pub async fn execute_detached_review_with_activities(
             source_blueprint: orig.source_blueprint.clone(),
             source_budget: orig.source_budget.clone(),
             source_zoning: orig.source_zoning.clone(),
+            preview_only: orig.preview_only,
+            requirements_version: orig.requirements_version,
         },
         replaced: true,
         cancelled: false,

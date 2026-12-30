@@ -210,6 +210,8 @@ fn make_base_doc_and_valid_proposal(secret_token: &str) -> (PatchEngine, Pending
         source_blueprint: None,
         source_budget: None,
         source_zoning: None,
+        preview_only: false,
+        requirements_version: 0,
     };
     (engine, proposal, w_south)
 }
@@ -965,6 +967,8 @@ async fn t_st_05_manual_review_uses_stage3_blueprint_retries_once_and_updates_so
         source_blueprint: Some(bp1),
         source_budget: None,
         source_zoning: None,
+        preview_only: false,
+        requirements_version: 0,
     };
 
     let revise_reviewer = || {
@@ -1202,6 +1206,8 @@ async fn t_st_05_manual_review_falls_back_to_incremental_patch_when_room_locked(
         source_blueprint: Some(bp1),
         source_budget: None,
         source_zoning: None,
+        preview_only: false,
+        requirements_version: 0,
     };
     let reviewer = MockLlmProvider::new(
         "mock-reviewer",
